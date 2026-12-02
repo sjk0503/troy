@@ -17,8 +17,10 @@ Code that differs per system lives in `_windows.go`, `_darwin.go`, `_linux.go` o
 files. You can run only the system you are on: GitHub Actions (`.github/workflows/ci.yml`)
 runs the tests on ubuntu, macos and windows. Push a branch and read its log for the other two.
 
-While the port from the earlier Swift version is being finished, `Sources/` and `Tests/` hold
-that version. It is the specification the Go code is checked against, not something to build.
+Until 0.2 Troy was a macOS app written in Swift. The Go code was ported from it and keeps its
+behaviour and its database format, so a comment that names a Swift file
+(`Sources/TroyCore/Schema.swift`, `Tests/TroyCoreTests/ClaimTests.swift`) points at that
+version. It is commit `0b7125b` on `main`: `git show 0b7125b:Sources/TroyCore/Schema.swift`.
 
 ## Rules that are easy to miss
 

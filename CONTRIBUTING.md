@@ -54,6 +54,14 @@ client's server configuration.
 | `internal/web` | The local HTTP server and JSON API (`docs/HTTP-API.md`). |
 | `internal/web/assets` | The web app: plain HTML, CSS and ES modules, embedded in the binary. |
 
+## The earlier version
+
+Until 0.2 Troy was a macOS app written in Swift. Version 0.3 is a port of it: same data model,
+same database file, same texts for agents where they were measured. Comments that name a
+Swift file (`Sources/TroyCore/Schema.swift`) say where a rule or a test came from. That
+version is commit `0b7125b` on `main`; `git show 0b7125b:Sources/TroyCore/Schema.swift`
+prints a file of it.
+
 ## Rules
 
 - **`go build` alone must keep working.** No code generation step, no cgo, no build step for

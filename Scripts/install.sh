@@ -115,7 +115,13 @@ if [ "$OS" = "Darwin" ]; then
 exec "$PREFIX_BIN/troy" ui --detach
 EOF
         chmod 755 "$launcher/Contents/MacOS/Troy"
-        [ -f "$HERE/../Resources/Troy.icns" ] && cp "$HERE/../Resources/Troy.icns" "$launcher/Contents/Resources/Troy.icns"
+        # The icon is next to this script in a release archive and in Resources in a checkout.
+        for icon in "$HERE/Troy.icns" "$HERE/../Resources/Troy.icns"; do
+            if [ -f "$icon" ]; then
+                cp "$icon" "$launcher/Contents/Resources/Troy.icns"
+                break
+            fi
+        done
         : > "$launcher/Contents/Resources/made-by-troy-install"
         cat > "$launcher/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>

@@ -36,6 +36,8 @@ for target in "${TARGETS[@]}"; do
         (cd dist && zip -q -r "$name.zip" "$name")
     else
         cp Scripts/install.sh "$stage/"
+        # The icon of the launcher install.sh makes on macOS.
+        [ "$os" = "darwin" ] && cp Resources/Troy.icns "$stage/"
         tar -C dist -czf "dist/$name.tar.gz" "$name"
     fi
     rm -rf "$stage"

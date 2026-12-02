@@ -1265,8 +1265,8 @@ offer, `getattrlist`, is reached the way `golang.org/x/sys` reaches the system l
 the web app has no build step. `Scripts/dist.sh` cross-compiles with
 `CGO_ENABLED=0` for `darwin/arm64`, `darwin/amd64`, `linux/amd64`, `linux/arm64`,
 `windows/amd64` and `windows/arm64`, puts each binary with `LICENSE`, both READMEs and the
-install script of its system into one archive (`.tar.gz`, or `.zip` for Windows), and writes
-`SHA256SUMS`. [CONTRIBUTING.md](../CONTRIBUTING.md) has the rules for changing the code.
+install script of its system (for macOS also the icon of the launcher) into one archive
+(`.tar.gz`, or `.zip` for Windows), and writes `SHA256SUMS`. [CONTRIBUTING.md](../CONTRIBUTING.md) has the rules for changing the code.
 
 CI (`.github/workflows/ci.yml`) runs on `ubuntu-latest`, `macos-latest` and `windows-latest`:
 the Go tests, `go vet`, the web app's tests, a build, the MCP smoke test, a command line smoke
