@@ -729,6 +729,25 @@ func TestANameWithoutAFolderGetsNoLog(t *testing.T) {
 	}
 }
 
+// The log of a database is found from the database's place, so a database named without a
+// folder has its log next to it in the working directory.
+func TestTheLogOfADatabaseNamedWithoutAFolderIsNextToIt(t *testing.T) {
+	folder := t.TempDir()
+	t.Chdir(folder)
+	log := ForDatabase("troy.db", noEnv, true)
+	if log == nil {
+		t.Fatal("no log for a database named without a folder")
+	}
+	log.Record(NewEvent("s", "", "troy-mcp", "", "tool", "troy_context"))
+	log.Close()
+	if !log.IsOn() || !Exists(filepath.Join(folder, "troy-usage.db")) {
+		t.Errorf("the log is on: %v; its file exists: %v", log.IsOn(), Exists(filepath.Join(folder, "troy-usage.db")))
+	}
+	if !filepath.IsAbs(log.Path()) {
+		t.Errorf("the log's path is %q, want an absolute one", log.Path())
+	}
+}
+
 // A row waiting in the queue is a copy of the call: a later change through the caller's
 // ProjectID pointer does not reach it (Swift queues a value).
 func TestAQueuedRowIsASnapshotOfTheCall(t *testing.T) {

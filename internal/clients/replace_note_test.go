@@ -100,7 +100,10 @@ func blockBackup(t *testing.T, path string) {
 	writeText(t, filepath.Join(path+".troy-backup", "inside"), "x")
 }
 
-// keptAs is the file the note names, which must hold content.
+// keptAs is the file the note names, which must hold content. The note names the files where
+// they really are, which is the settings file's folder with links followed: /var is
+// /private/var on macOS, and a short folder name on Windows is written out. So the folders
+// are compared as folders and only the names as text.
 func keptAs(t *testing.T, reply, shown, path, content string) {
 	t.Helper()
 	prefix := "What " + shown + " held before is kept as "
@@ -108,14 +111,34 @@ func keptAs(t *testing.T, reply, shown, path, content string) {
 	if at < 0 {
 		t.Fatalf("no note: %q", reply)
 	}
-	rest := reply[at+len(prefix):]
-	end := strings.Index(rest, "; it could not take the name "+path+".troy-backup (")
-	if end < 0 {
+	kept, after, found := strings.Cut(reply[at+len(prefix):], "; it could not take the name ")
+	if !found {
 		t.Fatalf("note: %q", reply)
 	}
-	if got := readText(t, rest[:end]); got != content {
+	backup, _, found := strings.Cut(after, " (")
+	if !found || filepath.Base(backup) != filepath.Base(path)+".troy-backup" || !sameFolder(t, filepath.Dir(backup), filepath.Dir(path)) {
+		t.Fatalf("the note does not name %s.troy-backup: %q", path, reply)
+	}
+	if !sameFolder(t, filepath.Dir(kept), filepath.Dir(path)) {
+		t.Errorf("the kept file %s is not next to %s", kept, path)
+	}
+	if got := readText(t, kept); got != content {
 		t.Errorf("the kept file holds %q", got)
 	}
+}
+
+// sameFolder is whether two spellings name one folder.
+func sameFolder(t *testing.T, a, b string) bool {
+	t.Helper()
+	first, err := os.Stat(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := os.Stat(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return os.SameFile(first, second)
 }
 
 func TestReplaceConnectAndDisconnectReplyWhereTheOldSettingsAre(t *testing.T) {

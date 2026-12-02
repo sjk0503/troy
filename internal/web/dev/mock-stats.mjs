@@ -29,7 +29,7 @@ const FIXED_PER_START = SURFACE.instructions.tokens + SURFACE.all_tools.tokens;
 const HOOK_TOKENS_PER_RUN = 648;
 const CLIENTS = [['claude-code', 0.58], ['codex', 0.27], ['cursor', 0.09], ['gemini-cli', 0.06]];
 
-export const TOKENS_NOTE = "Estimated from text size (ascii/4 + non-ASCII/1.5); exact numbers are in each client's own session logs.";
+export const TOKENS_NOTE = "Estimated from text size for current Claude models (about 2.8 characters per token, 0.8 token per non-ASCII character), accurate to about a quarter; exact numbers are in each client's own session logs.";
 
 /** A small repeatable generator: the same seed gives the same numbers. */
 function numbers(seed) {

@@ -33,11 +33,12 @@ const inPeriod = (days) => L(`in the last ${days} days`, `최근 ${days}일 동�
 
 /** The note the server sends about token numbers, in Korean when it is the one known here. */
 function tokensNote(stats) {
-  const known = "Estimated from text size (ascii/4 + non-ASCII/1.5); exact numbers are in each client's own session logs.";
+  // The server's own sentence (usage.TokensNote in Go; a test there keeps the two the same).
+  const known = "Estimated from text size for current Claude models (about 2.8 characters per token, 0.8 token per non-ASCII character), accurate to about a quarter; exact numbers are in each client's own session logs.";
   const note = typeof stats.tokens_note === 'string' ? stats.tokens_note.trim() : '';
   if (note === '' || note === known) {
-    return L('Token numbers are estimates from text size (4 ASCII characters or 1.5 other characters to a token). The exact numbers are in each client\'s own session logs.',
-      '토큰 수는 글자 수로 추정한 값입니다(ASCII는 4자, 그 밖의 문자는 1.5자를 1토큰으로 계산). 정확한 수치는 각 클라이언트의 세션 로그에 있습니다.');
+    return L('Token numbers are estimates from text size for current Claude models: about 2.8 characters to a token, and 0.8 token for each non-ASCII character. They are accurate to about a quarter. The exact numbers are in each client\'s own session logs.',
+      '토큰 수는 글자 수로 추정한 값입니다. 현재 Claude 모델 기준으로 영문은 약 2.8자를 1토큰으로, 한글 같은 그 밖의 글자는 한 글자를 0.8토큰으로 계산하며, 오차는 4분의 1 정도입니다. 정확한 수치는 각 클라이언트의 세션 로그에 있습니다.');
   }
   return L(`Token numbers are estimates. ${note}`, `토큰 수는 추정값입니다. ${note}`);
 }

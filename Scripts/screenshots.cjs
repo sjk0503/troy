@@ -5,8 +5,9 @@
 //   node Scripts/screenshots.cjs [path/to/troy] [output folder]
 //
 // It seeds the example project into a scratch database (never your own), lets a short MCP
-// session read it so the Insights page has something to show, starts `troy ui` on a free
-// port and takes each picture with a headless browser, in English and in Korean.
+// session read it and runs the session-start hook so the Insights page has something to show,
+// starts `troy ui` on a free port and takes each picture with a headless browser, in English
+// and in Korean.
 //
 // Needs Playwright with a Chromium it can start (`npm install -g playwright`, then
 // `npx playwright install chromium`), which is why this is a script for maintainers and not
@@ -76,6 +77,30 @@ function readOnlySession(database, cwd) {
   }
 }
 
+// The session-start hook as a client runs it: when a session starts, when it resumes with
+// nothing changed (the hook prints nothing then) and after a compaction. The usage log has to
+// exist already, which the session above saw to: the hook never starts one.
+function sessionStarts(database, cwd) {
+  const payloads = [{ source: "startup" }, { source: "resume", seconds_since_last_response: 30 }, { source: "compact" }];
+  for (const payload of payloads) {
+    const result = spawnSync(binary, ["--db", database, "context", "--project", "1", "--quiet"], { input: JSON.stringify(payload), encoding: "utf8", cwd });
+    if (result.status !== 0) {
+      throw new Error(`troy context --quiet failed: ${result.stderr}`);
+    }
+  }
+}
+
+// A sign-in address works once, and each picture is taken in a browser of its own. A second
+// `troy ui` for the same database prints a fresh address for the server that is running.
+function freshAddress(database, cwd) {
+  const text = troy(database, ["ui", "--no-open"], { cwd });
+  const found = text.match(/http:\/\/127\.0\.0\.1:\d+\/\?t=[0-9a-f]+/);
+  if (!found) {
+    throw new Error("troy ui printed no sign-in address: " + text);
+  }
+  return found[0];
+}
+
 function startApp(database, cwd) {
   return new Promise((resolve, reject) => {
     const child = spawn(binary, ["--db", database, "ui", "--no-open"], { cwd, stdio: ["ignore", "pipe", "pipe"] });
@@ -106,10 +131,12 @@ async function main() {
       const database = path.join(work, "troy.db");
       troy(database, ["demo", ...language.demo]);
       readOnlySession(database, work);
-      const { child, address } = await startApp(database, work);
+      sessionStarts(database, work);
+      // The address the server prints at start is left unused: each picture asks for its own.
+      const { child } = await startApp(database, work);
       try {
-        const base = address.replace(/\?t=.*$/, "");
         for (const shot of shots) {
+          const signIn = freshAddress(database, work);
           const context = await browser.newContext({
             viewport: { width: 1440, height: 900 },
             deviceScaleFactor: 2,
@@ -122,9 +149,17 @@ async function main() {
           page.on("console", (message) => {
             if (message.type() === "error") problems.push(`${shot.name}${language.suffix}: ${message.text()}`);
           });
-          await page.goto(address, { waitUntil: "networkidle" });
-          await page.goto(`${base}#${shot.route}`, { waitUntil: "networkidle" });
-          await page.waitForTimeout(700);
+          // The app keeps one request open for live updates, so the network is never idle:
+          // wait for the page to draw instead.
+          await page.goto(signIn, { waitUntil: "load" });
+          // Signed in: the secret is out of the address and the app has opened its first page.
+          await page.waitForFunction(() => location.hash.startsWith("#/") && document.querySelector("#app")?.children.length > 0);
+          await page.evaluate((route) => { location.hash = route; }, shot.route);
+          await page.waitForTimeout(1500);
+          const shown = await page.evaluate(() => location.hash);
+          if (!shown.startsWith("#" + shot.route.split("?")[0])) {
+            problems.push(`${shot.name}${language.suffix}: the app shows ${shown}, not ${shot.route}`);
+          }
           const file = path.join(out, `${shot.name}${language.suffix}.png`);
           await page.screenshot({ path: file });
           console.log("wrote " + path.relative(root, file));

@@ -300,6 +300,14 @@ func ForDatabase(databasePath string, getenv func(string) string, createFolder b
 	if createFolder {
 		retention = KeepDays
 	}
+	// A database named without a folder (`--db troy.db`) is a file in the working directory,
+	// and its log belongs next to it, where `troy stats` looks for it. New alone refuses a
+	// name without a folder.
+	if expanded := expandTilde(databasePath); !startsWithTilde(expanded) {
+		if absolute, err := filepath.Abs(expanded); err == nil {
+			databasePath = absolute
+		}
+	}
 	return New(PathForDatabase(databasePath), createFolder, retention)
 }
 
