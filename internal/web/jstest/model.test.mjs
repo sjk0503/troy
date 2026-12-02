@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   blockedIds, displayState, groupLinks, linkGroupKey, linkRequest, historyEntries, waitingOn, collisionsOf,
-  overviewIndex, recordMarkdown, isFinished, LINK_GROUPS,
+  overviewIndex, recordMarkdown, isFinished, LINK_GROUPS, titleParts,
 } from '../assets/js/model.js';
 
 function record(id, fields = {}) {
@@ -180,4 +180,36 @@ test('a record as Markdown', () => {
   ].join('\n'));
   const bare = { record: { ...record(2, { kind: 'note' }), body: '', rev: 1 }, links: [], advisories: [] };
   assert.equal(recordMarkdown(bare), '# Record 2\n\n#2, note, open');
+});
+
+test('a title is its core and the rest', async () => {
+  const { headline } = await import('../dev/headline.mjs');
+  const parts = (title) => titleParts({ title, headline: headline(title) });
+  assert.deepEqual(parts('Ship offline mode'), { head: 'Ship offline mode', tail: '', rest: '', clause: false });
+  assert.deepEqual(parts('Oversell guard: refuse the order when stock is zero at payment time and offer an alert'), {
+    head: 'Oversell guard', tail: ': refuse the order when stock is zero at payment time and offer an alert',
+    rest: 'refuse the order when stock is zero at payment time and offer an alert', clause: true,
+  });
+  assert.deepEqual(parts('Rewrite the cart total reducer (removes client-side tax and shipping math)'), {
+    head: 'Rewrite the cart total reducer', tail: ' (removes client-side tax and shipping math)',
+    rest: '(removes client-side tax and shipping math)', clause: true,
+  });
+  assert.deepEqual(parts('재고 동기화 워커: 창고 변경 피드를 30초마다 읽어 SKU별 재고 수량 갱신'), {
+    head: '재고 동기화 워커', tail: ': 창고 변경 피드를 30초마다 읽어 SKU별 재고 수량 갱신', rest: '창고 변경 피드를 30초마다 읽어 SKU별 재고 수량 갱신', clause: true,
+  });
+  // Cut at a word: the parts are one phrase, so lists show the title whole.
+  assert.deepEqual(parts('Investigate why the product search latency doubles when facets exceed twenty'), {
+    head: 'Investigate why the product search latency', tail: ' doubles when facets exceed twenty',
+    rest: 'doubles when facets exceed twenty', clause: false,
+  });
+  // Head and tail always give the title back.
+  for (const title of ['Use integer minor units for money. Floats drift when totals are summed across currencies',
+    'Move session storage to Redis - the in-memory map loses every login on deploy', '  spaced   out   title  ', 'x'.repeat(80)]) {
+    const split = parts(title);
+    assert.equal(split.head + split.tail, title.split(/\s+/).filter(Boolean).join(' '));
+  }
+  // A server with another headline rule, or none: the title is shown whole.
+  assert.deepEqual(titleParts({ title: 'Some long title here', headline: 'Different\u2026' }), { head: 'Some long title here', tail: '', rest: '', clause: false });
+  assert.deepEqual(titleParts({ title: 'No headline' }), { head: 'No headline', tail: '', rest: '', clause: false });
+  assert.deepEqual(titleParts({ title: 'Same', headline: 'Same' }), { head: 'Same', tail: '', rest: '', clause: false });
 });

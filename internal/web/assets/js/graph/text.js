@@ -46,8 +46,14 @@ export function waitsOnText(L, ids) {
   return L(`Waits on #${first} +${rest}`, `#${first} 외 ${rest}건 끝나야 시작`);
 }
 
+/** How far a parent's parts are, as a sentence for a tooltip. */
 export function progressText(L, progress) {
   return L(`${progress.done} of ${progress.total} done`, `${progress.total}개 중 ${progress.done}개 완료`);
+}
+
+/** The same in the few characters a card has room for. */
+export function progressShort(L, progress) {
+  return L(`${progress.done}/${progress.total} done`, `${progress.done}/${progress.total} 완료`);
 }
 
 export function doingCountText(L, count) {
@@ -94,9 +100,9 @@ export function groupText(L, key) {
     case 'ledTo':
       return { title: L('Led to', '파생'), hint: L('what came out of this', '여기서 나온 기록') };
     case 'replaces':
-      return { title: L('Replaces', '대체한 기록'), hint: L('the older record this took over from', '이 기록이 대신하게 된 옛 기록') };
+      return { title: L('Replaces', '이전 기록'), hint: L('the older record this took over from', '이 기록으로 대체된 옛 기록') };
     case 'replacedBy':
-      return { title: L('Replaced by', '대체됨'), hint: L('the newer record that took over', '이 기록을 대신하는 새 기록') };
+      return { title: L('Replaced by', '새 기록'), hint: L('the newer record that took over', '이 기록을 대체한 기록') };
     case 'partOf':
       return { title: L('Part of', '상위'), hint: L('the larger piece of work', '이 기록이 속한 일') };
     case 'contains':
@@ -128,6 +134,26 @@ export function edgeText(L, edge, fromId) {
   }
 }
 
+/** The words on an edge that is looked at on its own: read along the arrow, from the earlier record. */
+export function relationText(L, relation) {
+  switch (relation) {
+    case 'depends_on':
+      return L('then', '그다음');
+    case 'derived_from':
+      return L('led to', '파생');
+    case 'supersedes':
+      return L('replaced by', '대체');
+    case 'part_of':
+      return L('contains', '하위');
+    case 'relates_to':
+      return L('related', '관련');
+    case 'collision':
+      return L('same files', '같은 파일 작업 중');
+    default:
+      return L('conflict', '충돌');
+  }
+}
+
 /** The two ends of a relation as the legend names them, read in the direction it is drawn. */
 export function legendRelation(L, relation) {
   switch (relation) {
@@ -146,6 +172,11 @@ export function legendRelation(L, relation) {
   }
 }
 
+/** The rule of the map in one short sentence, and the same rule spelled out for a tooltip. */
 export function flowRule(L) {
-  return L('Work flows left to right: an arrow points from what comes first to what comes after it.', '일은 왼쪽에서 오른쪽으로 흐릅니다. 화살표는 먼저 할 일에서 그다음 일을 가리킵니다.');
+  return L('Work flows left to right.', '일은 왼쪽에서 오른쪽으로 흐릅니다.');
+}
+
+export function flowRuleHint(L) {
+  return L('An arrow points from what comes first to what comes after it. Lines without an arrowhead say nothing about order.', '화살표는 먼저 할 일에서 그다음 일을 가리킵니다. 화살표 없는 선은 순서와 관계없습니다.');
 }

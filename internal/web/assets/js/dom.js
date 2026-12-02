@@ -121,12 +121,28 @@ function sameKind(a, b) {
   if (a.nodeType !== b.nodeType) return false;
   if (a.nodeType !== 1) return true;
   if (a.localName !== b.localName || a.namespaceURI !== b.namespaceURI) return false;
+  // An element whose inside belongs to someone else (the graph) is never reused for another.
+  if (Boolean(a._opaque) !== Boolean(b._opaque)) return false;
   return a.localName !== 'input' || a.type === b.type;
+}
+
+// `mounted` and `updated` hooks wait here until the whole draw is in the page. A hook that
+// measures (the graph, the live strip) then sees the layout as it will be shown, and not one
+// where a panel that comes later in the same draw is still missing.
+let waiting = null;
+
+function later(node, hook) {
+  const run = node._hooks?.[hook];
+  if (!run) return;
+  if (waiting) waiting.push([run, node]);
+  else run(node);
 }
 
 function walk(node, hook) {
   if (node.nodeType !== 1) return;
-  node._hooks?.[hook]?.(node);
+  // Leaving is not put off: what is torn down must be gone before its successor starts.
+  if (hook === 'unmounted') node._hooks?.unmounted?.(node);
+  else later(node, hook);
   if (node._static != null && hook === 'mounted') return;
   for (let child = node.firstElementChild; child; child = child.nextElementSibling) walk(child, hook);
 }
@@ -162,7 +178,7 @@ function patchNode(old, fresh) {
     if (props.indeterminate && old.indeterminate !== fresh.indeterminate) old.indeterminate = fresh.indeterminate;
   }
   old._props = props;
-  old._hooks?.updated?.(old);
+  later(old, 'updated');
 }
 
 function syncChildren(parent, fresh) {
@@ -204,8 +220,9 @@ function syncChildren(parent, fresh) {
 
 /**
  * Makes the children of `parent` match `next` (a node, or nodes), changing as little as
- * possible. Hooks given as props run here: `mounted(el)` when an element enters the page,
- * `updated(el)` after one that stayed was brought up to date, `unmounted(el)` when it leaves.
+ * possible. Hooks given as props run here: `unmounted(el)` when an element leaves, and, once
+ * everything is in place, `mounted(el)` for an element that entered the page and `updated(el)`
+ * for one that stayed and was brought up to date.
  */
 export function patch(parent, next) {
   const fresh = [];
@@ -215,7 +232,25 @@ export function patch(parent, next) {
     else fresh.push(item instanceof Node ? item : document.createTextNode(String(item)));
   };
   collect(next);
-  syncChildren(parent, fresh);
+  if (waiting) {
+    // A hook that draws something itself: its hooks join the ones already waiting.
+    syncChildren(parent, fresh);
+    return;
+  }
+  waiting = [];
+  try {
+    syncChildren(parent, fresh);
+  } finally {
+    const hooks = waiting;
+    waiting = null;
+    for (const [run, node] of hooks) {
+      try {
+        run(node);
+      } catch (error) {
+        console.error(error);
+      }
+    }
+  }
 }
 
 // MARK: Small helpers the screens share

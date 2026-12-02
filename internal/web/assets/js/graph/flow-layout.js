@@ -4,9 +4,13 @@
 //   to replacement) points from a lower rank to a higher one, so "left" always means "earlier".
 // - Rows are grouped into lanes by part_of. A lane belongs to a top-most parent, which heads it
 //   in the first column; a nested parent heads a block of its own inside the lane.
-// - Records without a parent sit next to the lane they link into (its "annex"), or in one
-//   shared lane when they link into none. Records without any link go on a shelf.
-// - The same input always gives the same output: every tie is broken by record id.
+// - A record without a parent sits with the parent it links into, as a guest below that
+//   parent's own parts (section "annex"). Records that link into no parent share one lane, and
+//   records without any link go on a shelf.
+// - Symmetric links (related, conflicts) never move a record that has a place in the flow. A
+//   record with nothing but such links takes the column of what it relates to.
+// - The same input always gives the same output, in whatever order it arrives: links are read
+//   by id and every tie is broken by record id.
 
 import { routeEdges } from './routing.js';
 
@@ -239,11 +243,8 @@ export function layoutFlow(model, selection, options = {}) {
 
   // ---- 4. Lanes ------------------------------------------------------------------------
   const lanes = new Map(); // key -> lane
-  const laneFor = (key, make) => {
-    if (!lanes.has(key)) lanes.set(key, make());
-    return lanes.get(key);
-  };
   const orphans = [];
+  const hostOf = new Map(); // id -> the parent whose block the record sits in
   for (const id of ids) {
     const item = items.get(id);
     if (shelfIds.has(id)) {
@@ -258,9 +259,12 @@ export function layoutFlow(model, selection, options = {}) {
     }
     const top = topOf(item);
     item.lane = `p${top.id}`;
-    laneFor(item.lane, () => ({ key: `p${top.id}`, kind: 'parent', headerId: top.id, strips: [], annex: null }));
+    hostOf.set(id, headsBlock(item) ? id : item.parent);
+    if (!lanes.has(item.lane)) lanes.set(item.lane, { key: item.lane, kind: 'parent', headerId: top.id, strips: [] });
   }
-  // An orphan joins the lane most of its links lead into; orphans linked only to such orphans follow.
+  // A record without a parent sits with the parent most of its links lead into, as a guest
+  // below that parent's own parts. Records linked only to such guests follow them.
+  const guests = new Map(); // host id -> guest ids
   {
     let pending = orphans.slice();
     while (pending.length) {
@@ -268,21 +272,25 @@ export function layoutFlow(model, selection, options = {}) {
       for (const id of pending) {
         const votes = new Map();
         for (const other of items.get(id).near) {
-          const lane = items.get(other).lane;
-          if (lane && lane !== 'shelf') votes.set(lane, (votes.get(lane) ?? 0) + 1);
+          const host = hostOf.get(other);
+          if (host != null) votes.set(host, (votes.get(host) ?? 0) + 1);
         }
         if (!votes.size) continue;
         let best = null;
-        for (const [lane, count] of votes) {
-          if (!best || count > best[1] || (count === best[1] && lanes.get(lane).headerId < lanes.get(best[0]).headerId)) best = [lane, count];
+        for (const [host, count] of votes) {
+          if (!best || count > best[1] || (count === best[1] && host < best[0])) best = [host, count];
         }
         round.push([id, best[0]]);
       }
       if (!round.length) break;
       const done = new Set();
-      for (const [id, lane] of round) {
-        items.get(id).lane = lane;
-        items.get(id).section = 'annex';
+      for (const [id, host] of round) {
+        const item = items.get(id);
+        item.lane = items.get(host).lane;
+        item.section = 'annex';
+        hostOf.set(id, host);
+        if (!guests.has(host)) guests.set(host, []);
+        guests.get(host).push(id);
         done.add(id);
       }
       pending = pending.filter((id) => !done.has(id));
@@ -294,6 +302,8 @@ export function layoutFlow(model, selection, options = {}) {
   }
 
   // ---- 5. Strips: the row grids a lane is made of -------------------------------------------
+  // A block is a parent with what belongs to it, top to bottom: its own parts, then its guests,
+  // then one block for every part that has parts of its own.
   let stripSeq = 0;
   const makeStrip = (lane, kind, firstColumn, columns) => {
     const strip = { seq: 0, lane, kind, cells: new Map(), floats: [], headerId: null, rows: 0, y: 0, firstColumn, columns, collapsed: false };
@@ -305,9 +315,13 @@ export function layoutFlow(model, selection, options = {}) {
     const head = items.get(containerId);
     const strip = makeStrip(lane, 'members', head.rank + 1, M.floatColumns);
     strip.headerId = containerId;
-    const block = { id: containerId, depth, strip, children: [], box: null };
+    const block = { id: containerId, depth, strip, annex: null, children: [], ruleY: 0 };
     blocks.set(containerId, block);
     head.strip = strip;
+    if (guests.has(containerId)) {
+      block.annex = makeStrip(lane, 'annex', head.rank + 1, M.floatColumns);
+      for (const id of guests.get(containerId)) items.get(id).strip = block.annex;
+    }
     const nested = [];
     for (const childId of head.children) {
       const child = items.get(childId);
@@ -334,19 +348,15 @@ export function layoutFlow(model, selection, options = {}) {
   let shelfLane = null;
   for (const id of ids) {
     const item = items.get(id);
-    if (item.section === 'annex') {
-      const lane = lanes.get(item.lane);
-      if (!lane.annex) lane.annex = makeStrip(lane, 'annex', 1, M.floatColumns);
-      item.strip = lane.annex;
-    } else if (item.section === 'shared') {
+    if (item.section === 'shared') {
       if (!sharedLane) {
-        sharedLane = { key: 'shared', kind: 'shared', headerId: null, strips: [], annex: null };
+        sharedLane = { key: 'shared', kind: 'shared', headerId: null, strips: [] };
         makeStrip(sharedLane, 'shared', 1, M.sharedColumns);
       }
       item.strip = sharedLane.strips[0];
     } else if (item.section === 'shelf') {
       if (!shelfLane) {
-        shelfLane = { key: 'shelf', kind: 'shelf', headerId: null, strips: [], annex: null };
+        shelfLane = { key: 'shelf', kind: 'shelf', headerId: null, strips: [] };
         makeStrip(shelfLane, 'shelf', 1, M.sharedColumns);
       }
       item.strip = shelfLane.strips[0];
@@ -415,6 +425,38 @@ export function layoutFlow(model, selection, options = {}) {
   };
   for (let i = 0; i < M.sweeps; i++) sweep(i % 2 === 0 ? 1 : -1);
   sweep(0);
+
+  // What collides, and what is merely related, sits next to each other when it shares a cell:
+  // the link between them is then a short upright tie. The record with fewer links elsewhere moves.
+  {
+    const settled = new Set();
+    const weight = (edge) => (edge.relation === 'relates_to' ? 1 : 0);
+    const pairs = shown.filter((edge) => !edge.flow && edge.relation !== 'part_of').sort((a, b) => weight(a) - weight(b) || (a.key < b.key ? -1 : 1));
+    for (const edge of pairs) {
+      const a = items.get(edge.from);
+      const b = items.get(edge.to);
+      if (a.floating || b.floating || a.strip !== b.strip || a.rank !== b.rank) continue;
+      const cell = a.strip.cells.get(a.rank);
+      if (Math.abs(cell.indexOf(a.id) - cell.indexOf(b.id)) <= 1) {
+        settled.add(a.id);
+        settled.add(b.id);
+        continue;
+      }
+      const outside = (item) => item.near.filter((other) => items.get(other).strip !== item.strip).length;
+      const movable = [a, b].filter((item) => !settled.has(item.id) && item.id !== a.strip.headerId);
+      if (!movable.length) continue;
+      movable.sort((p, q) => outside(p) - outside(q) || p.near.length - q.near.length || q.id - p.id);
+      const mover = movable[0];
+      const stays = mover === a ? b : a;
+      cell.splice(cell.indexOf(mover.id), 1);
+      const at = cell.indexOf(stays.id);
+      const wasBelow = position.get(mover.id) > position.get(stays.id);
+      cell.splice(wasBelow ? at + 1 : at, 0, mover.id);
+      refresh(a.strip, cell);
+      settled.add(a.id);
+      settled.add(b.id);
+    }
+  }
 
   // ---- 7. Rows: keep the order, line records up with what they connect to --------------------
   for (const strip of strips) {
@@ -503,8 +545,10 @@ export function layoutFlow(model, selection, options = {}) {
   // start beside the header, unless one of their records needs the header's column.
   const ranksBelow = (block, into) => {
     for (const child of block.children) {
-      for (const rank of child.strip.cells.keys()) into.add(rank);
-      for (const id of child.strip.floats) into.add(items.get(id).rank);
+      for (const strip of child.annex ? [child.strip, child.annex] : [child.strip]) {
+        for (const rank of strip.cells.keys()) into.add(rank);
+        for (const id of strip.floats) into.add(items.get(id).rank);
+      }
       ranksBelow(child, into);
     }
     return into;
@@ -512,14 +556,19 @@ export function layoutFlow(model, selection, options = {}) {
   for (const block of blocks.values()) {
     const strip = block.strip;
     const alone = strip.floats.length === 0 && [...strip.cells.values()].every((cell) => cell.length === 1 && cell[0] === block.id);
-    if (alone && block.children.length && !ranksBelow(block, new Set()).has(items.get(block.id).rank)) strip.collapsed = true;
+    if (alone && !block.annex && block.children.length && !ranksBelow(block, new Set()).has(items.get(block.id).rank)) strip.collapsed = true;
   }
 
   // ---- 8. Coordinates --------------------------------------------------------------------------
   const stripHeight = (strip) => (strip.rows > 0 ? strip.rows * M.nodeH + (strip.rows - 1) * M.rowGap : 0);
   const placeBlock = (block, y) => {
     block.strip.y = y;
-    let cursor = block.strip.collapsed ? y : y + stripHeight(block.strip);
+    let cursor = block.strip.collapsed ? y : y + Math.max(stripHeight(block.strip), M.nodeH);
+    if (block.annex) {
+      block.ruleY = cursor + M.annexGap * 0.42;
+      block.annex.y = cursor + M.annexGap;
+      cursor = block.annex.y + stripHeight(block.annex);
+    }
     let first = true;
     for (const child of block.children) {
       const top = block.strip.collapsed && first ? y + M.groupPad : cursor + M.rowGap + M.groupPad;
@@ -537,15 +586,8 @@ export function layoutFlow(model, selection, options = {}) {
   for (const lane of ordered) {
     const top = y;
     let bottom;
-    let annexBox = null;
-    if (lane.kind === 'parent') {
-      bottom = placeBlock(lane.block, y + M.lanePadY);
-      if (lane.annex) {
-        lane.annex.y = bottom + M.annexGap;
-        bottom = lane.annex.y + stripHeight(lane.annex);
-        annexBox = { x: originX, y: lane.annex.y, w: M.nodeW, h: M.nodeH, ruleY: lane.annex.y - M.annexGap / 2 };
-      }
-    } else {
+    if (lane.kind === 'parent') bottom = placeBlock(lane.block, y + M.lanePadY);
+    else {
       lane.strips[0].y = y + M.lanePadY;
       bottom = lane.strips[0].y + Math.max(stripHeight(lane.strips[0]), M.nodeH);
     }
@@ -560,9 +602,8 @@ export function layoutFlow(model, selection, options = {}) {
       h: height,
       // Where the lane's own caption goes when no record heads it: the first column.
       label: lane.kind === 'parent' ? null : { x: originX, y: lane.strips[0].y, w: M.nodeW, h: M.nodeH },
-      annex: annexBox,
-      count: 0,
-      annexCount: 0,
+      count: 0, // records in the lane, its header not counted
+      guests: 0, // of those, records that are linked into the lane without being part of it
     });
     y = top + height + M.laneGap;
   }
@@ -577,8 +618,8 @@ export function layoutFlow(model, selection, options = {}) {
     item.y = item.strip.y + item.row * pitchY;
     rects.set(id, { x: item.x, y: item.y, w: M.nodeW, h: M.nodeH, col: item.rank });
     const lane = laneIndex.get(item.lane);
-    if (item.section === 'annex') lane.annexCount += 1;
-    else if (lane.headerId !== id) lane.count += 1;
+    if (lane.headerId !== id) lane.count += 1;
+    if (item.section === 'annex') lane.guests += 1;
     const isHeader = blocks.has(id);
     nodesOut.push({
       id,
@@ -590,15 +631,17 @@ export function layoutFlow(model, selection, options = {}) {
       row: item.row,
       lane: item.lane,
       section: item.section,
+      host: hostOf.get(id) ?? null,
       role: isHeader ? (item.parent == null ? 'lane' : 'group') : 'node',
       depth: isHeader ? blocks.get(id).depth : item.parent != null ? blocks.get(item.parent).depth + 1 : 0,
       alsoPartOf: item.node.parents.filter((p) => p !== item.node.parent),
     });
   }
 
-  // Boxes around nested parents and what they contain.
+  // Boxes around nested parents and what belongs to them, and the rule that sets guests apart.
   const groupsOut = [];
-  const boxOf = (block) => {
+  const rulesOut = [];
+  const boxOf = (block, lane) => {
     let x0 = Infinity;
     let y0 = Infinity;
     let x1 = -Infinity;
@@ -612,8 +655,9 @@ export function layoutFlow(model, selection, options = {}) {
     };
     take(block.id);
     for (const childId of items.get(block.id).children) if (!blocks.has(childId)) take(childId);
+    for (const id of guests.get(block.id) ?? []) take(id);
     for (const child of block.children) {
-      const b = boxOf(child);
+      const b = boxOf(child, lane);
       x0 = Math.min(x0, b.x);
       y0 = Math.min(y0, b.y);
       x1 = Math.max(x1, b.x + b.w);
@@ -621,16 +665,48 @@ export function layoutFlow(model, selection, options = {}) {
     }
     const box = { x: x0 - M.groupPad, y: y0 - M.groupPad, w: x1 - x0 + 2 * M.groupPad, h: y1 - y0 + 2 * M.groupPad };
     if (block.depth > 0) groupsOut.push({ id: block.id, depth: block.depth, ...box });
+    if (block.annex) {
+      const inside = block.depth > 0 ? { x: box.x + 8, w: box.w - 16 } : { x: lane.x + 12, w: lane.w - 24 };
+      rulesOut.push({ id: block.id, lane: lane.key, x: inside.x, y: block.ruleY, w: inside.w, count: guests.get(block.id).length });
+    }
     return box;
   };
-  for (const lane of ordered) if (lane.block) boxOf(lane.block);
+  for (const lane of ordered) if (lane.block) boxOf(lane.block, laneIndex.get(lane.key));
   groupsOut.sort((a, b) => a.depth - b.depth || a.id - b.id);
+  rulesOut.sort((a, b) => a.y - b.y || a.id - b.id);
 
   // ---- 9. Edges --------------------------------------------------------------------------------
+  // Two records are joined by one line. When more than one link joins them, the one that says
+  // most about order is drawn and carries the others: a warning sign for a conflict.
+  const strength = { depends_on: 0, derived_from: 1, supersedes: 2, conflicts_with: 3, collision: 4, relates_to: 5 };
+  const legendKey = (edge) => (edge.relation === 'collision' ? 'conflicts_with' : edge.relation);
+  const carriedBy = new Map(); // edge key -> the edge drawn in its place
+  const carries = new Map(); // edge key -> edges it stands for
+  {
+    const pairs = new Map();
+    for (const edge of shown) {
+      if (edge.relation === 'part_of' || hiddenRelations.has(legendKey(edge))) continue;
+      const pair = edge.from < edge.to ? `${edge.from}:${edge.to}` : `${edge.to}:${edge.from}`;
+      if (!pairs.has(pair)) pairs.set(pair, []);
+      pairs.get(pair).push(edge);
+    }
+    for (const list of pairs.values()) {
+      if (list.length < 2) continue;
+      list.sort((a, b) => strength[a.relation] - strength[b.relation] || (a.key < b.key ? -1 : 1));
+      for (const other of list.slice(1)) {
+        if (other.flow) continue; // two statements about order are both drawn
+        carriedBy.set(other.key, list[0]);
+        if (!carries.has(list[0].key)) carries.set(list[0].key, []);
+        carries.get(list[0].key).push(other);
+      }
+    }
+  }
+
   const drawn = [];
   const edgesOut = [];
   for (const edge of shown) {
     const isBackward = backward.has(edge.key);
+    const also = (carries.get(edge.key) ?? []).map((other) => ({ relation: other.relation, note: other.note, open: other.open, paths: other.paths }));
     const base = {
       key: edge.key,
       linkId: edge.linkId,
@@ -643,19 +719,33 @@ export function layoutFlow(model, selection, options = {}) {
       note: edge.note,
       paths: edge.paths,
       backward: isBackward,
-      implied: false,
-      quiet: false,
+      implied: false, // true: nothing is drawn for it, but the two records still count as linked
+      quiet: false, // true: drawn only around a selected or hovered record
+      also, // further links between the same two records that this line stands for
+      alert: also.some((other) => other.open && (other.relation === 'conflicts_with' || other.relation === 'collision')),
+      far: false, // too long to see whole: drawn as a stub at either end until one of its ends is picked
+      stub: null,
+      d: '',
+      head: '',
+      mid: null,
+      nearFrom: null,
+      nearTo: null,
+      box: null,
     };
     if (edge.relation === 'part_of') {
       const child = items.get(edge.to);
       if (child.parent === edge.from) {
         // The lane or the box already says it.
-        edgesOut.push({ ...base, implied: true, d: '', head: '', mid: null, nearFrom: null, nearTo: null, box: null });
+        edgesOut.push({ ...base, implied: true });
         continue;
       }
-      base.quiet = true; // a second parent: shown only around a selected record
+      base.quiet = true; // a second parent
     }
-    if (hiddenRelations.has(edge.relation === 'collision' ? 'conflicts_with' : edge.relation)) continue;
+    if (hiddenRelations.has(legendKey(edge))) continue;
+    if (carriedBy.has(edge.key)) {
+      edgesOut.push({ ...base, implied: true });
+      continue;
+    }
     drawn.push({ key: edge.key, from: edge.from, to: edge.to, arrow: edge.flow });
     edgesOut.push(base);
   }
@@ -672,6 +762,7 @@ export function layoutFlow(model, selection, options = {}) {
     nodes: nodesOut,
     lanes: laneOut,
     groups: groupsOut,
+    rules: rulesOut,
     edges: edgesOut,
     metrics: M,
     maxRank,

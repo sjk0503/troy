@@ -285,8 +285,9 @@ export function otherEnd(edge, id) {
  * Which records the map shows.
  *
  * Always: work that is open or in progress, and every ancestor of a shown record.
- * By default also: unfinished notes, decisions and results that link to something unfinished,
- * and finished records that open work links to directly or that a shown record replaced.
+ * By default also: unfinished notes, decisions and results that link to something unfinished
+ * or that replaced an older record, and finished records that open work links to directly or
+ * that a shown record replaced.
  * Folded away, each behind its own count:
  * - "finished": every other record that has links (finished ones, and notes that link only to them);
  * - "unlinked": records without any link that are not open work.
@@ -303,10 +304,11 @@ export function selectVisible(model, options = {}) {
   }
   const isUnlinked = new Set(unlinked);
 
-  // Unfinished records that link to something unfinished.
+  // Unfinished records that link to something unfinished, or that stand in place of an older record.
   for (const node of nodes) {
     if (node.finished || node.active || isUnlinked.has(node.id)) continue;
-    if (node.edges.some((edge) => !byId.get(otherEnd(edge, node.id)).finished)) base.add(node.id);
+    const counts = (edge) => !byId.get(otherEnd(edge, node.id)).finished || (edge.relation === 'supersedes' && edge.to === node.id);
+    if (node.edges.some(counts)) base.add(node.id);
   }
   // Finished records one link away from open work (containment does not count: a lane says how much is done).
   for (const node of nodes) {
@@ -347,9 +349,11 @@ export function selectVisible(model, options = {}) {
       shelf.add(id);
     }
   }
+  const forced = new Set();
   for (const id of pinned ?? []) {
     if (!byId.has(id) || visible.has(id)) continue;
     visible.add(id);
+    forced.add(id);
     if (isUnlinked.has(id)) shelf.add(id);
   }
   withAncestors(visible);
@@ -357,6 +361,7 @@ export function selectVisible(model, options = {}) {
   return {
     visible,
     shelf, // shown records without links: laid out on a shelf of their own
+    forced, // folded records that are shown only because they were asked for
     counts: {
       total: nodes.length,
       finished: foldedFinished, // how many the "finished" fold holds

@@ -2,7 +2,6 @@ package core
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/sjk0503/troy/internal/sqlitedb"
 )
@@ -254,7 +253,7 @@ func (s *Store) freeProjectName(db *sqlitedb.DB, root string) (string, error) {
 	}
 	// The top of a file system has no name of its own.
 	isTop := func(name string) bool { return name == "" || name == "/" || hostPaths.isRoot(name) }
-	trimmed := strings.TrimSpace(folder)
+	trimmed := trimWhitespace(folder)
 	base := trimmed
 	if isTop(trimmed) {
 		base = "project"

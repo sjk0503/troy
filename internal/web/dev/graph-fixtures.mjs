@@ -7,7 +7,8 @@
 //   empty, no-links    for the empty states
 //
 // Everything is generated from fixed seeds, so the same name always gives the same data.
-// `node internal/web/dev/graph-fixtures.mjs --write` rewrites the JSON files in dev/fixtures/.
+// `node internal/web/dev/graph-fixtures.mjs --write` rewrites the JSON files in dev/fixtures/
+// (the demo and the sparse project; the large ones are only ever generated).
 
 import { makeHeadline, collapseWhitespace } from '../assets/js/graph/headline.js';
 
@@ -247,15 +248,26 @@ function generateProject({ name, seed, language = 'en', epics, streamsPerEpic, t
   const doingTasks = [];
   const allTasks = [];
   const decisions = [];
+  const perEpic = []; // what each epic holds, so that notes and decisions stay near the work they are about
   let agentTurn = 0;
   let staleLeft = 1;
+  let previousEpic = null;
 
   for (let e = 0; e < epics; e++) {
     const epicState = e === epics - 1 ? 'finished' : e % 5 === 3 ? 'notStarted' : 'running';
     const epicTitle = words.epics[e % words.epics.length] + (e >= words.epics.length ? ` ${Math.floor(e / words.epics.length) + 1}` : '');
     const epic = b.add('task', epicTitle, { status: epicState === 'finished' ? 'done' : 'open', by: 'app', tags: ['epic'] });
     // An epic sometimes waits on the one before it.
-    if (e > 0 && chance(0.25)) b.link(epic, allTasks[0], 'depends_on');
+    if (previousEpic != null && chance(0.2)) b.link(epic, previousEpic, 'depends_on');
+    previousEpic = epic;
+    const mine = { all: [], live: [], done: [] };
+    perEpic.push(mine);
+    const file = (id, status) => {
+      allTasks.push(id);
+      mine.all.push(id);
+      (status === 'done' ? mine.done : mine.live).push(id);
+      (status === 'done' ? doneTasks : status === 'doing' ? doingTasks : openTasks).push(id);
+    };
     const streams = between(streamsPerEpic[0], streamsPerEpic[1]);
     let previousStreamTail = null;
 
@@ -290,20 +302,20 @@ function generateProject({ name, seed, language = 'en', epics, streamsPerEpic, t
         } else if (previousStreamTail != null && chance(0.3)) {
           links.push({ to: previousStreamTail, relation: 'depends_on' });
         }
-        if (allTasks.length > 20 && chance(0.05)) links.push({ to: pick(allTasks), relation: 'depends_on' });
+        // Now and then a step waits on something in another stream, rarely in another epic.
+        if (mine.all.length > 6 && chance(0.05)) links.push({ to: pick(mine.all), relation: 'depends_on' });
+        else if (allTasks.length > 40 && chance(0.015)) links.push({ to: pick(allTasks), relation: 'depends_on' });
         const title = chance(0.12) ? `${taskTitle()}${ko ? ', 그리고 ' : ', then '}${taskTitle().toLowerCase()}` : taskTitle();
         const id = b.add('task', title, { status, by, claimedAgo, parent: stream, links, paths: chance(0.5) ? [folder(e, s)] : [] });
         chain.push(id);
-        allTasks.push(id);
-        (status === 'done' ? doneTasks : status === 'doing' ? doingTasks : openTasks).push(id);
+        file(id, status);
         // A step that is itself made of a few smaller steps.
         if (chance(0.09)) {
           const parts = between(2, 3);
           for (let k = 0; k < parts; k++) {
             const partStatus = status === 'done' ? 'done' : status === 'doing' && k === 0 ? 'done' : 'open';
             const part = b.add('task', `${taskTitle()} (${words.lane} ${k + 1})`, { status: partStatus, by, parent: id });
-            allTasks.push(part);
-            (partStatus === 'done' ? doneTasks : openTasks).push(part);
+            file(part, partStatus);
           }
         }
       }
@@ -313,48 +325,56 @@ function generateProject({ name, seed, language = 'en', epics, streamsPerEpic, t
     const direct = between(1, 3);
     for (let i = 0; i < direct; i++) {
       const status = epicState === 'finished' ? 'done' : chance(0.3) ? 'done' : 'open';
-      const id = b.add('task', taskTitle(), { status, by: AGENTS[(e + i) % AGENTS.length], parent: epic, links: chance(0.4) && allTasks.length ? [{ to: pick(allTasks), relation: 'depends_on' }] : [] });
-      allTasks.push(id);
-      (status === 'done' ? doneTasks : openTasks).push(id);
+      const id = b.add('task', taskTitle(), { status, by: AGENTS[(e + i) % AGENTS.length], parent: epic, links: chance(0.4) && mine.all.length ? [{ to: pick(mine.all), relation: 'depends_on' }] : [] });
+      file(id, status);
     }
   }
 
-  // Knowledge around the work.
+  // Knowledge around the work. A note or a decision is about one epic, mostly about what is open there.
   const notes = [];
-  const liveTasks = () => (chance(0.55) && openTasks.length ? pick([...openTasks, ...doingTasks]) : pick(allTasks));
+  const withLive = perEpic.filter((epic) => epic.live.length);
   for (let i = 0; i < knowledge; i++) {
+    const home = chance(0.75) && withLive.length ? pick(withLive) : pick(perEpic);
+    const near = () => (chance(0.6) && home.live.length ? pick(home.live) : pick(home.all));
     const roll = rand();
     if (roll < 0.32) {
-      const id = b.add('note', `${pick(words.note)} ${pick(words.findings)}`, { by: pick(AGENTS), links: [{ to: liveTasks(), relation: 'relates_to' }] });
-      notes.push(id);
-      if (chance(0.25)) b.link(id, liveTasks(), 'relates_to');
+      const id = b.add('note', `${pick(words.note)} ${pick(words.findings)}`, { by: pick(AGENTS), links: [{ to: near(), relation: 'relates_to' }] });
+      notes.push({ id, home });
+      if (chance(0.2)) b.link(id, near(), 'relates_to');
+      if (chance(0.04)) b.link(id, pick(allTasks), 'relates_to');
     } else if (roll < 0.6) {
       const links = [];
-      if (notes.length && chance(0.6)) links.push({ to: pick(notes), relation: 'derived_from' });
-      if (decisions.length > 3 && chance(0.14)) {
+      const sameTopic = notes.filter((note) => note.home === home);
+      if (sameTopic.length && chance(0.6)) links.push({ to: pick(sameTopic).id, relation: 'derived_from' });
+      const rivals = decisions.filter((decision) => decision.home === home);
+      if (rivals.length > 1 && chance(0.2)) {
         // The newer decision replaces one that still stood.
-        const at = Math.floor(rand() * decisions.length);
-        links.push({ to: decisions[at], relation: 'supersedes', note: ko ? '측정 결과와 맞지 않음' : 'did not hold up in measurement' });
-        decisions.splice(at, 1);
+        const old = pick(rivals);
+        links.push({ to: old.id, relation: 'supersedes', note: ko ? '측정 결과와 맞지 않음' : 'did not hold up in measurement' });
+        decisions.splice(decisions.indexOf(old), 1);
       }
       const id = b.add('decision', `${pick(words.decision)} ${pick(words.choices)}`, { by: chance(0.3) ? 'app' : pick(AGENTS), links });
-      decisions.push(id);
+      decisions.push({ id, home });
       // Work that follows from the decision, or merely touches it.
-      const follower = liveTasks();
+      const follower = near();
       if (chance(0.5)) b.link(follower, id, 'derived_from');
       else b.link(id, follower, 'relates_to');
     } else if (roll < 0.94) {
-      const from = doneTasks.length ? pick(doneTasks) : pick(allTasks);
+      const from = home.done.length ? pick(home.done) : pick(home.all);
       const id = b.add('result', `${pick(words.result)} ${pick(words.resultOf)}`, { status: chance(0.75) ? 'done' : 'open', by: pick(AGENTS), links: [{ to: from, relation: 'derived_from' }] });
-      if (chance(0.2)) b.link(id, liveTasks(), 'relates_to');
+      if (chance(0.2)) b.link(id, near(), 'relates_to');
     } else {
-      b.add('prompt', pick(words.prompt), { by: 'app', links: [{ to: liveTasks(), relation: 'relates_to' }] });
+      b.add('prompt', pick(words.prompt), { by: 'app', links: [{ to: near(), relation: 'relates_to' }] });
     }
   }
 
   // Things that collide: decisions that contradict each other, and agents on each other's work.
-  for (let i = 0; i + 1 < decisions.length && i < 8; i += 3) {
-    b.link(decisions[i], decisions[i + 1], 'conflicts_with', ko ? '둘 중 하나로 정해야 함' : 'pick one of the two');
+  let clashes = 0;
+  for (let i = 0; i + 1 < decisions.length && clashes < 3; i++) {
+    if (decisions[i].home !== decisions[i + 1].home) continue;
+    b.link(decisions[i].id, decisions[i + 1].id, 'conflicts_with', ko ? '둘 중 하나로 정해야 함' : 'pick one of the two');
+    clashes += 1;
+    i += 4;
   }
   if (doingTasks.length >= 2) {
     b.link(doingTasks[0], doingTasks[1], 'conflicts_with', ko ? '같은 모듈을 다시 짜는 중' : 'both restructure the same module');
@@ -477,8 +497,28 @@ export const FIXTURES = {
   empty: emptyFixture,
 };
 
-/** The fixtures that are also kept as JSON files, for tools that cannot run this module. */
-export const WRITTEN = ['demo-en', 'demo-ko', 'sparse', 'dense'];
+/**
+ * The fixtures that are also kept as JSON files, for tools that cannot run this module.
+ * The large ones are left out on purpose: they are a few hundred kilobytes and this module
+ * makes them in milliseconds.
+ */
+export const WRITTEN = ['demo-en', 'demo-ko', 'sparse'];
+
+/** A fixture as the text of its JSON file: one record and one link per line, so changes read well. */
+export function fixtureJson(fixture) {
+  const lines = (list) => (list.length ? `[\n${list.map((item) => `  ${JSON.stringify(item)}`).join(',\n')}\n ]` : '[]');
+  return [
+    '{',
+    ` "name": ${JSON.stringify(fixture.name)},`,
+    ` "now": ${fixture.now},`,
+    ` "projects": ${JSON.stringify(fixture.projects)},`,
+    ` "truncated": ${fixture.truncated},`,
+    ` "records": ${lines(fixture.records)},`,
+    ` "links": ${lines(fixture.links)}`,
+    '}',
+    '',
+  ].join('\n');
+}
 
 export function fixtureByName(name) {
   const make = FIXTURES[name] ?? FIXTURES['demo-en'];
@@ -494,7 +534,7 @@ if (typeof process !== 'undefined' && process.argv && process.argv[1] && import.
   mkdirSync(folder, { recursive: true });
   for (const name of WRITTEN) {
     const file = join(folder, `graph-${name}.json`);
-    writeFileSync(file, JSON.stringify(fixtureByName(name), null, 1) + '\n');
+    writeFileSync(file, fixtureJson(fixtureByName(name)));
     console.log(`wrote ${file}`);
   }
 }

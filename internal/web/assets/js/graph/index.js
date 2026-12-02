@@ -24,6 +24,8 @@ const WHOLE_FITS_FROM = 0.72; // show everything at once when it stays at least 
 const COMFORTABLE = 0.9; // otherwise open at this scale, around the work in progress
 const CULL_FROM = 500; // with fewer cards everything stays mounted
 const HOVER_DWELL = 110;
+const NARROW = 1040; // below this width the focus view uses the smaller measures
+const COMPACT_FOCUS = { nodeW: 206, centerW: 300, sideGap: 84, margin: 18, bandGap: 52 };
 
 function h(tag, className, text) {
   const node = document.createElement(tag);
@@ -113,25 +115,18 @@ export function createGraph(container, options = {}) {
   empty.hidden = true;
   const live = h('div', 'tg-live');
   live.setAttribute('aria-live', 'polite');
-  stage.append(viewportEl, notice, empty, live);
+  const sticky = h('div', 'tg-sticky');
+  stage.append(viewportEl, sticky, empty, live);
   const legend = h('div', 'tg-legend');
-  root.append(toolbar, stage, legend);
+  root.append(toolbar, notice, stage, legend);
   container.appendChild(root);
 
+  let fadeNewCards = false;
+  const stickyChips = new Map(); // lane key -> { el, signature }
   const mounted = new Map(); // id -> { el, signature, x, y, role }
   const mountedEdges = new Map(); // key -> { g, d, mark }
   let cullQueued = false;
   let hoverTimer = 0;
-
-  const viewport = createViewport(viewportEl, world, {
-    onChange: (view) => {
-      zoomLabel.textContent = `${Math.round(view.k * 100)}%`;
-      root.classList.toggle('tg-far', view.k < 0.55);
-      root.classList.toggle('tg-tiny', view.k < 0.32);
-      world.style.setProperty('--tg-inv', String(Math.min(6, 1 / view.k)));
-      queueCull();
-    },
-  });
 
   // ---- Toolbar ---------------------------------------------------------------------------------
   const modeGroup = h('div', 'tg-seg');
@@ -159,6 +154,16 @@ export function createGraph(container, options = {}) {
   fitButton.appendChild(icon('fit'));
   zoomGroup.append(zoomOut, zoomLabel, zoomIn, fitButton);
   toolbar.append(modeGroup, backButton, doingButton, finishedToggle, unlinkedToggle, spacer, summary, zoomGroup);
+
+  const viewport = createViewport(viewportEl, world, {
+    onChange: (view) => {
+      zoomLabel.textContent = `${Math.round(view.k * 100)}%`;
+      root.classList.toggle('tg-far', view.k < 0.55);
+      root.classList.toggle('tg-tiny', view.k < 0.32);
+      root.classList.toggle('tg-speck', view.k < 0.1);
+      queueFrame();
+    },
+  });
 
   function setLabel(b, text) {
     b.querySelector('.tg-btn-label').textContent = text;
@@ -245,12 +250,20 @@ export function createGraph(container, options = {}) {
     return svg;
   }
 
+  let legendSignature = '';
+
   function renderLegend() {
+    // Rebuilt only when what it says changes, so a data refresh does not disturb a pointer resting on it.
+    const signature = `${ctx.language}|${state.prefs.hiddenRelations.join(',')}`;
+    if (signature === legendSignature) return;
+    legendSignature = signature;
     legend.textContent = '';
     legend.setAttribute('aria-label', L('Legend', '범례'));
 
     const relations = h('div', 'tg-legend-group tg-legend-relations');
-    relations.appendChild(h('span', 'tg-legend-rule', T.flowRule(L)));
+    const rule = h('span', 'tg-legend-rule', T.flowRule(L));
+    rule.title = T.flowRuleHint(L);
+    relations.appendChild(rule);
     for (const relation of ['depends_on', 'derived_from', 'supersedes', 'relates_to', 'conflicts_with', 'part_of']) {
       const text = T.legendRelation(L, relation);
       const hidden = state.prefs.hiddenRelations.includes(relation);
@@ -315,7 +328,16 @@ export function createGraph(container, options = {}) {
       state.selection = selectVisible(state.model, state.prefs);
       const center = state.model.byId.get(state.focusId);
       if (center) ctx.homeProject = center.record.projectId;
-      state.layout = layoutFocus(state.model, state.focusId, { hiddenRelations: state.prefs.hiddenRelations, expanded: state.expanded });
+      // In a narrow pane the cards and the gaps between them are a little smaller, so that the
+      // picture still fits at a size that reads well.
+      const size = viewport.size();
+      const options = { hiddenRelations: state.prefs.hiddenRelations, expanded: state.expanded, metrics: size.w > 0 && size.w < NARROW ? COMPACT_FOCUS : undefined };
+      state.layout = layoutFocus(state.model, state.focusId, options);
+      // With room to spare, show one more step on the flow sides.
+      if (!state.layout.missing && size.w > 0) {
+        const wider = layoutFocus(state.model, state.focusId, { ...options, secondHop: true });
+        if (wider.nodes.length > state.layout.nodes.length && (size.w - 32) / wider.width >= 0.9 && (size.h - 32) / wider.height >= 0.75) state.layout = wider;
+      }
     }
     state.placed = new Map(state.layout.nodes.map((node) => [node.id, node]));
     state.touching = new Map();
@@ -360,18 +382,6 @@ export function createGraph(container, options = {}) {
           : L(`${lane.count} records outside any larger task`, `상위 작업에 속하지 않은 기록 ${lane.count}개`)));
         laneLayer.appendChild(label);
       }
-      if (lane.annex) {
-        const rule = h('div', 'tg-annex-rule');
-        rule.style.left = `${lane.x + 12}px`;
-        rule.style.top = `${lane.annex.ruleY}px`;
-        rule.style.width = `${lane.w - 24}px`;
-        laneLayer.appendChild(rule);
-        const label = h('div', 'tg-lane-label tg-lane-label--annex');
-        place(label, lane.annex);
-        label.appendChild(h('div', 'tg-lane-title', L('Linked records', '연결된 기록')));
-        label.appendChild(h('div', 'tg-lane-sub', L(`${lane.annexCount} that link into this work without being part of it`, `이 작업에 속하지는 않지만 연결된 기록 ${lane.annexCount}개`)));
-        laneLayer.appendChild(label);
-      }
     }
     for (const group of layout.groups ?? []) {
       if (state.mode !== 'flow') break;
@@ -379,6 +389,16 @@ export function createGraph(container, options = {}) {
       if (hideBoxes) box.classList.add('is-plain');
       place(box, group);
       laneLayer.appendChild(box);
+    }
+    // Below a rule: records that link into this work without being part of it.
+    for (const rule of layout.rules ?? []) {
+      const line = h('div', 'tg-annex-rule');
+      line.style.left = `${rule.x}px`;
+      line.style.top = `${rule.y}px`;
+      line.style.width = `${rule.w}px`;
+      const label = h('span', 'tg-annex-label', L(`Linked, not part of it: ${rule.count}`, `속하지는 않지만 연결된 기록 ${rule.count}개`));
+      line.appendChild(label);
+      laneLayer.appendChild(line);
     }
     for (const zone of layout.zones ?? []) {
       const box = h('div', `tg-zone tg-zone--${zone.key}`);
@@ -403,14 +423,35 @@ export function createGraph(container, options = {}) {
       place(b, more);
       laneLayer.appendChild(b);
     }
-    // A link's note sits under the card it explains.
+    for (const more of layout.hopMore ?? []) {
+      const b = button('tg-more tg-more--hop', L(`${more.count} more`, `${more.count}개 더`), () => focusOn(more.via));
+      b.title = L('Put this neighbour in the centre to see them', '이 기록을 중심에 놓으면 모두 볼 수 있습니다');
+      place(b, more);
+      laneLayer.appendChild(b);
+    }
+    // Under a neighbour: what else joins it to the centre, and the note its link carries.
     if (state.mode === 'focus') {
       for (const node of layout.nodes) {
-        if (!node.note) continue;
-        const note = h('div', 'tg-link-note', node.note);
-        note.title = node.note;
-        place(note, { x: node.x, y: node.y + node.h + 2, w: node.w, h: layout.metrics.noteH - 2 });
-        laneLayer.appendChild(note);
+        if (!node.note && !(node.ties && node.ties.length)) continue;
+        const line = h('div', 'tg-link-note');
+        const said = [];
+        for (const tie of node.ties ?? []) {
+          const alerting = tie.relation === 'conflicts_with' || tie.relation === 'collision';
+          const chip = h('span', `tg-also${alerting ? ' tg-also--alert' : ''}`);
+          if (alerting) chip.appendChild(icon('warning'));
+          const words = T.edgeText(L, { relation: tie.relation, from: tie.from, to: tie.to }, state.focusId);
+          const detail = tie.note || (tie.paths ?? []).join(', ');
+          chip.appendChild(h('span', '', detail ? `${words}: ${detail}` : words));
+          said.push(detail ? `${words}: ${detail}` : words);
+          line.appendChild(chip);
+        }
+        if (node.note) {
+          line.appendChild(h('span', 'tg-link-note-text', node.note));
+          said.push(node.note);
+        }
+        line.title = said.join('\n');
+        place(line, { x: node.x, y: node.y + node.h + 2, w: node.w, h: layout.metrics.noteH - 2 });
+        laneLayer.appendChild(line);
       }
     }
   }
@@ -437,7 +478,8 @@ export function createGraph(container, options = {}) {
         el.setAttribute('role', 'button');
         entry = { el, signature: '', x: null, y: null, w: null, h: null };
         mounted.set(placed.id, entry);
-        el.classList.add('is-entering');
+        // A card that is new to the map fades in; one that merely scrolls into view is simply there.
+        if (fadeNewCards) el.classList.add('is-entering');
         nodeLayer.appendChild(el);
       }
       if (entry.signature !== signature) {
@@ -475,7 +517,9 @@ export function createGraph(container, options = {}) {
       if (edge.implied || !edge.d) continue;
       const isLit = lit.edges.has(edge.key);
       if (edge.quiet && !isLit) continue;
-      if (cull && !isLit && !wanted(edge.box, view)) continue;
+      // An edge too long to follow is two short pieces, each naming the far end, until it is lit.
+      const stubbed = Boolean(edge.far && edge.stub && !isLit);
+      if (cull && !isLit && !(stubbed ? edge.stub.boxes.some((box) => wanted(box, view)) : wanted(edge.box, view))) continue;
       keep.add(edge.key);
       let entry = mountedEdges.get(edge.key);
       if (!entry) {
@@ -486,68 +530,197 @@ export function createGraph(container, options = {}) {
         const head = svgElement('path', { class: 'tg-edge-head' });
         g.append(hit, line, head);
         edgeLayer.appendChild(g);
-        entry = { g, hit, line, head, flowing: null, d: null, mark: null };
+        entry = { g, hit, line, head, flowing: null, d: null, mark: null, tags: null };
         mountedEdges.set(edge.key, entry);
       }
+      const d = stubbed ? edge.stub.d : edge.d;
       const classes = ['tg-edge', `tg-edge--${edge.relation}`];
       if (edge.blocking) classes.push('is-blocking');
       if (edge.open) classes.push('is-open');
       if (edge.backward) classes.push('is-backward');
       if (edge.quiet) classes.push('is-quiet');
       if (edge.toZone) classes.push('is-zone');
+      if (edge.hop) classes.push('is-hop');
+      if (stubbed) classes.push('is-stub');
       if (isLit) classes.push('is-lit');
-      if (entry.d !== null && entry.d !== edge.d) classes.push('is-moved');
+      if (entry.d !== d && !world.classList.contains('tg-still')) classes.push('is-moved');
       entry.g.setAttribute('class', classes.join(' '));
-      if (entry.d !== edge.d) {
-        entry.hit.setAttribute('d', edge.d);
-        entry.line.setAttribute('d', edge.d);
+      if (entry.d !== d) {
+        entry.hit.setAttribute('d', d);
+        entry.line.setAttribute('d', d);
         entry.head.setAttribute('d', edge.head || 'M0 0');
         entry.head.style.display = edge.head ? '' : 'none';
-        if (entry.flowing) entry.flowing.setAttribute('d', edge.d);
-        entry.d = edge.d;
+        if (entry.flowing) entry.flowing.setAttribute('d', d);
+        entry.d = d;
       }
-      // Moving dashes on a lit edge, in the direction the work flows.
+      // Moving beads on a lit edge, in the direction the work flows.
       if (isLit && edge.flow && !entry.flowing) {
-        entry.flowing = svgElement('path', { class: 'tg-edge-flow', d: edge.d });
+        entry.flowing = svgElement('path', { class: 'tg-edge-flow', d });
         entry.g.insertBefore(entry.flowing, entry.head);
       } else if (!isLit && entry.flowing) {
         entry.flowing.remove();
         entry.flowing = null;
       }
       // A warning sign in the middle of everything that collides.
-      const alerting = edge.relation === 'conflicts_with' || edge.relation === 'collision';
+      const alerting = (edge.relation === 'conflicts_with' || edge.relation === 'collision' || edge.alert) && !stubbed;
       if (alerting && edge.mid) {
         if (!entry.mark) {
           entry.mark = h('span', 'tg-edge-mark');
           entry.mark.appendChild(icon('warning'));
           labelLayer.appendChild(entry.mark);
         }
-        entry.mark.className = `tg-edge-mark${edge.open ? ' is-open' : ''}${isLit ? ' is-lit' : ''}`;
+        entry.mark.className = `tg-edge-mark${edge.open || edge.alert ? ' is-open' : ''}${isLit ? ' is-lit' : ''}`;
         entry.mark.style.transform = `translate(${edge.mid.x}px, ${edge.mid.y}px)`;
+      } else if (entry.mark) {
+        entry.mark.remove();
+        entry.mark = null;
+      }
+      // The two ends of a stubbed edge say where it leads: a click goes there.
+      if (stubbed) {
+        if (!entry.tags) {
+          entry.tags = [button('tg-edge-tag', null, () => goTo(edge.to)), button('tg-edge-tag', null, () => goTo(edge.from))];
+          entry.tags[0].tabIndex = -1;
+          entry.tags[1].tabIndex = -1;
+          labelLayer.append(entry.tags[0], entry.tags[1]);
+        }
+        const ends = [[edge.stub.tagFrom, edge.to], [edge.stub.tagTo, edge.from]];
+        ends.forEach(([anchor, otherId], i) => {
+          const tag = entry.tags[i];
+          tag.className = `tg-edge-tag tg-edge-tag--${edge.relation} tg-edge-tag--${anchor.align}${edge.blocking ? ' is-blocking' : ''}`;
+          tag.textContent = `#${otherId}`;
+          tag.style.left = `${anchor.x}px`;
+          tag.style.top = `${anchor.y}px`;
+          const other = state.model.byId.get(otherId);
+          tag.title = other ? `${T.edgeText(L, edge, i === 0 ? edge.from : edge.to)}: #${otherId} ${other.record.title}` : '';
+        });
+      } else if (entry.tags) {
+        entry.tags[0].remove();
+        entry.tags[1].remove();
+        entry.tags = null;
       }
     }
     for (const [key, entry] of mountedEdges) {
       if (keep.has(key)) continue;
       entry.g.remove();
       if (entry.mark) entry.mark.remove();
+      if (entry.tags) {
+        entry.tags[0].remove();
+        entry.tags[1].remove();
+      }
       mountedEdges.delete(key);
     }
   }
 
-  function queueCull() {
+  // Brings a record into the middle of the view and selects it.
+  function goTo(id) {
+    const p = state.placed.get(id);
+    if (!p) return;
+    viewport.centerOn({ x: p.x + p.w / 2, y: p.y + p.h / 2 }, { scale: Math.max(viewport.state.k, COMFORTABLE), animate: true });
+    select(id);
+    setTimeout(() => {
+      if (state.destroyed) return;
+      syncNodes();
+      syncEdges();
+      flash([id]);
+    }, 320);
+  }
+
+  // After the view moved: mount what came into view, and keep the lane names on screen.
+  function queueFrame() {
     if (cullQueued || !state.layout) return;
-    if (state.layout.nodes.length <= CULL_FROM && state.layout.edges.length <= CULL_FROM) return;
     cullQueued = true;
     requestAnimationFrame(() => {
       cullQueued = false;
       if (state.destroyed) return;
-      syncNodes();
-      syncEdges();
+      if (state.layout.nodes.length > CULL_FROM || state.layout.edges.length > CULL_FROM) {
+        syncNodes();
+        syncEdges();
+      }
+      syncSticky();
     });
+  }
+
+  // A lane's name stays readable: when its header has scrolled away, or is too small to read,
+  // a chip at the left edge of the view says which lane this is and how far along it is.
+  function syncSticky() {
+    const layout = state.layout;
+    const view = viewport.state;
+    const size = viewport.size();
+    const keep = new Set();
+    if (state.mode === 'flow') {
+      for (const lane of layout.lanes) {
+        const top = lane.y * view.k + view.y;
+        const bottom = (lane.y + lane.h) * view.k + view.y;
+        if (bottom < 34 || top > size.h - 34 || bottom - top < 30) continue;
+        const header = lane.headerId != null ? state.placed.get(lane.headerId) : null;
+        const anchor = header ?? lane.label;
+        const right = (anchor.x + anchor.w) * view.k + view.x;
+        const anchorBottom = (anchor.y + anchor.h) * view.k + view.y;
+        if (view.k >= 0.55 && right > 96 && anchorBottom > 30) continue;
+        keep.add(lane.key);
+        const node = header ? state.model.byId.get(lane.headerId) : null;
+        const progress = node && node.progress && node.progress.total > 0 ? node.progress : null;
+        const title = node
+          ? node.record.headline || node.record.title
+          : lane.kind === 'shelf' ? L('Without links', '연결 없는 기록') : L('On their own', '따로 있는 기록');
+        const signature = JSON.stringify([title, progress ? [progress.done, progress.total, progress.doing] : lane.count, node ? node.state : '', ctx.language]);
+        let entry = stickyChips.get(lane.key);
+        if (!entry) {
+          const el = button('tg-sticky-chip', null, () => {
+            const target = lane.headerId != null ? state.placed.get(lane.headerId) : lane.label;
+            if (!target) return;
+            viewport.set({ x: 24 - target.x * COMFORTABLE, y: Math.min(60, size.h / 4) - target.y * COMFORTABLE, k: COMFORTABLE }, true);
+            if (lane.headerId != null) select(lane.headerId);
+          });
+          entry = { el, signature: '' };
+          stickyChips.set(lane.key, entry);
+          sticky.appendChild(el);
+        }
+        if (entry.signature !== signature) {
+          entry.signature = signature;
+          entry.el.textContent = '';
+          if (node) {
+            const badge = h('span', `tg-kind tg-kind--${node.record.kind}`);
+            badge.appendChild(icon(node.record.kind));
+            entry.el.appendChild(badge);
+          }
+          entry.el.appendChild(h('span', 'tg-sticky-title', title));
+          if (progress) {
+            entry.el.appendChild(h('span', 'tg-meta-progress', `${progress.done}/${progress.total}`));
+            if (progress.doing > 0) {
+              const doing = h('span', 'tg-meta-doing');
+              doing.appendChild(h('span', 'tg-meta-doing-dot'));
+              doing.appendChild(h('span', '', String(progress.doing)));
+              entry.el.appendChild(doing);
+            }
+          } else if (!node) entry.el.appendChild(h('span', 'tg-meta-progress', String(lane.count)));
+          entry.el.title = node
+            ? `${node.record.title}${progress ? `\n${T.progressText(L, progress)}${progress.doing ? `, ${T.doingCountText(L, progress.doing)}` : ''}` : ''}`
+            : title;
+        }
+        const left = Math.max(8, Math.min(lane.x * view.k + view.x + 8, size.w - 120));
+        // Astride the lane's upper edge, where it covers no card until the lane's top has scrolled away.
+        const y = Math.max(8, Math.min(top - 14, bottom - 34));
+        entry.el.style.transform = `translate(${Math.round(left)}px, ${Math.round(y)}px)`;
+      }
+    }
+    for (const [key, entry] of stickyChips) {
+      if (keep.has(key)) continue;
+      entry.el.remove();
+      stickyChips.delete(key);
+    }
   }
 
   // ---- Lighting: what a selected or hovered record connects to ---------------------------------
   const lit = { nodes: new Set(), edges: new Set(), labels: [] };
+
+  // The words for an edge that is hovered itself: the relation read along the arrow, and whatever
+  // else joins the same two records.
+  function edgeWords(edge) {
+    const words = [T.relationText(L, edge.relation)];
+    for (const other of edge.also ?? []) words.push(T.relationText(L, other.relation));
+    return words.join(', ');
+  }
 
   function computeLit() {
     lit.nodes = new Set();
@@ -561,8 +734,9 @@ export function createGraph(container, options = {}) {
       lit.nodes.add(edgeHover.to);
       lit.edges.add(edgeHover.key);
       if (edgeHover.mid && !edgeHover.toZone) {
-        const words = T.edgeText(L, edgeHover, edgeHover.from);
-        lit.labels.push({ edge: edgeHover, x: edgeHover.mid.x, y: edgeHover.mid.y, align: 'center', text: edgeHover.note ? `${words}: ${edgeHover.note}` : words });
+        const words = edgeWords(edgeHover);
+        const notes = [edgeHover.note, ...(edgeHover.also ?? []).map((other) => other.note || other.paths.join(', '))].filter(Boolean).join(', ');
+        lit.labels.push({ edge: edgeHover, x: edgeHover.mid.x, y: edgeHover.mid.y, align: 'center', text: notes ? `${words}: ${notes}` : words });
       }
       return;
     }
@@ -579,7 +753,8 @@ export function createGraph(container, options = {}) {
       lit.edges.add(edge.key);
       if (focusView || edge.toZone) continue;
       const anchor = edge.from === id ? edge.nearTo : edge.nearFrom;
-      if (anchor) lit.labels.push({ edge, x: anchor.x, y: anchor.y, align: anchor.align, text: T.edgeText(L, edge, id) });
+      // Next to a card there is room for one phrase; a warning sign stands for the rest, which a hover on the edge spells out.
+      if (anchor) lit.labels.push({ edge, x: anchor.x, y: anchor.y, align: anchor.align, text: T.edgeText(L, edge, id), alert: edge.alert });
     }
   }
 
@@ -591,6 +766,7 @@ export function createGraph(container, options = {}) {
     for (const label of labelLayer.querySelectorAll('.tg-edge-label')) label.remove();
     for (const label of lit.labels) {
       const el = h('span', `tg-edge-label tg-edge-label--${label.edge.relation} tg-edge-label--${label.align}${label.edge.blocking ? ' is-blocking' : ''}`, label.text);
+      if (label.alert) el.appendChild(icon('warning'));
       el.style.left = `${label.x}px`;
       el.style.top = `${label.y}px`;
       labelLayer.appendChild(el);
@@ -608,10 +784,16 @@ export function createGraph(container, options = {}) {
     const actions = [];
     if (state.mode === 'focus') {
       if (layout.missing) {
-        title = total ? L('Pick a record', '기록을 고르세요') : L('No records yet', '아직 기록이 없습니다');
-        body = total
-          ? L('Select a record in the flow and press F, or double-click it, to see everything linked to it.', '전체 흐름에서 기록을 선택하고 F를 누르거나 더블 클릭하면 그 기록에 연결된 것을 모두 볼 수 있습니다.')
-          : L('Records appear here as agents save their work, or when you add one.', '에이전트가 작업을 저장하거나 직접 기록을 추가하면 여기에 나타납니다.');
+        if (!total) {
+          title = L('No records yet', '아직 기록이 없습니다');
+          body = L('Records appear here as agents save their work, or when you add one.', '에이전트가 작업을 저장하거나 직접 기록을 추가하면 여기에 나타납니다.');
+        } else if (state.focusId != null) {
+          title = L('This record is not here', '이 기록은 여기에 없습니다');
+          body = L(`#${state.focusId} is not among the records loaded for this view.`, `#${state.focusId} 기록은 이 화면에 불러온 기록에 없습니다.`);
+        } else {
+          title = L('Pick a record', '기록을 고르세요');
+          body = L('Select a record in the flow and press F, or double-click it, to see everything linked to it.', '전체 흐름에서 기록을 선택하고 F를 누르거나 더블 클릭하면 그 기록에 연결된 것을 모두 볼 수 있습니다.');
+        }
         if (total) actions.push(button('tg-btn', L('Back to the flow', '전체 흐름으로'), () => switchMode('flow')));
       } else if (layout.nodes.length === 1) {
         notice.appendChild(h('span', 'tg-notice-item', L('This record has no links yet. Agents add links when they save; you can add one from the record.', '이 기록에는 아직 연결이 없습니다. 에이전트가 저장할 때 연결을 붙이고, 기록에서 직접 추가할 수도 있습니다.')));
@@ -655,8 +837,10 @@ export function createGraph(container, options = {}) {
   function refresh({ data = false, layout = false, view = null } = {}) {
     if (state.destroyed) return;
     if (data) {
+      const before = state.model.inProgress.join(',');
       state.model = buildModel(opts.records, opts.links);
-      state.doingCursor = -1;
+      // The walk through the work in progress starts over only when that work changed.
+      if (state.model.inProgress.join(',') !== before) state.doingCursor = -1;
     }
     ctx.language = L('en', 'ko');
     root.dataset.mode = state.mode;
@@ -666,13 +850,17 @@ export function createGraph(container, options = {}) {
     renderToolbar();
     renderLegend();
     if (first || view) world.classList.add('tg-still');
+    // The view is set before the cards are mounted, so that the right ones are.
+    if (!state.viewReady || view === 'initial') initialView();
     renderStatic();
     computeLit();
+    fadeNewCards = !first && !view;
     syncNodes();
+    fadeNewCards = false;
     applyLit();
     renderEmpty();
     viewportEl.setAttribute('aria-activedescendant', state.selectedId != null && mounted.has(state.selectedId) ? `${uid}-n${state.selectedId}` : '');
-    if (!state.viewReady || view === 'initial') initialView();
+    syncSticky();
     if (first || view) {
       // Let the first frame land without the glide that later changes get.
       requestAnimationFrame(() => requestAnimationFrame(() => world.classList.remove('tg-still')));
@@ -747,9 +935,13 @@ export function createGraph(container, options = {}) {
 
   // ---- Actions ---------------------------------------------------------------------------------
   function setPrefs(change) {
+    const opensShelf = change.showUnlinked === true && !state.prefs.showUnlinked;
     state.prefs = { ...state.prefs, ...cleanPrefs({ ...state.prefs, ...change }) };
     if (opts.onPrefsChange) opts.onPrefsChange({ ...state.prefs, hiddenRelations: [...state.prefs.hiddenRelations] });
     refresh({ layout: true });
+    // The shelf opens at the very bottom of the map: bring it into view so the click has a visible answer.
+    const shelf = opensShelf && state.mode === 'flow' ? state.layout.lanes.find((lane) => lane.kind === 'shelf') : null;
+    if (shelf) viewport.reveal({ x: shelf.x, y: shelf.y, w: Math.min(shelf.w, 600), h: Math.min(shelf.h, 240) }, { margin: 24 });
   }
 
   function select(id, { reveal = false, silent = false } = {}) {
@@ -757,17 +949,15 @@ export function createGraph(container, options = {}) {
       if (reveal && id != null) revealCard(id);
       return;
     }
-    const wasForced = state.selectedId != null && state.selection && state.mode === 'flow' && !state.placed.has(state.selectedId);
+    // A folded record is on the map only while it is selected, so the map changes with it.
+    const leaves = state.mode === 'flow' && state.selection.forced.has(state.selectedId) && !state.pins.has(state.selectedId);
+    const arrives = state.mode === 'flow' && id != null && !state.placed.has(id) && state.model.byId.has(id);
     state.selectedId = id;
     state.hoverId = null;
     state.hoverEdge = null;
-    const needsLayout = state.mode === 'flow' && ((id != null && !state.placed.has(id) && state.model.byId.has(id)) || wasForced || pinnedOnly.size > 0);
-    if (needsLayout) {
-      pinnedOnly.clear();
-      const before = new Set(state.placed.keys());
-      refresh({ layout: true });
-      if (id != null && !before.has(id) && state.placed.has(id)) pinnedOnly.add(id);
-    } else {
+    clearTimeout(hoverTimer);
+    if (leaves || arrives) refresh({ layout: true });
+    else {
       for (const [nodeId, entry] of mounted) entry.el.classList.toggle('is-selected', nodeId === id);
       applyLit();
       viewportEl.setAttribute('aria-activedescendant', id != null && mounted.has(id) ? `${uid}-n${id}` : '');
@@ -775,8 +965,6 @@ export function createGraph(container, options = {}) {
     if (reveal && id != null) revealCard(id);
     if (!silent && opts.onSelect) opts.onSelect(id);
   }
-  // Records that are on the map only because they are selected: they go when the selection moves on.
-  const pinnedOnly = new Set();
 
   function revealCard(id) {
     const p = state.placed.get(id);
@@ -789,6 +977,7 @@ export function createGraph(container, options = {}) {
     if (changed && remember && state.mode === 'focus' && state.focusId != null) state.history.push(state.focusId);
     if (state.mode !== 'focus') state.history = [];
     const modeChanged = state.mode !== 'focus';
+    const selectionChanged = state.selectedId !== id;
     state.mode = 'focus';
     state.focusId = id;
     state.selectedId = id;
@@ -807,9 +996,12 @@ export function createGraph(container, options = {}) {
         if (p) viewport.centerOn({ x: p.x + p.w / 2, y: p.y + p.h / 2 }, { animate: true });
       }
     }
+    // One callback for one action: asking for a centre says "focus view" as well. The centre is
+    // also the selected record, so a host that shows details for the selection hears of that too.
     if (!silent) {
-      if (modeChanged && opts.onModeChange) opts.onModeChange('focus');
       if (opts.onFocus) opts.onFocus(id);
+      else if (modeChanged && opts.onModeChange) opts.onModeChange('focus');
+      if (selectionChanged && opts.onSelect) opts.onSelect(id);
     }
   }
 
@@ -875,7 +1067,7 @@ export function createGraph(container, options = {}) {
       if (viewport.scaleFor(box, 16) >= 0.7) {
         state.doingCursor = shown.length - 1;
         viewport.frame(box, { max: 1, min: 0.7, pad: 16, animate: true });
-        queueCull();
+        queueFrame();
         setTimeout(() => flash(shown), 60);
         announce(L(`${shown.length} records in progress`, `진행 중인 기록 ${shown.length}개`));
         return;
@@ -915,7 +1107,6 @@ export function createGraph(container, options = {}) {
       // A second click of a double click must not hop on to whatever slid under the pointer.
       if (performance.now() - state.lastFocusAt < 400) return;
       focusOn(id);
-      if (opts.onSelect) opts.onSelect(id);
       return;
     }
     select(id);
@@ -1004,7 +1195,7 @@ export function createGraph(container, options = {}) {
     else if (key === 'Enter') {
       if (state.selectedId != null && opts.onOpen) opts.onOpen(state.selectedId);
       else handled = false;
-    } else if (key === 'f' || key === 'F' || key === 'ㄹ') {
+    } else if (event.code === 'KeyF' || key === 'f' || key === 'F') {
       if (state.selectedId != null) focusOn(state.selectedId);
       else handled = false;
     } else if (key === 'Escape') {
@@ -1013,7 +1204,7 @@ export function createGraph(container, options = {}) {
     } else if (key === '+' || key === '=') viewport.zoomAt(1.25, null, null, true);
     else if (key === '-' || key === '_') viewport.zoomAt(1 / 1.25, null, null, true);
     else if (key === '0') fitAll(true);
-    else if (key === 'i' || key === 'I' || key === 'ㅑ') goToInProgress();
+    else if (event.code === 'KeyI' || key === 'i' || key === 'I') goToInProgress();
     else if (key === 'Backspace' && state.mode === 'focus' && state.history.length) goBack();
     else handled = false;
     if (handled) {
@@ -1028,11 +1219,27 @@ export function createGraph(container, options = {}) {
   viewportEl.addEventListener('pointerleave', () => setHover(null, null));
   viewportEl.addEventListener('keydown', onKeyDown);
 
+  let lastSize = viewport.size();
   const resizeObserver = typeof ResizeObserver === 'function'
     ? new ResizeObserver(() => {
         if (state.destroyed) return;
+        const size = viewport.size();
         if (!state.viewReady) initialView();
-        queueCull();
+        else if (state.mode === 'focus' && Math.abs(size.w - lastSize.w) > 48) refresh({ layout: true });
+        else {
+          // A panel opening beside the graph must not cover the record it is about: when the
+          // selected card was in view before, it stays in view.
+          const p = state.selectedId != null ? state.placed.get(state.selectedId) : null;
+          if (p) {
+            const view = viewport.state;
+            const x = p.x * view.k + view.x;
+            const y = p.y * view.k + view.y;
+            const wasInView = x < lastSize.w && x + p.w * view.k > 0 && y < lastSize.h && y + p.h * view.k > 0;
+            if (wasInView) revealCard(p.id);
+          }
+        }
+        lastSize = size;
+        queueFrame();
       })
     : null;
   if (resizeObserver) resizeObserver.observe(viewportEl);
@@ -1055,12 +1262,18 @@ export function createGraph(container, options = {}) {
         data = true;
       }
       if ('truncated' in partial) opts.truncated = Boolean(partial.truncated);
-      for (const name of ['L', 'formatAge', 'projectName', 'onSelect', 'onOpen', 'onFocus', 'onModeChange', 'onPrefsChange']) {
-        if (name in partial && (partial[name] || name === 'projectName' || name.startsWith('on'))) opts[name] = partial[name] ?? (name === 'L' ? opts.L : name === 'formatAge' ? opts.formatAge : null);
+      if (typeof partial.L === 'function') opts.L = partial.L;
+      if (typeof partial.formatAge === 'function') opts.formatAge = partial.formatAge;
+      if ('projectName' in partial) opts.projectName = partial.projectName ?? null;
+      for (const name of ['onSelect', 'onOpen', 'onFocus', 'onModeChange', 'onPrefsChange']) {
+        if (name in partial) opts[name] = partial[name] ?? null;
       }
       if ('prefs' in partial && partial.prefs) {
-        state.prefs = { ...DEFAULT_PREFS, ...cleanPrefs(partial.prefs) };
-        layout = true;
+        const next = { ...DEFAULT_PREFS, ...cleanPrefs(partial.prefs) };
+        if (JSON.stringify(next) !== JSON.stringify(state.prefs)) {
+          state.prefs = next;
+          layout = true;
+        }
       }
       if ('mode' in partial && (partial.mode === 'flow' || partial.mode === 'focus') && partial.mode !== state.mode) {
         state.mode = partial.mode;
@@ -1082,9 +1295,17 @@ export function createGraph(container, options = {}) {
       }
       let reveal = false;
       if ('selectedId' in partial && (partial.selectedId ?? null) !== state.selectedId) {
-        state.selectedId = partial.selectedId ?? null;
-        reveal = state.selectedId != null;
-        layout = layout || state.mode === 'flow';
+        const id = partial.selectedId ?? null;
+        // The map is laid out again only when the selection brings a folded record in or lets one go.
+        if (state.mode === 'flow' && state.selection) {
+          const leaves = state.selection.forced.has(state.selectedId) && !state.pins.has(state.selectedId);
+          const arrives = id != null && !state.placed.has(id) && state.model.byId.has(id);
+          layout = layout || leaves || arrives;
+        }
+        state.selectedId = id;
+        state.hoverId = null;
+        state.hoverEdge = null;
+        reveal = id != null;
       }
       const refocused = state.mode === 'focus' && layout && view !== 'initial' && !data;
       refresh({ data, layout, view });

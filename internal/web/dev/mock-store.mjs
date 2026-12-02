@@ -42,8 +42,8 @@ const INVERSE = {
 
 // The texts agents read are ported from Sources/TroyMCP/Text.swift character for character,
 // and those use a long dash and a raised dot as separators.
-const DASH = ' — ';
-const DOT = ' · ';
+const DASH = ' \u2014 ';
+const DOT = ' \u00b7 ';
 
 const length = (text) => Array.from(text).length;
 const isFinished = (status) => status === 'done' || status === 'dropped';
@@ -100,7 +100,6 @@ function normalizeTags(tags) {
     checkNoNUL(raw, 'A tag');
     const tag = raw.trim();
     if (tag === '') continue;
-    // eslint-disable-next-line no-control-regex
     if (/["\\\u0000-\u001f\u007f]/.test(tag)) {
       throw invalid(`Tag "${Array.from(tag).slice(0, 20).join('')}" contains a quote, a backslash or a control character. Use plain words.`);
     }

@@ -76,7 +76,7 @@ test('claims, takeover and history', () => {
   assert.equal(task.rev, 1);
 
   store.at(NOW - span('2d'), () => store.update(task.id, { status: 'doing' }, 'codex/7c1'));
-  let summary = store.summary(store.row(task.id));
+  const summary = store.summary(store.row(task.id));
   assert.equal(summary.assignee, 'codex/7c1');
   assert.equal(summary.stale, true, 'claimed more than 24 hours ago');
 

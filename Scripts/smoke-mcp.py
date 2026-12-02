@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end check of `troy mcp` over real pipes, in both protocol generations.
 
-usage: python3 Scripts/smoke-mcp.py [path/to/troy]   (default: .build/debug/troy)
+usage: python3 Scripts/smoke-mcp.py [path/to/troy]   (default: build/troy)
 
 Starts the binary with a temporary database, speaks newline-delimited JSON-RPC to it,
 calls every tool at least once and exits non-zero with a clear message on the first failure.
@@ -257,7 +257,7 @@ def run_hook(binary, workdir):
 
 
 def main():
-    binary = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else ".build/debug/troy")
+    binary = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "build/troy")
     check(os.access(binary, os.X_OK), f"{binary} is not an executable; build it first")
     workdir = tempfile.mkdtemp(prefix="troy-smoke-")
     try:

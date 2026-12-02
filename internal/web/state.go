@@ -1,0 +1,219 @@
+package web
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"time"
+
+	"github.com/sjk0503/troy/internal/core"
+)
+
+// The state file: how a second `troy ui` finds the server that is already up for a database,
+// so it opens that one in the browser instead of starting another.
+//
+// It lies next to the database as `ui.json` and holds the port and the sign-in token, so it is
+// readable by its owner only. The server writes it once it listens and removes it when it stops
+// cleanly. A file left by a server that was killed proves nothing: Running always asks the
+// server itself.
+
+// stateFileName is the state file's name in the database's folder.
+const stateFileName = "ui.json"
+
+// uiState is what the state file holds.
+type uiState struct {
+	PID   int    `json:"pid"`
+	Port  int    `json:"port"`
+	Token string `json:"token"`
+	// When the server started, in milliseconds since 1970.
+	StartedAt int64 `json:"startedAt"`
+	// The database file the server serves, as an absolute path.
+	Database string `json:"database"`
+	Version  string `json:"version"`
+}
+
+// absolutePath is a database path as the server reports it: `~` expanded, absolute, clean.
+// An in-memory database stays ":memory:".
+func absolutePath(dbPath string) string {
+	if dbPath == "" || dbPath == ":memory:" {
+		return dbPath
+	}
+	expanded := core.ExpandTilde(dbPath)
+	if absolute, err := filepath.Abs(expanded); err == nil {
+		return absolute
+	}
+	return filepath.Clean(expanded)
+}
+
+// StatePath is where the server of the database at dbPath keeps its state file: `ui.json` in
+// the database's folder. Empty for an in-memory database, which has no folder.
+func StatePath(dbPath string) string {
+	if dbPath == "" || dbPath == ":memory:" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(absolutePath(dbPath)), stateFileName)
+}
+
+// signInAddress is the address that opens the app and signs the browser in.
+func signInAddress(port int, token string) string {
+	return "http://127.0.0.1:" + strconv.Itoa(port) + "/?t=" + token
+}
+
+// Running reports whether a Troy server is up for the database at dbPath and, when one is, the
+// address that opens it (the one `troy ui` printed, sign-in token included). It reads the state
+// file and then asks the server it names, with the token from the file: only the server that
+// wrote the file accepts it, and its answer says which database it serves.
+func Running(dbPath string) (url string, ok bool) {
+	wanted := absolutePath(dbPath)
+	state, found := readState(StatePath(dbPath))
+	if !found || !sameDatabase(state.Database, wanted) {
+		return "", false
+	}
+	served, alive := askDatabase(state.Port, state.Token, 2*time.Second)
+	if !alive || !sameDatabase(served, wanted) {
+		return "", false
+	}
+	return signInAddress(state.Port, state.Token), true
+}
+
+// sameDatabase reports whether two paths name one database file: the same text for this
+// system, or the same file on disk under two spellings.
+func sameDatabase(a, b string) bool {
+	if a == "" || b == "" || a == ":memory:" || b == ":memory:" {
+		return false
+	}
+	if core.SamePath(filepath.Clean(a), filepath.Clean(b)) {
+		return true
+	}
+	first, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	second, err := os.Stat(b)
+	if err != nil {
+		return false
+	}
+	return os.SameFile(first, second)
+}
+
+// readState reads a state file. found is false when there is none or it does not hold what a
+// server writes.
+func readState(path string) (state uiState, found bool) {
+	if path == "" {
+		return uiState{}, false
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return uiState{}, false
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, 64<<10))
+	if err != nil || json.Unmarshal(data, &state) != nil {
+		return uiState{}, false
+	}
+	if state.Port < 1 || state.Port > 65535 || !isToken(state.Token) {
+		return uiState{}, false
+	}
+	return state, true
+}
+
+// isToken reports whether text looks like a sign-in token: it goes into a header and an
+// address as it is, so nothing else is let through.
+func isToken(text string) bool {
+	if len(text) < 16 || len(text) > 200 {
+		return false
+	}
+	for index := 0; index < len(text); index++ {
+		character := text[index]
+		switch {
+		case character >= '0' && character <= '9', character >= 'a' && character <= 'z',
+			character >= 'A' && character <= 'Z', character == '-', character == '_':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// writeState puts the state file in place, readable by its owner only. It is written under
+// another name first and renamed, so a reader never finds half a file and the access is set
+// before the token is in it.
+func writeState(path string, state uiState) error {
+	data, err := json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		return err
+	}
+	// An empty file first (CreateTemp makes it with mode 0600), then its access, then the token.
+	file, err := os.CreateTemp(filepath.Dir(path), stateFileName+".*.tmp")
+	if err != nil {
+		return err
+	}
+	partial := file.Name()
+	placed := false
+	defer func() {
+		if !placed {
+			os.Remove(partial)
+		}
+	}()
+	if err := file.Close(); err != nil {
+		return err
+	}
+	if err := restrictToOwner(partial); err != nil {
+		return err
+	}
+	// The file exists, so this keeps its access and only fills it.
+	if err := os.WriteFile(partial, append(data, '\n'), 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(partial, path); err != nil {
+		return err
+	}
+	placed = true
+	return nil
+}
+
+// removeState removes the state file when it is still this server's: another server whose
+// database lies in the same folder may have written its own since.
+func removeState(path, token string) {
+	if state, found := readState(path); found && sameToken(state.Token, token) {
+		os.Remove(path)
+	}
+}
+
+// askDatabase asks the server on port which database it serves, signed in with token.
+// alive is false when nothing answers there or the answer is not a Troy server's that knows
+// the token.
+func askDatabase(port int, token string, timeout time.Duration) (dbPath string, alive bool) {
+	client := &http.Client{
+		Timeout: timeout,
+		// Straight to this machine: never through a proxy, and nowhere else on a redirect.
+		Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true},
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	request, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(port)+"/api/meta", nil)
+	if err != nil {
+		return "", false
+	}
+	request.AddCookie(&http.Cookie{Name: cookieName(port), Value: token})
+	response, err := client.Do(request)
+	if err != nil {
+		return "", false
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return "", false
+	}
+	var meta struct {
+		DBPath string `json:"dbPath"`
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	if err != nil || json.Unmarshal(data, &meta) != nil || meta.DBPath == "" {
+		return "", false
+	}
+	return meta.DBPath, true
+}

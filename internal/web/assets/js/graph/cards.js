@@ -3,7 +3,7 @@
 
 import { headlineOf } from './headline.js';
 import { icon } from './icons.js';
-import { doingCountText, kindName, progressText, stateName, stateSentence, staleHint, staleText, waitsOnText } from './text.js';
+import { doingCountText, kindName, progressShort, progressText, stateName, stateSentence, staleHint, staleText, waitsOnText } from './text.js';
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -26,7 +26,7 @@ export function cardSignature(node, placed, ctx) {
     r.status === 'doing' && r.claimedAt != null ? ctx.formatAge(r.claimedAt) : '',
     Boolean(r.stale),
     node.waiting ? node.waitsOn : [],
-    node.progress ? [node.progress.done, node.progress.total, node.progress.doing] : null,
+    node.progress ? [node.progress.done, node.progress.total, node.progress.doing, node.progress.blocked, node.progress.ready] : null,
     node.conflicts.length,
     node.collisions.map((c) => c.id),
     r.projectId !== ctx.homeProject ? ctx.projectLabel(r.projectId) : '',
@@ -36,12 +36,19 @@ export function cardSignature(node, placed, ctx) {
   ]);
 }
 
+function holdsWork(node) {
+  return Boolean(node.progress && node.progress.total > 0);
+}
+
 /** Class names that carry the status, the kind and the role of a card. */
 export function cardClasses(node, placed) {
-  const classes = ['tg-node', `tg-node--${node.record.kind}`, `is-${node.state}`];
+  // A parent with parts is not something to "start now": its parts are. It shows their progress instead.
+  const look = holdsWork(node) && node.state === 'ready' ? 'open' : node.state;
+  const classes = ['tg-node', `tg-node--${node.record.kind}`, `is-${look}`];
   if (placed.role === 'lane') classes.push('tg-node--lane');
   if (placed.role === 'group') classes.push('tg-node--group');
   if (placed.role === 'center') classes.push('tg-node--center');
+  if (placed.role === 'hop') classes.push('tg-node--hop');
   if (node.record.stale) classes.push('is-stale');
   if (node.waiting) classes.push('is-waiting');
   if (node.conflicts.length || node.collisions.length) classes.push('has-alert');
@@ -55,6 +62,18 @@ export function fillCard(card, node, placed, ctx) {
   const r = node.record;
   const center = placed.role === 'center';
   card.textContent = '';
+
+  // One step further out in the focus view: a single line with status, short title and number.
+  if (placed.role === 'hop') {
+    const status = el('span', `tg-status tg-status--${node.state}`);
+    status.appendChild(icon(node.state));
+    card.appendChild(status);
+    card.appendChild(el('span', 'tg-hop-title', headlineOf(r)));
+    card.appendChild(el('span', 'tg-id', `#${r.id}`));
+    card.title = r.title;
+    card.setAttribute('aria-label', `${kindName(L, r.kind)} #${r.id}: ${r.title}. ${stateSentence(L, node, formatAge)}`);
+    return;
+  }
 
   if (node.state === 'doing') card.appendChild(el('span', 'tg-node-halo'));
 
@@ -76,15 +95,29 @@ export function fillCard(card, node, placed, ctx) {
   }
 
   const meta = el('div', 'tg-node-meta');
-  const status = el('span', `tg-status tg-status--${node.state}`);
-  status.appendChild(icon(node.state));
-  let words;
-  if (node.state === 'doing') words = r.assignee || stateName(L, 'doing');
-  else if (node.state === 'blocked') words = waitsOnText(L, node.waitsOn);
-  else if (node.state === 'open') words = center ? stateName(L, 'open') : kindName(L, r.kind);
-  else words = stateName(L, node.state);
-  status.appendChild(el('span', 'tg-status-text', words));
-  meta.appendChild(status);
+  const parent = holdsWork(node);
+  const ownState = parent && (node.state === 'ready' || node.state === 'open') ? null : node.state;
+  if (ownState) {
+    const status = el('span', `tg-status tg-status--${ownState}`);
+    status.appendChild(icon(ownState));
+    let words;
+    if (ownState === 'doing') words = r.assignee || stateName(L, 'doing');
+    else if (ownState === 'blocked') {
+      // A parent also has to say how far its parts are: the short form leaves room for that.
+      words = parent ? node.waitsOn.map((id) => `#${id}`).slice(0, 2).join(' ') + (node.waitsOn.length > 2 ? ` +${node.waitsOn.length - 2}` : '') : waitsOnText(L, node.waitsOn);
+      status.title = waitsOnText(L, node.waitsOn);
+    } else if (ownState === 'open') words = center ? stateName(L, 'open') : kindName(L, r.kind);
+    else words = stateName(L, ownState);
+    status.appendChild(el('span', 'tg-status-text', words));
+    meta.appendChild(status);
+  } else {
+    // What it contains says more than its own status.
+    const status = el('span', 'tg-status tg-status--parts');
+    status.appendChild(icon('parts'));
+    status.appendChild(el('span', 'tg-status-text', progressShort(L, node.progress)));
+    status.title = progressText(L, node.progress);
+    meta.appendChild(status);
+  }
 
   if (node.state === 'doing') {
     if (r.claimedAt != null) meta.appendChild(el('span', 'tg-meta-age', formatAge(r.claimedAt)));
@@ -95,20 +128,18 @@ export function fillCard(card, node, placed, ctx) {
       flag.title = staleHint(L);
       meta.appendChild(flag);
     }
-    if (node.waiting) {
-      const wait = el('span', 'tg-flag tg-flag--wait');
-      wait.appendChild(icon('blocked'));
-      wait.appendChild(el('span', '', `#${node.waitsOn[0]}${node.waitsOn.length > 1 ? ` +${node.waitsOn.length - 1}` : ''}`));
-      wait.title = waitsOnText(L, node.waitsOn);
-      meta.appendChild(wait);
-    }
   }
-  if (node.progress && node.progress.total > 0) {
-    const progress = el('span', 'tg-meta-progress', `${node.progress.done}/${node.progress.total}`);
-    progress.title = progressText(L, node.progress);
-    meta.appendChild(progress);
-    if (node.progress.doing > 0 && (placed.role === 'lane' || center)) {
-      meta.appendChild(el('span', 'tg-meta-doing', doingCountText(L, node.progress.doing)));
+  if (parent) {
+    if (ownState) {
+      const progress = el('span', 'tg-meta-progress', `${node.progress.done}/${node.progress.total}`);
+      progress.title = progressText(L, node.progress);
+      meta.appendChild(progress);
+    }
+    if (node.progress.doing > 0 && node.state !== 'doing') {
+      const doing = el('span', 'tg-meta-doing');
+      doing.appendChild(el('span', 'tg-meta-doing-dot'));
+      doing.appendChild(el('span', '', doingCountText(L, node.progress.doing)));
+      meta.appendChild(doing);
     }
   }
   if (r.projectId !== ctx.homeProject) {
@@ -122,7 +153,8 @@ export function fillCard(card, node, placed, ctx) {
     const also = el('span', 'tg-meta-also');
     also.appendChild(icon('parts'));
     also.appendChild(el('span', '', placed.alsoPartOf.map((id) => `#${id}`).join(', ')));
-    also.title = L(`Also part of ${placed.alsoPartOf.map((id) => `#${id}`).join(', ')}`, `${placed.alsoPartOf.map((id) => `#${id}`).join(', ')}에도 속함`);
+    // Korean particles change with the sound of the number before them, so the numbers come last.
+    also.title = L(`Also part of ${placed.alsoPartOf.map((id) => `#${id}`).join(', ')}`, `다른 상위도 있음: ${placed.alsoPartOf.map((id) => `#${id}`).join(', ')}`);
     meta.appendChild(also);
   }
   meta.appendChild(el('span', 'tg-meta-space'));
@@ -140,12 +172,20 @@ export function fillCard(card, node, placed, ctx) {
     card.appendChild(bar);
   }
 
+  // In progress, yet something it needs is not finished: an hourglass where the amber edge arrives.
+  if (node.state === 'doing' && node.waiting) {
+    const wait = el('span', 'tg-node-wait');
+    wait.appendChild(icon('blocked'));
+    wait.title = waitsOnText(L, node.waitsOn);
+    card.appendChild(wait);
+  }
+
   if (node.conflicts.length || node.collisions.length) {
     const alert = el('span', 'tg-node-alert');
     alert.appendChild(icon('warning'));
     const reasons = [];
-    if (node.conflicts.length) reasons.push(L(`Conflicts with ${node.conflicts.map((id) => `#${id}`).join(', ')}`, `${node.conflicts.map((id) => `#${id}`).join(', ')}와 충돌`));
-    for (const hit of node.collisions) reasons.push(L(`Same files as #${hit.id}: ${hit.paths.join(', ')}`, `#${hit.id}와 같은 파일 작업 중: ${hit.paths.join(', ')}`));
+    if (node.conflicts.length) reasons.push(L(`Conflicts with ${node.conflicts.map((id) => `#${id}`).join(', ')}`, `충돌: ${node.conflicts.map((id) => `#${id}`).join(', ')}`));
+    for (const hit of node.collisions) reasons.push(L(`Same files as #${hit.id}: ${hit.paths.join(', ')}`, `같은 파일 작업 중: #${hit.id} (${hit.paths.join(', ')})`));
     alert.title = reasons.join('\n');
     card.appendChild(alert);
   }

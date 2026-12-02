@@ -6,7 +6,7 @@
 //   direction of a scroll, the event is left alone so the page around the graph scrolls.
 // - Two touch points pinch.
 
-export const MIN_SCALE = 0.12;
+export const MIN_SCALE = 0.05;
 export const MAX_SCALE = 2;
 
 const DRAG_THRESHOLD = 4;

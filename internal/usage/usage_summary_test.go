@@ -307,3 +307,28 @@ func TestANewProjectToolCountsFromItsOutcomeUntilItNotesIt(t *testing.T) {
 		t.Errorf("projectsCreatedByTool = %d", s.ProjectsCreatedByTool)
 	}
 }
+
+// Where summer time starts at midnight, west of UTC, 00:00 of that day does not exist. The
+// Swift calendar still gives a first moment inside that day (01:00); the series keeps the day.
+func TestSeriesKeepsADayWhoseMidnightDoesNotExist(t *testing.T) {
+	zone, err := time.LoadLocation("America/Santiago")
+	if err != nil {
+		t.Skip(err)
+	}
+	// 2026-09-06 00:00 does not exist there: the clock goes from 24:00 to 01:00.
+	series := func(since, until time.Time) []string {
+		dates := []string{}
+		for _, day := range NewSummary(nil, 4, since, until, "log", nil, nil, nil, zone).Series {
+			dates = append(dates, day.Date)
+		}
+		return dates
+	}
+	got := series(time.Date(2026, 9, 4, 12, 0, 0, 0, zone), time.Date(2026, 9, 8, 12, 0, 0, 0, zone))
+	if want := []string{"2026-09-04", "2026-09-05", "2026-09-06", "2026-09-07", "2026-09-08"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("series = %v, want %v", got, want)
+	}
+	got = series(time.Date(2026, 9, 6, 12, 0, 0, 0, zone), time.Date(2026, 9, 7, 12, 0, 0, 0, zone))
+	if want := []string{"2026-09-06", "2026-09-07"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("series = %v, want %v", got, want)
+	}
+}

@@ -73,6 +73,13 @@ func isDriveLetter(letter byte) bool {
 	return (letter >= 'a' && letter <= 'z') || (letter >= 'A' && letter <= 'Z')
 }
 
+func (s pathStyle) separator() byte {
+	if s.windows {
+		return '\\'
+	}
+	return '/'
+}
+
 // example is the path the "not an absolute path" error shows.
 func (s pathStyle) example() string {
 	if s.windows {
@@ -337,7 +344,7 @@ func (s pathStyle) recordPath(raw string) string {
 	if s.windows {
 		raw = strings.ReplaceAll(raw, `\`, "/")
 	}
-	path := strings.TrimSpace(raw)
+	path := trimWhitespace(raw)
 	if wildcard := strings.IndexAny(path, "*?["); wildcard >= 0 {
 		prefix := path[:wildcard]
 		slash := strings.LastIndexByte(prefix, '/')
@@ -362,13 +369,4 @@ func (s pathStyle) recordPath(raw string) string {
 		return "/" + joined
 	}
 	return joined
-}
-
-// isBlank: a space or a tab, without the line ends (Swift: CharacterSet.whitespaces).
-func isBlank(r rune) bool {
-	switch r {
-	case '\t', ' ', 0x00A0, 0x1680, 0x202F, 0x205F, 0x3000:
-		return true
-	}
-	return r >= 0x2000 && r <= 0x200A
 }

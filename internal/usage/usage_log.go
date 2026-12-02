@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -197,12 +198,37 @@ const schema = `CREATE TABLE usage (
 ) STRICT;
 CREATE INDEX usage_at ON usage(at);`
 
+// homeDir is the home folder "~" stands for, by the rule internal/core uses for the database
+// (core.HomeDir), so the log always sits next to it: $HOME (on Windows %USERPROFILE%), and the
+// home folder of the account only when that is not set. Empty when it cannot be told.
+func homeDir() string {
+	if homeOverride != nil {
+		return homeOverride()
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return home
+	}
+	if account, err := user.Current(); err == nil {
+		return account.HomeDir
+	}
+	return ""
+}
+
+// Replaces the home folder in tests.
+var homeOverride func() string
+
+// startsWithTilde reports whether path is "~" or starts with "~/" (on Windows also "~\").
+func startsWithTilde(path string) bool {
+	return path == "~" || strings.HasPrefix(path, "~/") || (filepath.Separator == '\\' && strings.HasPrefix(path, `~\`))
+}
+
 // expandTilde expands a leading "~" to the home folder, as NSString.expandingTildeInPath does
-// for "~" and "~/...". On Windows "~\..." is expanded too.
+// for "~" and "~/...". On Windows "~\..." is expanded too. When no home folder is known the
+// path is returned as it is, and the log does not open it (see open).
 func expandTilde(path string) string {
-	if path == "~" || strings.HasPrefix(path, "~/") || (filepath.Separator == '\\' && strings.HasPrefix(path, `~\`)) {
-		home, err := os.UserHomeDir()
-		if err != nil || home == "" {
+	if startsWithTilde(path) {
+		home := homeDir()
+		if home == "" {
 			return path
 		}
 		if path == "~" {
@@ -288,6 +314,12 @@ func (l *Log) RecordAt(event Event, millis int64) {
 	defer l.mu.Unlock()
 	if l.state == stateOff {
 		return
+	}
+	// The queue holds a copy of the call, as the Swift value does: a later write through the
+	// caller's pointer must not change a row that waits for the file.
+	if event.ProjectID != nil {
+		id := *event.ProjectID
+		event.ProjectID = &id
 	}
 	l.queue = append(l.queue, queuedRow{at: millis, event: event})
 	if len(l.queue) > l.queueLimit {
@@ -498,6 +530,16 @@ func (l *Log) openIfNeeded(deadline time.Time) (*sqlitedb.DB, opening) {
 }
 
 func (l *Log) open(deadline time.Time) (*sqlitedb.DB, error) {
+	// A "~" left unexpanded means no home folder is known: a folder named "~" in the working
+	// directory is not where the log belongs.
+	if startsWithTilde(l.path) {
+		return nil, errNotOurs
+	}
+	// A bare file name: the Swift version takes its folder to be "" (deletingLastPathComponent),
+	// which neither exists nor can be created, so its log is off. Go would say ".".
+	if filepath.Base(l.path) == l.path {
+		return nil, errNotOurs
+	}
 	folder := filepath.Dir(l.path)
 	if l.createFolder {
 		if err := os.MkdirAll(folder, 0o755); err != nil {

@@ -1,12 +1,16 @@
-// The short label of a record. The server sends it as `record.headline`; this is the same
-// rule, used for the development fixtures and as a fallback when a record arrives without one.
-// Pure: no DOM.
+// The short label of a record. The server sends it as `record.headline` (internal/web/headline.go);
+// this is the same rule, character for character, used for the development fixtures and as a
+// fallback when a record arrives without one. Pure: no DOM.
 
-/** The widest a headline may be, in display units (a wide character counts 2). */
+/** The widest a headline may be, in display units, before the ellipsis. */
 export const HEADLINE_UNITS = 44;
 
+const MIN_HEAD_UNITS = 12; // a clause break is used only when the head before it says something
 const CLAUSE_BREAKS = [': ', ' - ', '; ', '. ', ', ', ' ('];
-const MIN_HEAD_UNITS = 12;
+const ELLIPSIS = '…';
+
+// What Go's strings.Fields splits on, so both sides collapse the same whitespace.
+const WHITESPACE = /[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/u;
 
 /** True for East Asian wide and fullwidth characters, which take two columns. */
 export function isWide(codePoint) {
@@ -39,68 +43,78 @@ export function displayWidth(text) {
 
 /** All runs of whitespace become one space; no space at either end. */
 export function collapseWhitespace(text) {
-  return String(text ?? '').replace(/\s+/gu, ' ').trim();
+  return String(text ?? '').split(WHITESPACE).filter(Boolean).join(' ');
 }
 
-// A cut must not land right before one of these: the mark would lose its base character.
-function clingsToPrevious(codePoint) {
+// A code point that is drawn as part of the character before it. A cut never lands in front of one.
+function joinsBackward(codePoint) {
   const c = codePoint;
   return (
     c === 0x200d || // zero-width joiner
     (c >= 0xfe00 && c <= 0xfe0f) || // variation selectors
     (c >= 0xe0100 && c <= 0xe01ef) ||
+    (c >= 0x1f3fb && c <= 0x1f3ff) || // emoji skin tones
+    (c >= 0x1160 && c <= 0x11ff) || // Hangul vowels and final consonants
+    (c >= 0xd7b0 && c <= 0xd7ff) ||
     /\p{M}/u.test(String.fromCodePoint(c))
   );
+}
+
+// The first `count` characters, backed off so that a combining sequence stays whole.
+function prefix(chars, count) {
+  let end = Math.min(count, chars.length);
+  if (end >= chars.length) return chars.join('');
+  while (end > 0 && (joinsBackward(chars[end].codePointAt(0)) || chars[end - 1].codePointAt(0) === 0x200d)) end -= 1;
+  return chars.slice(0, end).join('');
 }
 
 /**
  * The headline of a title:
  * - whitespace collapsed;
- * - a title of at most 44 units is used as it is;
- * - otherwise it is cut at the first clause break (": ", " - ", "; ", ". ", ", ", " (") that
- *   leaves a head of 12 to 44 units, which stands on its own without an ellipsis;
- * - otherwise at the last space within 43 units (or, when the text has no usable space,
- *   after 43 units), followed by an ellipsis.
+ * - a title of at most 44 units is its own headline;
+ * - a longer one is cut at the first clause break (": ", " - ", "; ", ". ", ", ", " (") that
+ *   leaves a head of 12 to 44 units; without such a break at the last space within 43 units;
+ *   without a space after 43 units. An ellipsis follows the cut.
  */
-export function makeHeadline(title, maxUnits = HEADLINE_UNITS) {
+export function makeHeadline(title) {
   const text = collapseWhitespace(title);
-  if (displayWidth(text) <= maxUnits) return text;
+  if (displayWidth(text) <= HEADLINE_UNITS) return text;
 
   const chars = Array.from(text);
   const widths = chars.map((ch) => (isWide(ch.codePointAt(0)) ? 2 : 1));
 
-  // First clause break whose head is long enough to mean something and short enough to fit.
+  // The first clause break whose head is long enough to mean something and short enough to fit.
+  // A space in front of the break is not part of the head.
   let offset = 0; // index into `text` (UTF-16) of chars[i]
   let units = 0;
-  for (let i = 0; i < chars.length && units <= maxUnits; i++) {
-    if (units >= MIN_HEAD_UNITS) {
-      for (const mark of CLAUSE_BREAKS) {
-        if (text.startsWith(mark, offset)) return text.slice(0, offset).trimEnd();
-      }
+  for (let i = 0; i < chars.length; i++) {
+    if (units > HEADLINE_UNITS + 1) break;
+    if (units >= MIN_HEAD_UNITS && CLAUSE_BREAKS.some((mark) => text.startsWith(mark, offset))) {
+      const head = text.slice(0, offset).replace(/ +$/, '');
+      const headUnits = displayWidth(head);
+      if (headUnits >= MIN_HEAD_UNITS && headUnits <= HEADLINE_UNITS) return head + ELLIPSIS;
     }
     offset += chars[i].length;
     units += widths[i];
   }
 
-  // Last space that leaves room for the ellipsis.
-  const room = maxUnits - 1;
+  // The last space that leaves room for the ellipsis.
+  const room = HEADLINE_UNITS - 1;
   let lastSpace = -1;
-  let hardCut = 0;
+  let fitting = 0; // how many characters fit in the room
   offset = 0;
   units = 0;
   for (let i = 0; i < chars.length; i++) {
     if (units > room) break;
-    if (chars[i] === ' ' && units >= MIN_HEAD_UNITS) lastSpace = offset;
+    if (chars[i] === ' ') lastSpace = offset;
     offset += chars[i].length;
     units += widths[i];
-    if (units <= room) hardCut = i + 1;
+    if (units <= room) fitting += 1;
   }
-  if (lastSpace > 0) return text.slice(0, lastSpace) + '…';
+  if (lastSpace > 0) return text.slice(0, lastSpace) + ELLIPSIS;
 
-  // No usable space: cut after `room` units, never right before a mark that clings to its base.
-  while (hardCut > 1 && hardCut < chars.length && clingsToPrevious(chars[hardCut].codePointAt(0))) hardCut--;
-  while (hardCut > 1 && chars[hardCut - 1].codePointAt(0) === 0x200d) hardCut--;
-  return chars.slice(0, hardCut).join('').trimEnd() + '…';
+  // One unbroken run: cut it after the room, keeping every character whole.
+  return prefix(chars, fitting) + ELLIPSIS;
 }
 
 /** The headline to show for a record: the server's, or the same rule applied here. */

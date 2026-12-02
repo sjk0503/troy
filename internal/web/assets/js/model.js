@@ -40,6 +40,36 @@ export function displayState(record, blocked = null) {
   return record.isSuperseded ? 'open' : 'ready';
 }
 
+// MARK: Titles
+
+const ELLIPSIS = '\u2026';
+const CLAUSE_BREAK = /^(?:: | - |; |\. |, | \()/;
+
+/**
+ * A title as its core and the rest, using the short label the server made (`headline`).
+ * The headline of a long title is its start, cut at a clause break ("Oversell guard: refuse
+ * the order...") or, failing that, at a word. Lists show the core in full strength and the
+ * rest quieter, so a row is understood at a glance and still says everything.
+ *
+ *   head    the core, without the headline's ellipsis
+ *   tail    everything after it, as written (starting with the punctuation)
+ *   rest    the same without the leading separator, for a line of its own
+ *   clause  true when the cut is at a clause break, so the two parts read apart
+ */
+export function titleParts(record) {
+  const title = String(record.title ?? '').split(/\s+/u).filter(Boolean).join(' ');
+  const headline = String(record.headline ?? '');
+  const whole = { head: title, tail: '', rest: '', clause: false };
+  if (headline === '' || !headline.endsWith(ELLIPSIS)) return whole;
+  const head = headline.slice(0, -1);
+  // A headline made by another rule than the one known here: nothing to split on.
+  if (head === '' || !title.startsWith(head) || title.length === head.length) return whole;
+  const tail = title.slice(head.length);
+  const clause = CLAUSE_BREAK.test(tail);
+  const rest = clause ? tail.replace(/^(?:: | - |; |\. |, | )/, '') : tail.trimStart();
+  return { head, tail, rest, clause };
+}
+
 // MARK: Links seen from one record
 
 /**

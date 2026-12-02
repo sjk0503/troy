@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/sjk0503/troy/internal/sqlitedb"
 )
@@ -120,7 +121,7 @@ func (s *Store) resolve(db *sqlitedb.DB, reference, directory string, exactName 
 	if err != nil {
 		return Project{}, err
 	}
-	if raw := strings.TrimSpace(reference); raw != "" {
+	if raw := trimWhitespace(reference); raw != "" {
 		isNumber := strings.IndexFunc(raw, func(r rune) bool { return r < '0' || r > '9' }) < 0
 		if isNumber {
 			if id, err := strconv.ParseInt(raw, 10, 64); err == nil {
@@ -164,7 +165,7 @@ func (s *Store) resolve(db *sqlitedb.DB, reference, directory string, exactName 
 		}
 		return Project{}, notFound(fmt.Sprintf("No project matches \"%s\". %s", raw, listing(active)))
 	}
-	if raw := strings.TrimSpace(directory); raw != "" {
+	if raw := trimWhitespace(directory); raw != "" {
 		if normalized, err := normalizeDirectory(raw); err == nil {
 			if best, _, found := closestLink(active, normalized, nil); found {
 				return best, nil
@@ -175,38 +176,76 @@ func (s *Store) resolve(db *sqlitedb.DB, reference, directory string, exactName 
 	return Project{}, notFound("No project given and no folder to match. " + listing(active))
 }
 
-// foldForMatching is a name without case and without accents, for finding a typed fragment in
-// it (Swift: range(of:options:) with caseInsensitive and diacriticInsensitive).
+// foldForMatching is a name as the search for a typed fragment compares it: without case, and
+// without the accents of Roman, Greek and Cyrillic letters. It follows what the Swift version
+// got from Foundation (range(of:options:) with caseInsensitive and diacriticInsensitive): a
+// letter below U+0510 with marks on it counts as the letter alone, whether the marks are part
+// of the code point or follow it as code points of their own. Other scripts keep their marks,
+// so a Japanese syllable with a voicing mark stays apart from the one without.
 func foldForMatching(text string) string {
 	var folded strings.Builder
 	folded.Grow(len(text))
-	for _, r := range strings.ToLower(text) {
-		if unicode.Is(unicode.Mn, r) {
+	first := true
+	strip := false // the marks that follow sit on a Roman, Greek or Cyrillic letter
+	for _, r := range text {
+		if !first && isExtendingMark(r) {
+			if !strip {
+				folded.WriteRune(r)
+			}
 			continue
 		}
-		if base, ok := unaccented[r]; ok {
+		first = false
+		if base, ok := accentBase[r]; ok {
 			r = base
 		}
+		if several, ok := caseExpansion[r]; ok {
+			folded.WriteString(several)
+			last, _ := utf8.DecodeLastRuneInString(several)
+			strip = last < accentLimit
+			continue
+		}
+		r = foldCase(r)
+		strip = r < accentLimit
 		folded.WriteRune(r)
 	}
 	return folded.String()
 }
 
-// The lower-case Latin letters that are a base letter with an accent, by their base letter.
-// Letters of their own (ø, đ, ł, ß, æ) are not among them.
-var unaccented = func() map[rune]rune {
-	groups := map[rune]string{
-		'a': "àáâãäåāăą", 'c': "çćĉċč", 'd': "ď", 'e': "èéêëēĕėęě", 'g': "ĝğġģ", 'h': "ĥ",
-		'i': "ìíîïĩīĭį", 'j': "ĵ", 'k': "ķ", 'l': "ĺļľ", 'n': "ñńņň", 'o': "òóôõöōŏő",
-		'r': "ŕŗř", 's': "śŝşš", 't': "ţť", 'u': "ùúûüũūŭůűų", 'w': "ŵ", 'y': "ýÿŷ", 'z': "źżž",
-	}
-	table := map[rune]rune{}
-	for base, accented := range groups {
-		for _, r := range accented {
-			table[r] = base
+// accentLimit: below it lie the Roman, Greek and Cyrillic letters.
+const accentLimit = 0x0510
+
+// isExtendingMark reports whether a code point is drawn on the letter before it (Unicode:
+// Grapheme_Extend).
+func isExtendingMark(r rune) bool {
+	return r >= 0x0300 && unicode.In(r, unicode.Mn, unicode.Me, unicode.Other_Grapheme_Extend)
+}
+
+// foldCase is one code point for all the code points that differ only in case: the lowest of
+// them (K for k, K and the Kelvin sign; the capital sigma for both small ones).
+func foldCase(r rune) rune {
+	least := r
+	for other := unicode.SimpleFold(r); other != r; other = unicode.SimpleFold(other) {
+		if other < least {
+			least = other
 		}
 	}
-	return table
+	return least
+}
+
+// accentBase maps a letter with marks to the letter alone, caseExpansion a code point that
+// becomes several without case (sharp s) to those, already folded. The data is in accents.go.
+var accentBase, caseExpansion = func() (map[rune]rune, map[rune]string) {
+	bases := map[rune]rune{}
+	for _, group := range accentedForms {
+		for _, form := range group.forms {
+			bases[form] = group.base
+		}
+	}
+	expansions := map[rune]string{}
+	for _, entry := range caseFoldExpansions {
+		expansions[entry.from] = strings.Map(foldCase, entry.to)
+	}
+	return bases, expansions
 }()
 
 // closestLink finds the project whose linked folder is folder or its closest ancestor,

@@ -241,7 +241,7 @@ func appendFilters(clauses *[]string, args *[]any, projectID *int64, kinds []Rec
 			*args = append(*args, name)
 		}
 	}
-	if tag = strings.TrimSpace(tag); tag != "" {
+	if tag = trimWhitespace(tag); tag != "" {
 		*clauses = append(*clauses, "EXISTS (SELECT 1 FROM json_each(r.tags) WHERE value = ? COLLATE NOCASE)")
 		*args = append(*args, tag)
 	}

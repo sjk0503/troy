@@ -418,16 +418,20 @@ func NewSummary(
 		s.Busiest = s.Busiest[:10]
 	}
 
-	// A series per local day, every day of the period included.
+	// A series per local day, every day of the period included: the days from since's local
+	// day through until's. The walk goes by calendar date, not by local midnight, because a
+	// midnight can be skipped by a change to summer time (time.Date then answers 23:00 of the
+	// day before), while the Swift calendar still gives a first moment inside that day. A day
+	// starts at or before until exactly when it is not after until's own local day.
 	dayKey := func(t time.Time) string { return t.In(location).Format("2006-01-02") }
 	byDay := map[string]*Day{}
 	start := since.In(location)
+	lastKey := dayKey(until)
 	for offset := 0; ; offset++ {
-		day := time.Date(start.Year(), start.Month(), start.Day()+offset, 0, 0, 0, 0, location)
-		if day.After(until) {
+		key := time.Date(start.Year(), start.Month(), start.Day()+offset, 12, 0, 0, 0, time.UTC).Format("2006-01-02")
+		if key > lastKey {
 			break
 		}
-		key := dayKey(day)
 		byDay[key] = &Day{Date: key}
 	}
 	entryFor := func(key string) *Day {

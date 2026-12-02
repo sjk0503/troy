@@ -5,6 +5,17 @@ import "strings"
 // Where the database lives on each system, as plain functions of the environment and the home
 // folder, so every system's rule is tested on every system.
 
+// defaultDatabasePath picks the rule of a system by its GOOS name.
+func defaultDatabasePath(system string, environment func(string) string, home string) string {
+	switch system {
+	case "darwin", "ios":
+		return databasePathMacOS(home)
+	case "windows":
+		return databasePathWindows(environment, home)
+	}
+	return databasePathXDG(environment, home)
+}
+
 // macOS: ~/Library/Application Support/Troy/troy.db, where the Swift version kept it.
 func databasePathMacOS(home string) string {
 	return strings.TrimRight(home, "/") + "/Library/Application Support/Troy/troy.db"

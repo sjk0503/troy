@@ -15,6 +15,7 @@ import { api } from './api.js';
  * @property {any} data          undefined until the first answer
  * @property {Error|null} error  the last failure, cleared by the next success
  * @property {boolean} loading
+ * @property {boolean} [heldBack]  a screen waits for this list before asking for what it names
  */
 
 const entries = new Map();
@@ -77,7 +78,10 @@ function load(entry) {
     entry.loadedIn = startedIn;
     // The data moved on while this was in flight: go again, if anyone still looks at it.
     if (entry.loadedIn !== epoch && active.has(entry.path)) load(entry);
-    if (changed) notify();
+    // A screen that waited for this list draws again now, changed or not (see queryFrom).
+    const waitedFor = entry.heldBack === true && !entry.loading;
+    if (waitedFor) entry.heldBack = false;
+    if (changed || waitedFor) notify();
   });
 }
 
@@ -96,6 +100,28 @@ export function query(path) {
   asked.add(path);
   if (!entry.loading && entry.loadedIn !== epoch) load(entry);
   return entry;
+}
+
+/** True when an entry's data is as new as anything known: not a stale answer awaiting its refresh. */
+export function isCurrent(entry) {
+  return entry.data !== undefined && !entry.loading && entry.loadedIn === epoch;
+}
+
+/**
+ * Like `query`, for a path that is only known because the list in `from` (another entry)
+ * names it: the overview of each project in the list of projects. While that list waits for
+ * its own refresh, what it names may be gone, so nothing is asked for; what is already known
+ * is shown, and the screen is drawn again as soon as the list is fresh.
+ * @returns {Entry}
+ */
+export function queryFrom(from, path) {
+  if (isCurrent(from)) return query(path);
+  from.heldBack = true;
+  const known = entries.get(path);
+  if (!known) return { path, data: undefined, raw: '', error: null, loading: false, loadedIn: -1, usedAt: 0 };
+  known.usedAt = ++clock;
+  asked.add(path);
+  return known;
 }
 
 /** The data of a path if it is already here, without asking for it. */
@@ -117,13 +143,13 @@ export function endDraw() {
   }
 }
 
-/** The data may have changed: fetch again what is on screen. */
+/**
+ * The data may have changed. Everything known is now stale; the next drawing asks for what
+ * it shows and gets it fetched again. What is no longer on screen is not fetched.
+ */
 export function refresh() {
   epoch += 1;
-  for (const path of active) {
-    const entry = entries.get(path);
-    if (entry && !entry.loading) load(entry);
-  }
+  notify();
 }
 
 /** Puts a known answer in place at once (the reply to a write), ahead of the refresh. */

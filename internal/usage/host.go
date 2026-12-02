@@ -24,9 +24,23 @@ var windowsLaunchers = map[string]bool{
 
 // ProcessFacts is what the system says about one process.
 type ProcessFacts struct {
-	Parent       int32
-	Name         string
+	Parent int32
+	Name   string
+	// StartSeconds: when the process started. Seconds since 1970 on macOS and Windows; on Linux
+	// seconds since boot when Boot is set (see host_linux.go).
 	StartSeconds int64
+	// Boot names the boot StartSeconds counts from, on Linux only; empty elsewhere. Then the
+	// host is written "pid@<Boot>+<StartSeconds>".
+	Boot string
+}
+
+// startText is the text after "@" in a host value.
+func (facts *ProcessFacts) startText() string {
+	seconds := strconv.FormatInt(facts.StartSeconds, 10)
+	if facts.Boot != "" {
+		return facts.Boot + "+" + seconds
+	}
+	return seconds
 }
 
 // HostProcess is the client process that started this one: the nearest ancestor that is not a
@@ -37,7 +51,22 @@ type ProcessFacts struct {
 // client starts both directly or through a shell, which is the form `troy guide --hook`
 // prints. A hook wrapped in a script (Python, Node) reports the wrapper instead.
 func HostProcess() string {
-	return host(int32(os.Getppid()), processLookup())
+	return hostOf(int32(os.Getpid()), int32(os.Getppid()), processLookup(), runtime.GOOS == "windows")
+}
+
+// hostOf starts the walk at the parent of the process self. On Windows the parent pid the
+// system keeps (what os.Getppid returns) can belong to a newer process that took the pid of an
+// exited parent, so there the first step goes through the lookup of self, which accepts a
+// parent only when it started before its child. Elsewhere the parent pid is always current.
+func hostOf(self, parent int32, lookup func(int32) *ProcessFacts, windows bool) string {
+	if windows {
+		facts := lookup(self)
+		if facts == nil {
+			return ""
+		}
+		parent = facts.Parent
+	}
+	return host(parent, lookup)
 }
 
 // host is the walk behind HostProcess, with the lookup passed in so it can be tested without
@@ -54,7 +83,7 @@ func host(pid int32, lookup func(int32) *ProcessFacts) string {
 			return ""
 		}
 		if !isLauncher(facts.Name) {
-			return strconv.FormatInt(int64(current), 10) + "@" + strconv.FormatInt(facts.StartSeconds, 10)
+			return strconv.FormatInt(int64(current), 10) + "@" + facts.startText()
 		}
 		current = facts.Parent
 	}

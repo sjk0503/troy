@@ -638,7 +638,7 @@ func resolvingSymlinks(path string) string {
 // MARK: Plumbing
 
 func cleanLabel(text string) string {
-	clean := strings.TrimSpace(strings.ReplaceAll(validText(text), "\x00", ""))
+	clean := trimWhitespace(strings.ReplaceAll(validText(text), "\x00", ""))
 	return Prefix(clean, LimitAgentLabel)
 }
 

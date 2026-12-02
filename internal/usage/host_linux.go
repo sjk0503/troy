@@ -4,32 +4,94 @@ import (
 	"bytes"
 	"encoding/binary"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 )
 
-// processLookup reads /proc. The start time is the system's boot time (btime in /proc/stat)
-// plus the process's start in clock ticks after boot (field 22 of /proc/<pid>/stat), in whole
-// seconds since 1970, like the macOS p_starttime.
+// processLookup reads /proc.
+//
+// The start of a process is field 22 of /proc/<pid>/stat, in clock ticks since boot, a number
+// the kernel keeps fixed for the life of the process. It is NOT turned into seconds since 1970
+// with the btime line of /proc/stat: the kernel computes btime from the wall clock each time it
+// is read, so a step of the clock (date -s, an NTP step, a virtual machine or WSL guest whose
+// clock is set after a pause) would give a running process another start, and one client two
+// host values. The host is "pid@<boot>+<seconds since boot>", where boot is the first 8 hex
+// digits of /proc/sys/kernel/random/boot_id (the seconds alone would repeat across boots). Only
+// when boot_id cannot be read does it fall back to btime and whole seconds since 1970.
 func processLookup() func(int32) *ProcessFacts {
 	return linuxFacts
 }
 
 func linuxFacts(pid int32) *ProcessFacts {
-	data, err := os.ReadFile("/proc/" + strconv.FormatInt(int64(pid), 10) + "/stat")
+	folder := "/proc/" + strconv.FormatInt(int64(pid), 10)
+	data, err := os.ReadFile(folder + "/stat")
 	if err != nil {
 		return nil
 	}
-	parent, name, ticks, ok := parseProcStat(string(data))
+	parent, comm, ticks, ok := parseProcStat(string(data))
 	if !ok {
 		return nil
 	}
-	boot, ok := bootSeconds()
+	exe, _ := os.Readlink(folder + "/exe")
+	facts, ok := linuxProcessFacts(parent, comm, exe, ticks, clockTicks(), bootID(), bootSeconds)
 	if !ok {
 		return nil
 	}
-	return &ProcessFacts{Parent: parent, Name: name, StartSeconds: boot + ticks/clockTicks()}
+	return facts
+}
+
+// linuxProcessFacts builds the facts of one process from what /proc says. Pure, so it is
+// tested without real processes.
+//
+// The name is the command name (comm), except that a process whose executable is a shell or
+// launcher is named after it: Linux sets comm to the file that was run, which for a script
+// started through its "#!" line is the script, while macOS names the process after the
+// interpreter. exe is the target of /proc/<pid>/exe, empty when it cannot be read.
+func linuxProcessFacts(parent int32, comm, exe string, ticks, hertz int64, boot string, btime func() (int64, bool)) (*ProcessFacts, bool) {
+	name := comm
+	if exe != "" {
+		base := filepath.Base(strings.TrimSuffix(exe, " (deleted)"))
+		if !isLauncherOn(comm, false) && isLauncherOn(base, false) {
+			name = base
+		}
+	}
+	if hertz <= 0 {
+		hertz = 100
+	}
+	if boot != "" {
+		return &ProcessFacts{Parent: parent, Name: name, StartSeconds: ticks / hertz, Boot: boot}, true
+	}
+	seconds, ok := btime()
+	if !ok {
+		return nil, false
+	}
+	return &ProcessFacts{Parent: parent, Name: name, StartSeconds: seconds + ticks/hertz}, true
+}
+
+// bootID is the first 8 hex digits of this boot's id, read once; empty when it cannot be read.
+var bootID = sync.OnceValue(func() string {
+	data, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return ""
+	}
+	return parseBootID(string(data))
+})
+
+// parseBootID returns the first 8 hex digits of a boot_id text, or "" when it does not start
+// with 8 of them.
+func parseBootID(text string) string {
+	text = strings.TrimSpace(text)
+	if len(text) < 8 {
+		return ""
+	}
+	for _, c := range text[:8] {
+		if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f') {
+			return ""
+		}
+	}
+	return text[:8]
 }
 
 // parseProcStat reads the parent pid, the command name and the start time in clock ticks from

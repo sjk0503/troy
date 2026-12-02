@@ -19,7 +19,7 @@ func validText(text string) string {
 	if utf8.ValidString(text) {
 		return text
 	}
-	return strings.ToValidUTF8(text, "�")
+	return strings.ToValidUTF8(text, "\uFFFD")
 }
 
 // characterCount is the length the limits are measured in: Unicode code points.
@@ -55,7 +55,7 @@ func Prefix(text string, count int) string {
 	return text[:end]
 }
 
-const zeroWidthJoiner = '‍'
+const zeroWidthJoiner = '\u200D'
 
 // joinsBackward reports whether a code point is drawn as part of the character before it.
 func joinsBackward(r rune) bool {
@@ -72,6 +72,25 @@ func joinsBackward(r rune) bool {
 	return unicode.Is(unicode.M, r)
 }
 
+// trimWhitespace is text without the white space and line ends around it. The set is the one the
+// Swift version trimmed with (Foundation's CharacterSet.whitespacesAndNewlines). It differs
+// from what strings.TrimSpace takes away in one code point: Foundation still counts U+200B,
+// the zero-width space, as a space.
+func trimWhitespace(text string) string { return strings.TrimFunc(text, isSpaceOrLineEnd) }
+
+func isSpaceOrLineEnd(r rune) bool {
+	return isBlank(r) || (r >= 0x000A && r <= 0x000D) || r == 0x0085 || r == 0x2028 || r == 0x2029
+}
+
+// isBlank: a space or a tab, without the line ends (Foundation's CharacterSet.whitespaces).
+func isBlank(r rune) bool {
+	switch r {
+	case '\t', ' ', 0x00A0, 0x1680, 0x202F, 0x205F, 0x3000:
+		return true
+	}
+	return r >= 0x2000 && r <= 0x200B
+}
+
 // Text validation shared by every write.
 
 func checkNoNUL(text, field string) error {
@@ -86,7 +105,7 @@ func requiredText(text, field string, max int) (string, error) {
 	if err := checkNoNUL(text, field); err != nil {
 		return "", err
 	}
-	trimmed := strings.TrimSpace(validText(text))
+	trimmed := trimWhitespace(validText(text))
 	if trimmed == "" {
 		return "", invalid(field + " must not be empty.")
 	}
@@ -113,7 +132,7 @@ func optionalText(text, field string, max int) (string, error) {
 	if err := checkNoNUL(text, field); err != nil {
 		return "", err
 	}
-	trimmed := strings.TrimSpace(validText(text))
+	trimmed := trimWhitespace(validText(text))
 	if err := checkLength(trimmed, field, max); err != nil {
 		return "", err
 	}
@@ -142,7 +161,7 @@ func normalizeTags(tags []string) ([]string, error) {
 		if err := checkNoNUL(raw, "A tag"); err != nil {
 			return nil, err
 		}
-		tag := strings.TrimSpace(validText(raw))
+		tag := trimWhitespace(validText(raw))
 		if tag == "" {
 			continue
 		}
@@ -247,7 +266,7 @@ func ProjectPath(raw string) (string, error) {
 	if err := checkNoNUL(raw, "A path"); err != nil {
 		return "", err
 	}
-	trimmed := strings.TrimSpace(validText(raw))
+	trimmed := trimWhitespace(validText(raw))
 	if trimmed == "" {
 		return "", invalid("A project path must not be empty.")
 	}

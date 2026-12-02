@@ -110,8 +110,17 @@ func TestWindowsFactsRejectAParentThatStartedLater(t *testing.T) {
 }
 
 func TestHostOfThisProcessIsAnAncestorThatIsNotAShell(t *testing.T) {
+	switch runtime.GOOS {
+	case "darwin", "linux", "windows":
+	default:
+		t.Skipf("no process lookup on %s", runtime.GOOS)
+	}
+	// The parent of a test binary is the go tool, a live process that is not a shell.
+	if os.Getppid() <= 1 {
+		t.Skip("this process has no parent to look up")
+	}
 	if processFacts(int32(os.Getppid())) == nil {
-		t.Skipf("no process facts on %s", runtime.GOOS)
+		t.Fatalf("no process facts for the parent %d on %s", os.Getppid(), runtime.GOOS)
 	}
 	hostName := HostProcess()
 	parts := strings.Split(hostName, "@")
@@ -154,5 +163,37 @@ func TestHostOfThisProcessIsAnAncestorThatIsNotAShell(t *testing.T) {
 	}
 	if again := HostProcess(); again != hostName {
 		t.Errorf("host changed from %q to %q", hostName, again)
+	}
+}
+
+// On Windows the parent pid of this process can belong to a newer process that took the pid
+// of an exited parent; the first step of the walk is checked like every other one.
+func TestWindowsFirstStepRejectsAParentThatStartedLater(t *testing.T) {
+	const second = 10_000_000
+	const at1970 = 116_444_736_000_000_000
+	// This process is 500 and started at second 60. Its creator had pid 300 and has exited;
+	// pid 300 now belongs to another program, started at second 90.
+	table := map[int32]windowsEntry{500: {parent: 300, name: "troy.exe"}, 300: {parent: 4, name: "Unrelated.exe"}}
+	starts := map[int32]int64{500: at1970 + 60*second, 300: at1970 + 90*second}
+	start := func(pid int32) (int64, bool) {
+		value, ok := starts[pid]
+		return value, ok
+	}
+	lookup := func(pid int32) *ProcessFacts { return windowsFacts(pid, table, start) }
+	getppid := table[500].parent // what os.Getppid() returns on Windows
+	if got := hostOf(500, getppid, lookup, true); got != "" {
+		t.Errorf("a process that started after this one is reported as its host: %q", got)
+	}
+	// A parent that started first is the host; and this process unknown means no host.
+	starts[300] = at1970 + 30*second
+	if got := hostOf(500, getppid, lookup, true); got != "300@30" {
+		t.Errorf("hostOf = %q, want 300@30", got)
+	}
+	if got := hostOf(501, getppid, lookup, true); got != "" {
+		t.Errorf("hostOf an unknown process = %q", got)
+	}
+	// Elsewhere the parent pid is taken as it is.
+	if got := hostOf(500, 300, lookup, false); got != "300@30" {
+		t.Errorf("hostOf on macOS and Linux = %q", got)
 	}
 }

@@ -69,7 +69,7 @@ test('one unbroken run is cut to 43 units', () => {
 });
 
 test('a combining mark is never separated from its base character', () => {
-  const title = 'a'.repeat(42) + 'é' + 'b'.repeat(10);
+  const title = 'a'.repeat(42) + 'e\u0301' + 'b'.repeat(10);
   assert.equal(headline(title), 'a'.repeat(42) + '…');
 });
 

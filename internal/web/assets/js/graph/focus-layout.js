@@ -31,6 +31,11 @@ export const FOCUS_METRICS = Object.freeze({
   margin: 28,
   cap: 4, // cards a group shows before it folds the rest behind "+n more"
   portStep: 24,
+  gridGap: 26, // between cards that sit side by side, so the signs on their corners do not touch
+  hopW: 176, // a record one step further out, on the flow sides
+  hopH: 28,
+  hopGap: 56,
+  hopCap: 2, // per neighbour; the rest is a count
 });
 
 /** Group keys in the order a neighbour with several relations is filed: the first one wins. */
@@ -94,14 +99,16 @@ function relationOfGroup(key) {
 /**
  * model:   from buildModel
  * focusId: the record in the centre
- * options: { metrics?, hiddenRelations?, expanded?: Iterable<groupKey> }
+ * options: { metrics?, hiddenRelations?, expanded?: Iterable<groupKey>, secondHop?: boolean }
+ *   secondHop: also show, small and to the far left and right, what the neighbours on the flow
+ *   sides need first and lead to in turn. The caller decides whether there is room for it.
  */
 export function layoutFocus(model, focusId, options = {}) {
   const M = { ...FOCUS_METRICS, ...(options.metrics ?? {}) };
   const hidden = new Set(options.hiddenRelations ?? []);
   const expanded = new Set(options.expanded ?? []);
   const center = model.byId.get(focusId);
-  if (!center) return { mode: 'focus', missing: true, width: 0, height: 0, nodes: [], edges: [], captions: [], zones: [], more: [], groups: [], lanes: [] };
+  if (!center) return { mode: 'focus', missing: true, width: 0, height: 0, nodes: [], edges: [], captions: [], zones: [], more: [], hopMore: [], groups: [], lanes: [] };
 
   // File every neighbour under one group; further relations to the same record are kept as "also".
   const filed = new Map(); // other id -> { id, group, also: [], edges: [] }
@@ -136,7 +143,7 @@ export function layoutFocus(model, focusId, options = {}) {
   const groups = [];
   const cx0 = -M.centerW / 2;
   const cy0 = -M.centerH / 2;
-  nodes.push({ id: focusId, x: cx0, y: cy0, w: M.centerW, h: M.centerH, role: 'center', group: null, also: [], note: '' });
+  nodes.push({ id: focusId, x: cx0, y: cy0, w: M.centerW, h: M.centerH, role: 'center', group: null, also: [], note: '', ties: [] });
 
   // Below the record there is room for more cards than beside it.
   const shownOf = (key) => {
@@ -145,7 +152,13 @@ export function layoutFocus(model, focusId, options = {}) {
     if (expanded.has(key) || list.length <= cap + 1) return { list, rest: 0 };
     return { list: list.slice(0, cap), rest: list.length - cap };
   };
-  const itemHeight = (entry) => M.nodeH + (entry.note ? M.noteH : 0);
+  // Links to the same record beyond the one that files it: shown as a line under its card.
+  const tiesOf = (entry) =>
+    entry.edges
+      .filter((edge) => focusGroupOf(edge, focusId) !== entry.group)
+      .map((edge) => ({ relation: edge.relation, from: edge.from, to: edge.to, note: edge.note, paths: edge.paths, open: edge.open }));
+  const hasLine = (entry) => Boolean(entry.note) || entry.also.length > 0;
+  const itemHeight = (entry) => M.nodeH + (hasLine(entry) ? M.noteH : 0);
 
   // A column of cards under one caption. Returns its height.
   const columnHeight = (key) => {
@@ -164,7 +177,7 @@ export function layoutFocus(model, focusId, options = {}) {
     y += M.captionH;
     list.forEach((entry, i) => {
       if (i) y += M.rowGap;
-      nodes.push({ id: entry.id, x, y, w: M.nodeW, h: M.nodeH, role: 'node', group: key, also: entry.also, note: entry.note });
+      nodes.push({ id: entry.id, x, y, w: M.nodeW, h: M.nodeH, role: 'node', group: key, also: entry.also, note: entry.note, ties: tiesOf(entry) });
       y += itemHeight(entry);
     });
     if (rest) {
@@ -203,13 +216,13 @@ export function layoutFocus(model, focusId, options = {}) {
       const rowH = M.nodeH;
       const blockH = rows * rowH + (rows - 1) * M.rowGap + (rest ? M.rowGap + M.moreH : 0);
       const top = cy0 - M.bandGap - blockH;
-      const widthOf = (n) => n * M.nodeW + (n - 1) * 16;
+      const widthOf = (n) => n * M.nodeW + (n - 1) * M.gridGap;
       captions.push({ key: 'partOf', x: -widthOf(perRow) / 2, y: top - M.captionH, w: widthOf(perRow), h: M.captionH, align: 'center', count: members.get('partOf').length });
       list.forEach((entry, i) => {
         const inRow = Math.min(perRow, list.length - Math.floor(i / perRow) * perRow);
-        const x = -widthOf(inRow) / 2 + (i % perRow) * (M.nodeW + 16);
+        const x = -widthOf(inRow) / 2 + (i % perRow) * (M.nodeW + M.gridGap);
         const y = top + Math.floor(i / perRow) * (rowH + M.rowGap);
-        nodes.push({ id: entry.id, x, y, w: M.nodeW, h: M.nodeH, role: 'node', group: 'partOf', also: entry.also, note: '' });
+        nodes.push({ id: entry.id, x, y, w: M.nodeW, h: M.nodeH, role: 'node', group: 'partOf', also: entry.also, note: '', ties: [] });
       });
       if (rest) more.push({ key: 'partOf', x: -M.nodeW / 2, y: top + rows * rowH + rows * M.rowGap, w: M.nodeW, h: M.moreH, count: rest });
       groups.push({ key: 'partOf', side: 'top', x: -widthOf(perRow) / 2, y: top - M.captionH, w: widthOf(perRow), h: blockH + M.captionH, count: members.get('partOf').length });
@@ -221,14 +234,14 @@ export function layoutFocus(model, focusId, options = {}) {
     const { list, rest } = shownOf('contains');
     if (list.length) {
       const perRow = list.length === 1 ? 1 : 2;
-      const widthOf = (n) => n * M.nodeW + (n - 1) * 16;
+      const widthOf = (n) => n * M.nodeW + (n - 1) * M.gridGap;
       const top = cy0 + M.centerH + M.bandGap;
       captions.push({ key: 'contains', x: -widthOf(perRow) / 2, y: top - M.captionH, w: widthOf(perRow), h: M.captionH, align: 'center', count: members.get('contains').length });
       let bottom = top;
       list.forEach((entry, i) => {
-        const x = -widthOf(perRow) / 2 + (i % perRow) * (M.nodeW + 16);
+        const x = -widthOf(perRow) / 2 + (i % perRow) * (M.nodeW + M.gridGap);
         const y = top + Math.floor(i / perRow) * (M.nodeH + M.rowGap);
-        nodes.push({ id: entry.id, x, y, w: M.nodeW, h: M.nodeH, role: 'node', group: 'contains', also: entry.also, note: '' });
+        nodes.push({ id: entry.id, x, y, w: M.nodeW, h: M.nodeH, role: 'node', group: 'contains', also: entry.also, note: '', ties: [] });
         bottom = Math.max(bottom, y + M.nodeH);
       });
       if (rest) {
@@ -253,6 +266,41 @@ export function layoutFocus(model, focusId, options = {}) {
     zones.push({ key, x: x - M.zonePad, y: y - M.zonePad + 4, w: M.nodeW + 2 * M.zonePad, h: h + 2 * M.zonePad - 4 });
   }
 
+  // One step further out on the flow sides: what a neighbour on the left needs first itself,
+  // and what a neighbour on the right leads to. Small, so that the first step stays the picture.
+  const hops = []; // { id, x, y, w, h, via, side, edge }
+  const hopMore = [];
+  if (options.secondHop) {
+    const taken = new Set(nodes.map((node) => node.id));
+    for (const side of ['left', 'right']) {
+      const firstHop = nodes.filter((node) => node.group && SIDE[node.group] === side);
+      for (const via of firstHop) {
+        const further = [];
+        for (const edge of model.byId.get(via.id).edges) {
+          if (!edge.flow || hidden.has(edge.relation)) continue;
+          const other = side === 'left' ? (edge.to === via.id ? edge.from : null) : edge.from === via.id ? edge.to : null;
+          if (other == null || taken.has(other) || further.some((f) => f.id === other)) continue;
+          further.push({ id: other, edge });
+        }
+        if (!further.length) continue;
+        further.sort((a, b) => (STATE_ORDER[model.byId.get(a.id).state] ?? 9) - (STATE_ORDER[model.byId.get(b.id).state] ?? 9) || a.id - b.id);
+        const shown = further.length <= M.hopCap ? further : further.slice(0, M.hopCap - 1);
+        const rest = further.length - shown.length;
+        const rows = shown.length + (rest ? 1 : 0);
+        const gap = 6;
+        const x = side === 'left' ? via.x - M.hopGap - M.hopW : via.x + via.w + M.hopGap;
+        let y = via.y + (M.nodeH - (rows * M.hopH + (rows - 1) * gap)) / 2;
+        for (const item of shown) {
+          taken.add(item.id);
+          hops.push({ id: item.id, x, y, w: M.hopW, h: M.hopH, via: via.id, side, edge: item.edge });
+          y += M.hopH + gap;
+        }
+        if (rest) hopMore.push({ via: via.id, side, x, y, w: M.hopW, h: M.hopH, count: rest });
+      }
+    }
+    for (const hop of hops) nodes.push({ id: hop.id, x: hop.x, y: hop.y, w: hop.w, h: hop.h, role: 'hop', group: null, via: hop.via, also: [], note: '', ties: [] });
+  }
+
   // Move everything so the picture starts at the margin.
   let x0 = Infinity;
   let y0 = Infinity;
@@ -264,13 +312,14 @@ export function layoutFocus(model, focusId, options = {}) {
     x1 = Math.max(x1, r.x + r.w);
     y1 = Math.max(y1, r.y + r.h);
   };
-  nodes.forEach((node) => grow({ x: node.x, y: node.y, w: node.w, h: node.h + (node.note ? M.noteH : 0) }));
+  nodes.forEach((node) => grow({ x: node.x, y: node.y, w: node.w, h: node.h + (node.note || node.ties.length ? M.noteH : 0) }));
   captions.forEach(grow);
   zones.forEach(grow);
   more.forEach(grow);
+  hopMore.forEach(grow);
   const dx = M.margin - x0;
   const dy = M.margin - y0;
-  for (const list of [nodes, captions, zones, more, groups]) {
+  for (const list of [nodes, captions, zones, more, groups, hopMore]) {
     for (const r of list) {
       r.x += dx;
       r.y += dy;
@@ -329,7 +378,13 @@ export function layoutFocus(model, focusId, options = {}) {
       } else if (group === 'partOf') {
         route = uprightCurve({ x: node.x + node.w / 2, y: node.y + node.h }, { x: clampX(node.x + node.w / 2), y: c.y });
       } else if (group === 'contains') {
-        route = uprightCurve({ x: clampX(node.x + node.w / 2), y: c.y + c.h }, { x: node.x + node.w / 2, y: node.y });
+        // One stem to the whole grid: a line to every part would run under the parts above it.
+        if (!zoneDrawn.has(group)) {
+          zoneDrawn.add(group);
+          const caption = captions.find((item) => item.key === 'contains');
+          route = uprightCurve({ x: c.x + c.w / 2, y: c.y + c.h }, { x: c.x + c.w / 2, y: caption.y + 4 });
+          route.toZone = true;
+        }
       } else if (!zoneDrawn.has(group)) {
         // One line to the box, whatever it holds.
         const zone = zoneOf.get(group);
@@ -344,6 +399,37 @@ export function layoutFocus(model, focusId, options = {}) {
     }
   }
 
+  // The lines of the second step: thin, from the further record to the neighbour it belongs to.
+  for (const hop of hops) {
+    const node = rect.get(hop.id);
+    const via = rect.get(hop.via);
+    const route = hop.side === 'left'
+      ? curveBetween({ x: node.x + node.w, y: node.y + node.h / 2 }, { x: via.x, y: via.y + M.nodeH / 2 }, { arrow: true })
+      : curveBetween({ x: via.x + via.w, y: via.y + M.nodeH / 2 }, { x: node.x, y: node.y + node.h / 2 }, { arrow: true });
+    const edge = hop.edge;
+    edges.push({
+      key: `hop:${edge.key}`,
+      linkId: edge.linkId,
+      relation: edge.relation,
+      from: edge.from,
+      to: edge.to,
+      flow: true,
+      blocking: edge.blocking,
+      open: false,
+      note: edge.note,
+      paths: [],
+      backward: false,
+      quiet: false,
+      group: null,
+      implied: false,
+      toZone: false,
+      hop: true,
+      nearFrom: null,
+      nearTo: null,
+      ...route,
+    });
+  }
+
   return {
     mode: 'focus',
     focusId,
@@ -354,6 +440,7 @@ export function layoutFocus(model, focusId, options = {}) {
     captions,
     zones,
     more,
+    hopMore,
     groups,
     lanes: [],
     metrics: M,

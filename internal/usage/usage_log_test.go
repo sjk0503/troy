@@ -4,8 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -112,8 +114,7 @@ func TestPathSitsNextToTheDatabase(t *testing.T) {
 	if ForDatabase("", noEnv, true) != nil {
 		t.Error("an empty path has a log")
 	}
-	home, err := os.UserHomeDir()
-	if err == nil && home != "" {
+	if home := homeDir(); home != "" {
 		if got, want := PathForDatabase("~/troy.db"), filepath.Join(home, "troy-usage.db"); got != want {
 			t.Errorf("PathForDatabase(~/troy.db) = %q, want %q", got, want)
 		}
@@ -668,5 +669,93 @@ func TestNewSessionIDIsSixteenHexDigits(t *testing.T) {
 	}
 	if len(seen) < 99 {
 		t.Errorf("only %d different ids", len(seen))
+	}
+}
+
+// "~" stands for the same home folder internal/core uses for the database: $HOME, and the
+// account's home folder when $HOME is not set. Without $HOME the log must not end up in a
+// folder named "~" in the working directory.
+func TestTildeDoesNotDependOnHOMEAlone(t *testing.T) {
+	account, err := user.Current()
+	if err != nil || account.HomeDir == "" || runtime.GOOS == "windows" {
+		t.Skip("no account home here, or the home folder is not $HOME on this system")
+	}
+	t.Setenv("HOME", "")
+	os.Unsetenv("HOME")
+	t.Chdir(t.TempDir())
+	if got, want := PathForDatabase("~/data/troy.db"), filepath.Join(account.HomeDir, "data", "troy-usage.db"); got != want {
+		t.Errorf("PathForDatabase(~/data/troy.db) = %q, want %q", got, want)
+	}
+}
+
+// When no home folder is known at all, a path that still starts with "~" is not opened.
+func TestNoHomeFolderMeansNoLogUnderATildeFolder(t *testing.T) {
+	saved := homeOverride
+	homeOverride = func() string { return "" }
+	t.Cleanup(func() { homeOverride = saved })
+	t.Chdir(t.TempDir())
+	if got := PathForDatabase("~/data/troy.db"); got != "~/data/troy-usage.db" {
+		t.Errorf("PathForDatabase(~/data/troy.db) = %q", got)
+	}
+	log := ForDatabase("~/data/troy.db", noEnv, true)
+	log.Record(NewEvent("s", "", "a", "c", "mcp", "initialize"))
+	log.Close()
+	if log.IsOn() {
+		t.Error("the log is on")
+	}
+	if _, err := os.Stat("~"); err == nil {
+		t.Error(`the log made a folder named "~" in the working directory`)
+	}
+}
+
+// Swift takes the folder of a bare file name to be "" (deletingLastPathComponent), which
+// neither exists nor can be made, so such a log is off whether it may create its folder or not.
+func TestANameWithoutAFolderGetsNoLog(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, createFolder := range []bool{false, true} {
+		log := New("troy-usage.db", createFolder, 0)
+		log.Record(NewEvent("s", "", "troy-cli", "", "hook", "context"))
+		log.Close()
+		if log.IsOn() || Exists("troy-usage.db") {
+			t.Errorf("createFolder %v: the log is on (%v) and its file exists (%v)", createFolder, log.IsOn(), Exists("troy-usage.db"))
+		}
+	}
+	// A relative path with a folder part still works, as in Swift ("./x" has the folder ".").
+	log := New(filepath.Join(".", "sub", "troy-usage.db"), true, 0)
+	log.Record(NewEvent("s", "", "troy-cli", "", "hook", "context"))
+	log.Close()
+	if !Exists(filepath.Join("sub", "troy-usage.db")) {
+		t.Error("a relative path with a folder got no log")
+	}
+}
+
+// A row waiting in the queue is a copy of the call: a later change through the caller's
+// ProjectID pointer does not reach it (Swift queues a value).
+func TestAQueuedRowIsASnapshotOfTheCall(t *testing.T) {
+	_, path := logIn(t)
+	log := New(path, true, 0)
+	closeAll(t, log)
+	log.Record(usageEvent("first"))
+	holder := holdLock(t, path)
+
+	current := int64(7)
+	event := usageEvent("troy_save")
+	event.ProjectID = &current
+	log.Record(event) // the file is locked: the row waits in memory
+	if log.queued() != 1 {
+		t.Fatalf("queued = %d", log.queued())
+	}
+	current = 8 // changed before the log is free again
+
+	holder.release(t)
+	log.Record(usageEvent("after"))
+	rows := allRows(t, path)
+	if len(rows) != 3 {
+		t.Fatalf("%d rows", len(rows))
+	}
+	if got := rows[1].Event.ProjectID; got == nil {
+		t.Error("the queued troy_save row was written without a project, recorded with 7")
+	} else if *got != 7 {
+		t.Errorf("the queued troy_save row was written with project %d, recorded with 7", *got)
 	}
 }
