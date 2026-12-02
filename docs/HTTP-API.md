@@ -14,13 +14,17 @@ Everything is JSON unless noted. Field names are camelCase. Times are integer mi
   else is answered with 403, which stops DNS rebinding.
 - **Sign-in.** The server makes a random token at start. `troy ui` opens
   `http://127.0.0.1:<port>/?t=<token>`. A request to `/` with the right `t` sets the cookie
-  `troy_session` (`HttpOnly`, `SameSite=Strict`, `Path=/`) and redirects to `/`. Every `/api/`
-  request needs that cookie. Without it the answer is 401 with the error shape below, and the app
-  shows how to open Troy again.
+  `troy_session_<port>` (`HttpOnly`, `SameSite=Strict`, `Path=/`) and redirects to `/`. The port
+  is part of the name because cookies are shared across the ports of one host, and two Troy
+  servers must not overwrite each other's. Every `/api/` request needs that cookie. Without it
+  the answer is 401 with the error shape below, and the app shows how to open Troy again.
 - **Writes** (`POST`, `PATCH`, `PUT`, `DELETE`) also need the header `X-Troy: 1`, and when the
   browser sends `Origin` it must be the server's own origin. The app sends `X-Troy: 1` on every
   request.
-- Static files of the app are served without the cookie (they hold no data).
+- Static files of the app are served without the cookie (they hold no data). The HTML carries
+  a `Content-Security-Policy` that allows only same-origin scripts, styles, images, fonts and
+  connections.
+- An `OPTIONS` preflight is answered with 403 and no CORS headers.
 - Records written through this API carry the agent label `app`. A status change made here is the
   person's decision and always takes over a claim.
 
@@ -79,6 +83,7 @@ Status codes: 400 `invalid`, 401 `unauthorized`, 403 `forbidden`, 404 `notFound`
       decisions: RecordSummary[]    // in effect, newest first
       recent: RecordSummary[]       // most recently updated, not listed above
       parents: { [recordId: string]: number[] }   // for the records above: the ids they are part_of
+      parentRecords: RecordSummary[] // the records that `parents` names, so a parent can be shown by title
     }
 
     GraphSnapshot { records: RecordSummary[], links: RecordLink[], truncated: boolean }
@@ -129,11 +134,13 @@ Relations read "source <relation> target":
          // exactly what troy_context returns (or, with sessionStart=1, what the session-start hook
          // prints) for this project, with its estimated token count
     GET    /api/projects/{id}/export           -> text/markdown, as an attachment
+    GET    /api/export                         -> every project as one Markdown attachment
 
 ### Records
 
     GET    /api/records?project=&kind=task,decision&status=open,doing&tag=&superseded=1&sort=updated|created&limit=&offset=
       -> RecordSummary[]                        // project omitted means every project; limit default 200, at most 1000
+                                                // superseded=1 includes records another one replaced; they are left out otherwise
     GET    /api/records/{id}                   -> RecordDetail
     GET    /api/records/{id}/versions          -> RecordVersion[]   (newest first)
     POST   /api/records
@@ -178,4 +185,7 @@ Relations read "source <relation> target":
            hook: string,           // the session-start hook as JSON
            allowRule: string }     // the Claude Code permission rule
     POST   /api/demo                           { language: "en" | "ko" } -> { project: Project }
+                                               // when the example project exists already, that one is returned
     GET    /api/backup                         -> the database as one file, as an attachment (a consistent copy)
+
+Attachments carry `Content-Disposition` with a file name.
