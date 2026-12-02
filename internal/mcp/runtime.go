@@ -397,7 +397,7 @@ func (r *ToolRuntime) Context(reference string, options ContextOptions) (string,
 	r.Usage.Set("doing", JSONInt(int64(overview.Stats.Doing)))
 	r.Usage.Set("advisories", JSONInt(int64(len(overview.Collisions))))
 	if since := options.ResumedAfter; since != nil {
-		if last := overview.Stats.LastActivity; last == nil || !last.After(*since) {
+		if !r.changedSince(overview, *since) {
 			r.Usage.Set("unchanged", JSONBool(true))
 			return "", nil
 		}
@@ -405,6 +405,52 @@ func (r *ToolRuntime) Context(reference string, options ContextOptions) (string,
 	text, listed := ContextText(overview, r.seen(), options)
 	r.Usage.Set("ids", loggedIDs(listed))
 	return text, nil
+}
+
+// changedSince says whether anything the project's state shows may have changed after since:
+// the project itself (its name), a record of the project written, or a link created that
+// touches a record the state lists. When it cannot tell (a read fails), it says yes: printing
+// the state again costs less than a session that works from an old one. A record moved into
+// or out of the project keeps its updated_at, and deleted records and removed links leave no
+// trace: the store cannot be asked about those yet (core.Store has no such question).
+func (r *ToolRuntime) changedSince(overview core.ProjectOverview, since time.Time) bool {
+	if overview.Project.UpdatedAt.After(since) {
+		return true
+	}
+	if last := overview.Stats.LastActivity; last != nil && last.After(since) {
+		return true
+	}
+	// Links: every record the state lists, and the records the blocked ones wait on.
+	seen := map[int64]bool{}
+	var listed []int64
+	note := func(records ...core.RecordSummary) {
+		for _, record := range records {
+			if !seen[record.ID] {
+				seen[record.ID] = true
+				listed = append(listed, record.ID)
+			}
+		}
+	}
+	note(overview.Doing...)
+	note(overview.Ready...)
+	for _, blocked := range overview.Blocked {
+		note(blocked.Record)
+		note(blocked.WaitingOn...)
+	}
+	note(overview.Decisions...)
+	note(overview.Recent...)
+	for _, id := range listed {
+		links, err := r.Store.Links(id)
+		if err != nil {
+			return true
+		}
+		for _, link := range links {
+			if link.Link.CreatedAt.After(since) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // loggedIDs is record numbers for the usage log: at most usage.MaxLoggedIDs of them.

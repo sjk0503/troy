@@ -1,6 +1,7 @@
 package web
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -40,12 +41,11 @@ func TestStatsPassesOnWhatTheCommandLinePrints(t *testing.T) {
 		t.Errorf("the function was asked for %v days, want 7 and 30", asked)
 	}
 
-	// No usage log: exactly { "exists": false }, whatever else the function returned.
+	// No usage log: the short object the function returns is passed on (the command line
+	// gives exists false, the log and the surface).
 	exists = false
-	none := h.get("/api/stats").ok()
-	if strings.TrimSpace(string(none.body)) != `{"exists":false}` {
-		t.Errorf("without a usage log: %s", none.body)
-	}
+	short := h.get("/api/stats").ok().object()
+	wantKeys(t, short, "log", "exists", "days", "rows", "tokens", "tools")
 
 	for query, want := range map[string]string{
 		"?days=0":    "days must be at least 1, got 0.",
@@ -260,5 +260,24 @@ func TestWritesDuringTheExampleAreStillTheApps(t *testing.T) {
 		if err != nil || record.Source != "app" {
 			t.Errorf("record #%d was saved as %q (%v), want app", id, record.Source, err)
 		}
+	}
+}
+
+// The command line hands the value over as raw JSON (json.RawMessage); it is written as it is.
+// Without a log and without a value, the answer is exactly { "exists": false }.
+func TestStatsWritesRawJSONAsItIs(t *testing.T) {
+	var value any = json.RawMessage(`{"days":7,"exists":false,"log":"troy-usage.db","surface":{"instructions":{"chars":10,"tokens":4}}}`)
+	h := newHarness(t, withDeps(Deps{
+		Stats: func(days int) (any, bool, error) { return value, false, nil },
+	}))
+	stats := h.get("/api/stats").ok().object()
+	wantKeys(t, stats, "days", "exists", "log", "surface")
+	if stats["exists"] != false || stats["log"] != "troy-usage.db" {
+		t.Errorf("stats %v", stats)
+	}
+	value = nil
+	none := h.get("/api/stats").ok()
+	if strings.TrimSpace(string(none.body)) != `{"exists":false}` {
+		t.Errorf("without a usage log and a value: %s", none.body)
 	}
 }

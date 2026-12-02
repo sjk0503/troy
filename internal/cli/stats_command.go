@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"path/filepath"
@@ -53,7 +54,7 @@ var statsCommand = Command{
 		surface := measureSurface(database, "", "")
 		if summary == nil {
 			if parsed.Flags["json"] {
-				console.Out(mcp.JSONFrom(map[string]any{"log": logPath, "exists": false, "days": days, "surface": surfaceJSON(surface)}).Text())
+				console.Out(noLogJSON(logPath, days, surface).Text())
 			} else {
 				console.Out("No usage log yet at " + logPath + ".\nTroy starts one the first time an AI client starts its MCP server (TROY_USAGE=off turns it off).\n\n" + surfaceText(surface))
 			}
@@ -121,14 +122,25 @@ func loadSummary(database string, days int) (summary *usage.Summary, logPath str
 	return &computed, logPath, nil
 }
 
-// statsValue is what /api/stats answers: the object `troy stats --json` prints, and whether a
-// usage log exists.
+// noLogJSON is what `troy stats --json` prints when there is no usage log yet.
+func noLogJSON(logPath string, days int, surface surfaceReport) mcp.JSON {
+	return mcp.JSONFrom(map[string]any{"log": logPath, "exists": false, "days": days, "surface": surfaceJSON(surface)})
+}
+
+// statsValue is what /api/stats answers: the object `troy stats --json` prints (without a
+// usage log, the short one with exists false, the log path and the surface), and whether a
+// usage log exists. The value is raw JSON, so the web server's encoding/json writes it as it
+// is. The surface has no session start: the app has no current folder.
 func statsValue(database string, days int) (any, bool, error) {
-	summary, _, err := loadSummary(database, days)
-	if err != nil || summary == nil {
+	summary, logPath, err := loadSummary(database, days)
+	if err != nil {
 		return nil, false, err
 	}
-	return statsJSON(summary, measureSurface("", "", "")), true, nil
+	surface := measureSurface("", "", "")
+	if summary == nil {
+		return json.RawMessage(noLogJSON(logPath, days, surface).Text()), false, nil
+	}
+	return json.RawMessage(statsJSON(summary, surface).Text()), true, nil
 }
 
 // MARK: Surface

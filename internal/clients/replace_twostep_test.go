@@ -250,3 +250,63 @@ func TestTwoStepSecondStepFails(t *testing.T) {
 		}
 	}
 }
+
+// failingCopies is winModel on a volume that takes no new file (a full disk): renames still
+// work, but a copy of a save cannot be written.
+type failingCopies struct{ *winModel }
+
+func (failingCopies) writeNew(path string, data []byte) error { return os.ErrPermission }
+
+// Review 3, 1: the rename after ReplaceFileW fails in the third exchange, which put the
+// client's latest save in place. What came out is the client's earlier save, not Troy's
+// version: it is removed only once its copy is written, and kept and named otherwise.
+func TestTwoStepHalfExchangeKeepsAnEarlierSaveUntilItsCopyIsWritten(t *testing.T) {
+	run := func(copiesFail bool) (*memoryFS, error) {
+		w, m := newWinModel("save 1")
+		exchanges := 0
+		w.moveFails = func(from, to string) error {
+			if strings.HasSuffix(from, "-x") && strings.HasSuffix(to, "-0") {
+				exchanges++
+				if exchanges == 3 {
+					return os.ErrPermission
+				}
+			}
+			return nil
+		}
+		calls := 0
+		exchanged := func() {
+			calls++
+			if calls == 1 {
+				m.files[settingsPath] = []byte("save 2")
+			}
+		}
+		var fs replaceFS = w
+		if copiesFail {
+			fs = failingCopies{w}
+		}
+		err := replaceFile(fs, settingsPath, []byte("troys"), []byte("old"), true, "settings.json", true, exchanged)
+		return m, err
+	}
+
+	m, err := run(true)
+	if got := string(m.files[settingsPath]); got != "save 2" {
+		t.Errorf("the file holds %q", got)
+	}
+	kept := nameEnding(m, "-x")
+	if kept == "" || string(m.files[kept]) != "save 1" {
+		t.Fatalf("save 1 is gone: files %v, reply %v", m.names(), err)
+	}
+	if err == nil || err.Error() != "settings.json changed more than once while Troy was editing it, so Troy stepped back. The file may miss something from the client's earlier saves. What the client saved meanwhile is kept as "+kept+". Not every copy could be written." {
+		t.Errorf("reply %v", err)
+	}
+
+	// With the copies written, the earlier save is not left twice.
+	m, err = run(false)
+	copy1, copy2 := nameEnding(m, "-1"), nameEnding(m, "-2")
+	if string(m.files[settingsPath]) != "save 2" || string(m.files[copy1]) != "save 1" || string(m.files[copy2]) != "save 2" || len(m.files) != 3 {
+		t.Errorf("files %v", m.names())
+	}
+	if err == nil || err.Error() != "settings.json changed more than once while Troy was editing it, so Troy stepped back. The file may miss something from the client's earlier saves. What the client saved meanwhile is kept as "+copy1+", "+copy2+"." {
+		t.Errorf("reply %v", err)
+	}
+}

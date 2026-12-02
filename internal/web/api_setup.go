@@ -16,7 +16,8 @@ import (
 // Usage, setup, the example project and the backup. The functions behind most of these are
 // handed to Run by the command line (Deps); one that was left out answers 501.
 
-// GET /api/stats?days=7: what `troy stats --json` prints, or { "exists": false } without a log.
+// GET /api/stats?days=7: what `troy stats --json` prints, also without a log (exists false,
+// the log path and the surface); { "exists": false } when the function has nothing to add.
 func (c *call) stats() (answer, error) {
 	deps := c.server.deps
 	if deps.Stats == nil {
@@ -39,7 +40,7 @@ func (c *call) stats() (answer, error) {
 	if err != nil {
 		return answer{}, err
 	}
-	if !exists {
+	if !exists && value == nil {
 		return jsonAnswer(map[string]bool{"exists": false})
 	}
 	return jsonAnswer(value)

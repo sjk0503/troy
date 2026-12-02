@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -120,6 +121,8 @@ type Session struct {
 	label string
 	path  string
 	file  *os.File
+	// companion: the session holds a companion file of the label (Join), which Close removes.
+	companion bool
 }
 
 // Label is the label the session was registered for.
@@ -143,6 +146,20 @@ func (s *Session) Close() error {
 		return nil
 	}
 	now := time.Now()
+	if s.companion {
+		// The label's own file is the proof that the label ended; renew its age so the proof
+		// lasts the sweep age from the end of the last holder.
+		_ = os.Chtimes(mainPath(s.path), now, now)
+		// Removed while still locked where the system allows it (Unix), else right after.
+		removed := os.Remove(s.path) == nil
+		unlockErr := unlock(s.file)
+		closeErr := s.file.Close()
+		s.file = nil
+		if !removed {
+			_ = os.Remove(s.path)
+		}
+		return errors.Join(unlockErr, closeErr)
+	}
 	_ = os.Chtimes(s.path, now, now)
 	unlockErr := unlock(s.file)
 	closeErr := s.file.Close()
@@ -155,19 +172,57 @@ func (s *Session) Close() error {
 // the label it returns ErrLive. Every other failure (no folder, a folder that cannot be created,
 // a file that cannot be written) gives a session that is not registered and no error.
 func (r *Registry) Register(label string) (*Session, error) {
-	unregistered := &Session{label: label}
 	if !r.Enabled() {
-		return unregistered, nil
+		return &Session{label: label}, nil
 	}
 	if err := os.MkdirAll(r.dir, 0o700); err != nil {
-		return unregistered, nil
+		return &Session{label: label}, nil
 	}
-	path := filepath.Join(r.dir, FileName(label))
+	return r.hold(label, filepath.Join(r.dir, FileName(label)), registerRetry)
+}
+
+// Join records that this process runs as label, like Register, but shares the label with
+// other processes that run under it: a label set from outside (TROY_AGENT) may be given to
+// several processes at once. The label is live while any of them runs and ends with the last.
+// When nobody holds the label, Join holds the label's own file as Register does; when a live
+// session holds it, Join holds a companion file of its own next to it, without waiting. Join
+// never returns ErrLive.
+func (r *Registry) Join(label string) (*Session, error) {
+	if !r.Enabled() {
+		return &Session{label: label}, nil
+	}
+	if err := os.MkdirAll(r.dir, 0o700); err != nil {
+		return &Session{label: label}, nil
+	}
+	session, err := r.hold(label, filepath.Join(r.dir, FileName(label)), 0)
+	if !errors.Is(err, ErrLive) {
+		return session, err
+	}
+	// The label is held: take the first companion of this process that is free.
+	for index := 0; index < 64; index++ {
+		path := filepath.Join(r.dir, companionName(label, os.Getpid(), index))
+		session, err := r.hold(label, path, registerRetry)
+		if errors.Is(err, ErrLive) {
+			continue
+		}
+		if session.Registered() {
+			session.companion = true
+		}
+		return session, nil
+	}
+	return &Session{label: label}, nil
+}
+
+// hold opens the file at path, takes its exclusive lock and writes this process's Info into
+// it. While the lock is busy it tries again until retry has passed, then returns ErrLive.
+// Every other failure gives a session that is not registered and no error.
+func (r *Registry) hold(label, path string, retry time.Duration) (*Session, error) {
+	unregistered := &Session{label: label}
 	data, err := json.Marshal(Info{Label: label, PID: os.Getpid(), StartedAt: time.Now().UnixMilli()})
 	if err != nil {
 		return unregistered, nil
 	}
-	deadline := time.Now().Add(registerRetry)
+	deadline := time.Now().Add(retry)
 	for {
 		file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 		if err != nil {
@@ -219,8 +274,23 @@ func (r *Registry) State(label string) State {
 	if err != nil {
 		return Unknown
 	}
-	defer file.Close()
-	return decide(true, lockShared(file))
+	lockErr := lockShared(file)
+	if lockErr == nil {
+		// Released explicitly: on Windows a lock left to the closing handle lingers for a while
+		// and would make a registration at that moment find the label busy.
+		_ = unlock(file)
+	}
+	_ = file.Close()
+	state := decide(true, lockErr)
+	if state == Ended && r.companionLive(label) {
+		return Live
+	}
+	return state
+}
+
+// companionLive reports whether a process that joined the label holds a companion file of it.
+func (r *Registry) companionLive(label string) bool {
+	return r.companionLiveByPrefix(companionPrefix(label))
 }
 
 // decide is the state for a file that exists or not, given the outcome of a lock attempt.
@@ -273,6 +343,10 @@ func (r *Registry) Sweep(olderThan time.Duration) int {
 		}
 		info, err := entry.Info()
 		if err != nil || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		// A label's own file stays while a process that joined the label runs.
+		if label, ok := labelOfMainFile(entry.Name()); ok && r.companionLiveByPrefix(label) {
 			continue
 		}
 		if sweepOne(filepath.Join(r.dir, entry.Name())) {
@@ -362,6 +436,67 @@ func FileName(label string) string {
 		encoded = encoded[:maxEncoded] + "~" + hex.EncodeToString(sum[:16])
 	}
 	return filePrefix + encoded + fileSuffix
+}
+
+// companionMark separates a label's encoded name from the number of a companion file. "~p"
+// never appears in a name FileName makes ("~" is followed by hex digits there).
+const companionMark = "~p"
+
+// companionName is the name of the companion file a process that joined label holds: the
+// label's file name with "~p", the process id, "-" and a number before ".json".
+func companionName(label string, pid, index int) string {
+	return companionPrefix(label) + strconv.Itoa(pid) + "-" + strconv.Itoa(index) + fileSuffix
+}
+
+// companionPrefix is how every companion file name of label starts.
+func companionPrefix(label string) string {
+	return strings.TrimSuffix(FileName(label), fileSuffix) + companionMark
+}
+
+// labelOfMainFile is the companion prefix for a label's own file name, and false for a
+// companion file.
+func labelOfMainFile(name string) (string, bool) {
+	stem := strings.TrimSuffix(name, fileSuffix)
+	if strings.Contains(stem, companionMark) {
+		return "", false
+	}
+	return stem + companionMark, true
+}
+
+// companionLiveByPrefix is companionLive for a prefix companionPrefix made.
+func (r *Registry) companionLiveByPrefix(prefix string) bool {
+	entries, err := os.ReadDir(r.dir)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, fileSuffix) {
+			continue
+		}
+		file, err := os.Open(filepath.Join(r.dir, name))
+		if err != nil {
+			continue
+		}
+		lockErr := lockShared(file)
+		if lockErr == nil {
+			_ = unlock(file)
+		}
+		_ = file.Close()
+		if errors.Is(lockErr, errBusy) {
+			return true
+		}
+	}
+	return false
+}
+
+// mainPath is the path of the label's own file for the path of one of its companion files.
+func mainPath(companion string) string {
+	dir, name := filepath.Split(companion)
+	if index := strings.LastIndex(name, companionMark); index >= 0 {
+		name = name[:index] + fileSuffix
+	}
+	return filepath.Join(dir, name)
 }
 
 // isSessionFile reports whether name looks like a name FileName makes.

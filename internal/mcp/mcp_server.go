@@ -91,7 +91,14 @@ type Server struct {
 	// label is final (see settle).
 	registry *sessions.Registry
 	session  *sessions.Session
-	swept    bool
+	// Sessions of labels this process wrote with before its label changed (a client that
+	// named itself late). They stay held until Close: records claimed under those labels
+	// belong to a process that still runs.
+	earlier []*sessions.Session
+	// settled is the label settle last ran for, whatever came of it, so that a label that
+	// could not be registered is not tried again at every call.
+	settled string
+	swept   bool
 }
 
 // ServerOptions are what NewServer takes. The zero value is the server `troy mcp` runs.
@@ -177,14 +184,19 @@ func (s *Server) holderEnded(label string) bool {
 
 // settle registers this process in the session registry under its label, once the label is
 // final: when the client has named itself, when TROY_AGENT sets it, or at the first tool call
-// (a client that never names itself). A tag a live session holds is replaced by another, so
-// two servers never share a label. When the label changes afterwards (a client that names
-// itself late), the session moves to the new one. Nothing here ever fails a call: without a
+// (a client that never names itself). A tag the registry knows (a live session holds it, or
+// one that ended left its file) is replaced by another, so two servers never share a label
+// and a new session never revives the claims of one that ended. A label set with TROY_AGENT
+// is kept, and shared with other processes that run under it. When the label changes
+// afterwards (a client that names itself late), the new label is registered too and the
+// earlier one stays held until the process ends. Nothing here ever fails a call: without a
 // registry, or when the folder cannot be written, the server runs unregistered.
 func (s *Server) settle() {
-	if s.session != nil && s.session.Label() == s.agentLabel {
+	if s.settled == s.agentLabel {
 		return
 	}
+	// Also when a tag is drawn below: the label it ends with is the one settled.
+	defer func() { s.settled = s.agentLabel }()
 	if !s.registry.Enabled() {
 		return
 	}
@@ -193,20 +205,25 @@ func (s *Server) settle() {
 		s.registry.Sweep(sessions.DefaultMaxAge)
 	}
 	if s.session != nil {
-		_ = s.session.Close()
+		s.earlier = append(s.earlier, s.session)
 		s.session = nil
 	}
-	fixed := trimmed(environmentValue(s.environment, "TROY_AGENT")) != ""
-	for attempt := 0; attempt < 8; attempt++ {
-		session, err := s.registry.Register(s.agentLabel)
-		if err == nil {
+	if trimmed(environmentValue(s.environment, "TROY_AGENT")) != "" {
+		if session, err := s.registry.Join(s.agentLabel); err == nil {
 			s.session = session
-			return
 		}
-		if !errors.Is(err, sessions.ErrLive) || fixed {
-			return
+		return
+	}
+	const attempts = 8
+	for attempt := 0; attempt < attempts; attempt++ {
+		if attempt == attempts-1 || s.registry.State(s.agentLabel) == sessions.Unknown {
+			session, err := s.registry.Register(s.agentLabel)
+			if err == nil || !errors.Is(err, sessions.ErrLive) || attempt == attempts-1 {
+				s.session = session
+				return
+			}
 		}
-		// Another running session holds this label: take another tag.
+		// The registry knows this label: take another tag.
 		s.tag = RandomTag()
 		s.agentLabel = AgentLabel(s.clientName, s.tag, "")
 		if s.openedStore != nil {
@@ -275,6 +292,10 @@ func (s *Server) Close() {
 		_ = s.session.Close()
 		s.session = nil
 	}
+	for _, earlier := range s.earlier {
+		_ = earlier.Close()
+	}
+	s.earlier = nil
 }
 
 // Serve reads lines from input until it closes and writes the replies to output, one per

@@ -57,15 +57,16 @@ func StatePath(dbPath string) string {
 	return filepath.Join(filepath.Dir(absolutePath(dbPath)), stateFileName)
 }
 
-// signInAddress is the address that opens the app and signs the browser in.
-func signInAddress(port int, token string) string {
-	return "http://127.0.0.1:" + strconv.Itoa(port) + "/?t=" + token
+// signInAddress is the address that opens the app and signs the browser in with a sign-in
+// code (one use).
+func signInAddress(port int, code string) string {
+	return "http://127.0.0.1:" + strconv.Itoa(port) + "/?t=" + code
 }
 
-// Running reports whether a Troy server is up for the database at dbPath and, when one is, the
-// address that opens it (the one `troy ui` printed, sign-in token included). It reads the state
-// file and then asks the server it names, with the token from the file: only the server that
-// wrote the file accepts it, and its answer says which database it serves.
+// Running reports whether a Troy server is up for the database at dbPath and, when one is, an
+// address that opens it, with a fresh sign-in code. It reads the state file and then asks the
+// server it names, with the secret of the run from the file: only the server that wrote the
+// file accepts it, and its answer says which database it serves.
 func Running(dbPath string) (url string, ok bool) {
 	wanted := absolutePath(dbPath)
 	state, found := readState(StatePath(dbPath))
@@ -76,7 +77,11 @@ func Running(dbPath string) (url string, ok bool) {
 	if !alive || !sameDatabase(served, wanted) {
 		return "", false
 	}
-	return signInAddress(state.Port, state.Token), true
+	code, given := askSignInCode(state.Port, state.Token, 2*time.Second)
+	if !given {
+		return "", false
+	}
+	return signInAddress(state.Port, code), true
 }
 
 // sameDatabase reports whether two paths name one database file: the same text for this
@@ -187,20 +192,12 @@ func removeState(path, token string) {
 // alive is false when nothing answers there or the answer is not a Troy server's that knows
 // the token.
 func askDatabase(port int, token string, timeout time.Duration) (dbPath string, alive bool) {
-	client := &http.Client{
-		Timeout: timeout,
-		// Straight to this machine: never through a proxy, and nowhere else on a redirect.
-		Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true},
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
 	request, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(port)+"/api/meta", nil)
 	if err != nil {
 		return "", false
 	}
-	request.AddCookie(&http.Cookie{Name: cookieName(port), Value: token})
-	response, err := client.Do(request)
+	request.Header.Set("Authorization", "Bearer "+token)
+	response, err := localClient(timeout).Do(request)
 	if err != nil {
 		return "", false
 	}
@@ -216,4 +213,42 @@ func askDatabase(port int, token string, timeout time.Duration) (dbPath string, 
 		return "", false
 	}
 	return meta.DBPath, true
+}
+
+// askSignInCode asks the server on port for a fresh sign-in code, with the secret of the run.
+func askSignInCode(port int, token string, timeout time.Duration) (code string, given bool) {
+	request, err := http.NewRequest(http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(port)+"/api/sign-in-code", nil)
+	if err != nil {
+		return "", false
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	request.Header.Set("X-Troy", "1")
+	response, err := localClient(timeout).Do(request)
+	if err != nil {
+		return "", false
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return "", false
+	}
+	var answer struct {
+		Code string `json:"code"`
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	if err != nil || json.Unmarshal(data, &answer) != nil || !isToken(answer.Code) {
+		return "", false
+	}
+	return answer.Code, true
+}
+
+// localClient is a client that goes straight to this machine: never through a proxy, and
+// nowhere else on a redirect.
+func localClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true},
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }

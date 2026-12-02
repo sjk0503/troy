@@ -54,8 +54,9 @@ type Deps struct {
 	Connect func(id string) (string, error)
 	// Removes the registration (POST /api/clients/{id}/disconnect).
 	Disconnect func(id string) (string, error)
-	// The object `troy stats --json` prints for the last days, and whether a usage log exists;
-	// without one the value is ignored (GET /api/stats).
+	// The object `troy stats --json` prints for the last days, and whether a usage log exists
+	// (GET /api/stats). The value must encode with encoding/json (json.RawMessage does). Without
+	// a log it is the short object `troy stats --json` prints then; nil answers { "exists": false }.
 	Stats func(days int) (value any, exists bool, err error)
 	// Where the usage log lies, for /api/meta.
 	UsageLogPath string
@@ -138,6 +139,7 @@ func newServer(options Options, assets fs.FS, token string, port int, set settin
 func (s *server) addRoutes() {
 	// State
 	s.add("GET", "meta", gateShared, (*call).meta)
+	s.add("POST", "sign-in-code", gateNone, (*call).signInCode)
 	s.add("GET", "now", gateShared, (*call).now)
 	s.routes = append(s.routes, route{method: "GET", parts: []string{"events"}, stream: func(w http.ResponseWriter, r *http.Request) {
 		s.hub.stream(w, r, s.keepAlive)
@@ -241,7 +243,14 @@ func run(ctx context.Context, options Options, set settings) error {
 		})
 	}
 
-	address := signInAddress(port, token)
+	// The address carries a sign-in code that works once, never the secret of the run: it
+	// ends up in the browser's command line, where other accounts of the machine may read it.
+	code, err := s.newSignInCode()
+	if err != nil {
+		httpServer.Close()
+		return fmt.Errorf("cannot make the sign-in code: %w", err)
+	}
+	address := signInAddress(port, code)
 	out.line("Troy is running at " + address)
 	if folder != "" {
 		out.line("Serving the app from " + folder + " (" + AssetsEnv + ").")

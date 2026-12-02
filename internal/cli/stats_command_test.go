@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -327,4 +328,43 @@ func TestStatsReadsWhatTheServerLogged(t *testing.T) {
 	expect(t, len(list) == 4, "four tools were called: %s", tools.Text())
 	exists, _ := parsed.Member("exists")
 	expect(t, exists.Equal(mcp.JSONBool(true)), "the log exists")
+}
+
+// /api/stats writes what statsValue returns with encoding/json: the value must encode as the
+// object `troy stats --json` prints, with the log and the surface also when there is no log.
+func TestStatsValueEncodesForTheWebAPI(t *testing.T) {
+	folder := workFolder(t)
+	database := filepath.Join(folder, "data", "troy.db")
+	log := usage.PathForDatabase(database)
+
+	value, exists, err := statsValue(database, 7)
+	expect(t, err == nil && !exists, "no log yet: %v %v", exists, err)
+	encoded, err := json.Marshal(value)
+	expect(t, err == nil, "the value encodes: %v", err)
+	parsed, ok := mcp.ParseJSON(string(encoded))
+	expect(t, ok, "the value is JSON: %s", encoded)
+	for _, key := range []string{"exists", "log", "days", "surface"} {
+		_, has := parsed.Member(key)
+		expect(t, has, "without a log, /api/stats has %q: %s", key, encoded)
+	}
+	logged, _ := parsed.Member("log")
+	equal(t, logged.Text(), mcp.JSONString(log).Text())
+	expect(t, !fileExists(filepath.Dir(database)), "looking created the folder of the database")
+
+	server := troyWith(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","clientInfo":{"name":"claude-code","version":"1"}}}`+"\n", "--db", database, "mcp")
+	expect(t, server.status == 0, "the server ran: %d %q", server.status, server.stderr)
+
+	value, exists, err = statsValue(database, 7)
+	expect(t, err == nil && exists, "the log exists: %v %v", exists, err)
+	encoded, err = json.Marshal(value)
+	expect(t, err == nil, "the value encodes: %v", err)
+	parsed, ok = mcp.ParseJSON(string(encoded))
+	expect(t, ok, "the value is JSON: %s", encoded)
+	for _, key := range []string{"exists", "log", "days", "surface", "sessions", "tools", "tokens", "use", "tokens_note"} {
+		_, has := parsed.Member(key)
+		expect(t, has, "/api/stats has %q: %s", key, encoded)
+	}
+	starts, _ := parsed.Member("sessions")
+	starts, _ = starts.Member("server_starts")
+	equal(t, starts.Text(), "1")
 }

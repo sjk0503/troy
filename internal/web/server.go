@@ -25,8 +25,15 @@ type server struct {
 	deps    Deps
 	// The app's files.
 	assets fs.FS
-	// The secret of this run: the sign-in address carries it once, the session cookie after that.
+	// The secret of this run. It is kept in the state file (readable by its owner only) and
+	// proves a request comes from the command line of the same account (Authorization:
+	// Bearer). It is never in an address, a command line or a cookie.
 	token string
+	// Sign-in codes (each signs one browser in, once, before it expires) and the sessions of
+	// the browsers signed in, each a secret of its own.
+	signIns  sync.Mutex
+	codes    map[string]time.Time
+	sessions map[string]bool
 	// The port the server listens on. Part of the cookie's name.
 	port int
 	// The database file as an absolute path, or ":memory:".
@@ -201,33 +208,149 @@ func sameToken(given, token string) bool {
 	return subtle.ConstantTimeCompare(a[:], b[:]) == 1
 }
 
+// signInCodeLife is how long a sign-in code may wait for its browser. A second `troy ui`
+// asks the running server for a fresh one.
+const signInCodeLife = 10 * time.Minute
+
+// newSignInCode makes a code that signs one browser in, once, within signInCodeLife. It is
+// what the address `troy ui` prints and opens carries: an address ends up in a browser's
+// command line and history, so what it carries is worthless once used.
+func (s *server) newSignInCode() (string, error) {
+	code, err := newToken()
+	if err != nil {
+		return "", err
+	}
+	s.signIns.Lock()
+	defer s.signIns.Unlock()
+	now := s.now()
+	for old, expires := range s.codes {
+		if !now.Before(expires) {
+			delete(s.codes, old)
+		}
+	}
+	if s.codes == nil {
+		s.codes = map[string]time.Time{}
+	}
+	s.codes[code] = now.Add(signInCodeLife)
+	return code, nil
+}
+
+// takeSignInCode reports whether code is a sign-in code that is still good, and uses it up.
+func (s *server) takeSignInCode(code string) bool {
+	s.signIns.Lock()
+	defer s.signIns.Unlock()
+	now := s.now()
+	found := ""
+	for known, expires := range s.codes {
+		// No early return: every code is compared.
+		if sameToken(code, known) && now.Before(expires) {
+			found = known
+		}
+	}
+	if found == "" {
+		return false
+	}
+	delete(s.codes, found)
+	return true
+}
+
+// newSession makes the secret of one signed-in browser: the value of its cookie.
+func (s *server) newSession() (string, error) {
+	session, err := newToken()
+	if err != nil {
+		return "", err
+	}
+	s.signIns.Lock()
+	defer s.signIns.Unlock()
+	if s.sessions == nil {
+		s.sessions = map[string]bool{}
+	}
+	s.sessions[session] = true
+	return session, nil
+}
+
+// knownSession reports whether value is the secret of a signed-in browser.
+func (s *server) knownSession(value string) bool {
+	s.signIns.Lock()
+	defer s.signIns.Unlock()
+	known := false
+	for session := range s.sessions {
+		// No early return: every session is compared.
+		if sameToken(value, session) {
+			known = true
+		}
+	}
+	return known
+}
+
+// bearer is the secret an Authorization: Bearer header carries, or "".
+func bearer(r *http.Request) string {
+	value, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(value)
+}
+
+// fromCommandLine reports whether the request carries the secret of the run: it comes from
+// the command line of the account that started the server.
+func (s *server) fromCommandLine(r *http.Request) bool {
+	given := bearer(r)
+	return given != "" && sameToken(given, s.token)
+}
+
+// signedIn reports whether the request comes from a signed-in browser (its session cookie, or
+// its session as Authorization: Bearer) or from the command line (the secret of the run as
+// Authorization: Bearer).
 func (s *server) signedIn(r *http.Request) bool {
+	if s.fromCommandLine(r) {
+		return true
+	}
+	if given := bearer(r); given != "" && s.knownSession(given) {
+		return true
+	}
 	name := cookieName(s.port)
 	signedIn := false
 	for _, cookie := range r.Cookies() {
 		// No early return: every cookie of that name is compared.
-		if cookie.Name == name && sameToken(cookie.Value, s.token) {
+		if cookie.Name == name && cookie.Value != "" && s.knownSession(cookie.Value) {
 			signedIn = true
 		}
 	}
 	return signedIn
 }
 
-// signIn answers GET /?t=<token>: the right token sets the session cookie. Either way the
-// browser is sent on to `/`, so the token does not stay in the address bar; with a wrong one
-// the app loads, finds it is not signed in and says how to open Troy again.
+// signIn answers GET /?t=<code>: a sign-in code that is still good is used up and sets a
+// session cookie of its own. Either way the browser is sent on to `/`, so the code does not
+// stay in the address bar; with a wrong one the app loads, finds it is not signed in and says
+// how to open Troy again.
 func (s *server) signIn(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodGet && sameToken(r.URL.Query().Get("t"), s.token) {
-		http.SetCookie(w, &http.Cookie{
-			Name:     cookieName(s.port),
-			Value:    s.token,
-			Path:     "/",
-			HttpOnly: true,
-			SameSite: http.SameSiteStrictMode,
-		})
+	if r.Method == http.MethodGet && s.takeSignInCode(r.URL.Query().Get("t")) {
+		if session, err := s.newSession(); err == nil {
+			http.SetCookie(w, &http.Cookie{
+				Name:     cookieName(s.port),
+				Value:    session,
+				Path:     "/",
+				HttpOnly: true,
+				SameSite: http.SameSiteStrictMode,
+			})
+		}
 	}
 	w.Header().Set("Location", "/")
 	w.WriteHeader(http.StatusFound)
+}
+
+// POST /api/sign-in-code: a fresh sign-in code, for a second `troy ui` that opens the app of
+// the server that is running. Only the command line may ask (the secret of the run).
+func (c *call) signInCode() (answer, error) {
+	if !c.server.fromCommandLine(c.request) {
+		return answer{}, &apiError{status: http.StatusForbidden, kind: kindForbidden, message: "Only the troy command line may ask for a sign-in code."}
+	}
+	code, err := c.server.newSignInCode()
+	if err != nil {
+		return answer{}, core.NewError(core.ErrorDatabase, "Cannot make a sign-in code: "+err.Error())
+	}
+	return jsonAnswer(map[string]string{"code": code})
 }
 
 // MARK: Routes

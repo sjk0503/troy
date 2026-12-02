@@ -42,7 +42,7 @@ func TestHostHeaderMustNameALoopbackHost(t *testing.T) {
 		"192.168.1.5:" + port, "0.0.0.0:" + port, "127.0.0.2:" + port, "[::]:" + port,
 		"localhost.:" + port, "127.1:" + port,
 	} {
-		for _, path := range []string{"/api/meta", "/", "/js/main.js", "/?t=" + h.server.token} {
+		for _, path := range []string{"/api/meta", "/", "/js/main.js", "/?t=" + h.code()} {
 			got := h.get(path, withHost(host))
 			got.wantError(http.StatusForbidden, kindForbidden)
 			if got.header.Get("Set-Cookie") != "" {
@@ -87,7 +87,14 @@ func TestEveryAPIRequestNeedsTheSessionCookie(t *testing.T) {
 			request.AddCookie(&http.Cookie{Name: name, Value: value})
 		}
 	}
-	token := h.server.token
+	token := h.cookie().Value
+	bearer := func(value string) func(*http.Request) {
+		return func(request *http.Request) {
+			request.Header.Del("Cookie")
+			request.Header.Set("Authorization", "Bearer "+value)
+		}
+	}
+	unused := h.code()
 	attempts := map[string]func(*http.Request){
 		"no cookie":                 noCookie,
 		"a wrong token":             cookie(cookieName(h.port), strings.Repeat("0", len(token))),
@@ -97,6 +104,13 @@ func TestEveryAPIRequestNeedsTheSessionCookie(t *testing.T) {
 		"the name without the port": cookie("troy_session", token),
 		"the name of another port":  cookie(cookieName(h.port+1), token),
 		"the token in upper case":   cookie(cookieName(h.port), strings.ToUpper(token)),
+		// The secret of the run is for the command line, in a header; never a cookie.
+		"the run's secret as cookie": cookie(cookieName(h.port), h.server.token),
+		// A sign-in code is not a session.
+		"a sign-in code as cookie": cookie(cookieName(h.port), unused),
+		"a sign-in code as bearer": bearer(unused),
+		"a wrong bearer":           bearer(strings.Repeat("0", len(token))),
+		"an empty bearer":          bearer(""),
 	}
 	for name, attempt := range attempts {
 		for _, path := range []string{
@@ -116,6 +130,10 @@ func TestEveryAPIRequestNeedsTheSessionCookie(t *testing.T) {
 	if projects, _ := h.store.Projects(true); len(projects) != 1 {
 		t.Errorf("requests without the cookie changed the projects: %d, want 1", len(projects))
 	}
+	// The command line signs in with the secret of the run, and a browser's session works as a
+	// header as well as a cookie.
+	h.get("/api/meta", bearer(h.server.token)).ok()
+	h.get("/api/meta", bearer(token)).ok()
 
 	// A cookie of the right name among others, and the app's files without any.
 	h.get("/api/meta", func(request *http.Request) {
@@ -151,9 +169,10 @@ func TestTokensAreComparedWhole(t *testing.T) {
 	}
 }
 
-func TestSignInTradesTheTokenForTheSessionCookie(t *testing.T) {
+func TestSignInTradesACodeForASessionCookie(t *testing.T) {
 	h := newHarness(t)
-	got := h.get("/?t="+h.server.token, without("Cookie"))
+	code := h.code()
+	got := h.get("/?t="+code, without("Cookie"))
 	if got.status != http.StatusFound || got.header.Get("Location") != "/" {
 		t.Fatalf("sign-in: status %d to %q, want 302 to /", got.status, got.header.Get("Location"))
 	}
@@ -161,12 +180,30 @@ func TestSignInTradesTheTokenForTheSessionCookie(t *testing.T) {
 	if len(raw) != 1 {
 		t.Fatalf("sign-in sets one cookie, got %q", raw)
 	}
-	// Name with the port, the token as value, and exactly the attributes of the contract:
-	// nothing that would let a script read it, another site send it, or make it outlive the
-	// browser session.
-	want := cookieName(h.port) + "=" + h.server.token + "; Path=/; HttpOnly; SameSite=Strict"
-	if raw[0] != want {
-		t.Errorf("Set-Cookie\n got  %s\n want %s", raw[0], want)
+	// Name with the port, a session secret of its own as value (neither the code nor the
+	// secret of the run), and exactly the attributes of the contract: nothing that would let a
+	// script read it, another site send it, or make it outlive the browser session.
+	name, rest, _ := strings.Cut(raw[0], "=")
+	value, attributes, _ := strings.Cut(rest, ";")
+	if name != cookieName(h.port) || !isToken(value) || len(value) != 64 || value == code || value == h.server.token {
+		t.Errorf("Set-Cookie %s: want a session secret of its own", raw[0])
+	}
+	if want := " Path=/; HttpOnly; SameSite=Strict"; attributes != want {
+		t.Errorf("Set-Cookie attributes\n got  %s\n want %s", attributes, want)
+	}
+	h.get("/api/meta", func(request *http.Request) {
+		request.Header.Del("Cookie")
+		request.AddCookie(&http.Cookie{Name: name, Value: value})
+	}).ok()
+	// The code is used up.
+	if again := h.get("/?t="+code, without("Cookie")); again.header.Get("Set-Cookie") != "" {
+		t.Errorf("a code signed in twice")
+	}
+	// A code that has waited too long signs nobody in.
+	late := h.code()
+	h.clock.advance(signInCodeLife)
+	if got := h.get("/?t="+late, without("Cookie")); got.header.Get("Set-Cookie") != "" {
+		t.Errorf("an expired code signed in")
 	}
 	if !strings.HasSuffix(cookieName(h.port), "_"+strconv.Itoa(h.port)) || !strings.HasPrefix(cookieName(h.port), "troy_session") {
 		t.Errorf("the cookie's name is troy_session with the port, got %q", cookieName(h.port))
@@ -175,10 +212,12 @@ func TestSignInTradesTheTokenForTheSessionCookie(t *testing.T) {
 		t.Errorf("the redirect must not be stored, got Cache-Control %q", got.header.Get("Cache-Control"))
 	}
 
+	fresh := h.code()
 	for name, path := range map[string]string{
-		"a wrong token":    "/?t=" + strings.Repeat("f", 64),
-		"an empty token":   "/?t=",
-		"a token and more": "/?t=" + h.server.token + "x",
+		"a wrong token":         "/?t=" + strings.Repeat("f", 64),
+		"an empty token":        "/?t=",
+		"a code and more":       "/?t=" + fresh + "x",
+		"the secret of the run": "/?t=" + h.server.token,
 	} {
 		got := h.get(path, without("Cookie"))
 		if got.status != http.StatusFound || got.header.Get("Location") != "/" {
@@ -189,10 +228,25 @@ func TestSignInTradesTheTokenForTheSessionCookie(t *testing.T) {
 		}
 	}
 	// Only GET signs in.
-	if got := h.request(http.MethodHead, "/?t="+h.server.token, nil, without("Cookie")); got.header.Get("Set-Cookie") != "" {
+	if got := h.request(http.MethodHead, "/?t="+fresh, nil, without("Cookie")); got.header.Get("Set-Cookie") != "" {
 		t.Errorf("HEAD set a cookie")
 	}
-	h.post("/?t="+h.server.token, nil, without("Cookie")).wantError(http.StatusNotFound, kindNotFound)
+	h.post("/?t="+fresh, nil, without("Cookie")).wantError(http.StatusNotFound, kindNotFound)
+	// Neither used the code up.
+	if got := h.get("/?t="+fresh, without("Cookie")); got.header.Get("Set-Cookie") == "" {
+		t.Errorf("the code no longer signs in after a HEAD and a POST")
+	}
+	// Only the command line gets a fresh code, with the secret of the run.
+	h.post("/api/sign-in-code", nil).wantError(http.StatusForbidden, kindForbidden)
+	issued := h.post("/api/sign-in-code", nil, func(request *http.Request) {
+		request.Header.Del("Cookie")
+		request.Header.Set("Authorization", "Bearer "+h.server.token)
+	}).ok().object()
+	if code, _ := issued["code"].(string); !isToken(code) {
+		t.Errorf("sign-in code answer %v", issued)
+	} else if got := h.get("/?t="+code, without("Cookie")); got.header.Get("Set-Cookie") == "" {
+		t.Errorf("the issued code does not sign in")
+	}
 }
 
 func TestBrowserSignsInOnceAndStaysSignedIn(t *testing.T) {
@@ -214,7 +268,7 @@ func TestBrowserSignsInOnceAndStaysSignedIn(t *testing.T) {
 	}
 
 	// The address `troy ui` opens: the redirect leads to the app, without the token.
-	response, err = browser.Get(signInAddress(h.port, h.server.token))
+	response, err = browser.Get(signInAddress(h.port, h.code()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -355,7 +409,7 @@ func TestNoAnswerCarriesACORSHeader(t *testing.T) {
 		h.get("/api/now", without("Cookie")), h.get("/api/now", withHeader("Origin", "http://evil.example")),
 		h.post("/api/projects", map[string]any{"name": "Two"}, withHeader("Origin", own)),
 		h.get(idPath("/api/projects/", project.ID, "/export")), h.get("/api/backup"),
-		h.get("/?t=" + h.server.token),
+		h.get("/?t=" + h.code()),
 	}
 	for index, got := range answers {
 		for name := range got.header {
@@ -375,7 +429,7 @@ func TestEveryAnswerForbidsSniffingAndStoring(t *testing.T) {
 		"the app":               h.get("/"),
 		"a script":              h.get("/js/main.js"),
 		"a missing file":        h.get("/nothing.js"),
-		"sign-in":               h.get("/?t=" + h.server.token),
+		"sign-in":               h.get("/?t=" + h.code()),
 		"a failed sign-in":      h.get("/?t=wrong"),
 		"an API answer":         h.get("/api/now"),
 		"a record":              h.get(idPath("/api/records/", record.ID)),

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -138,7 +139,11 @@ func TestImprovementsTheAppAndTheCommandLineShareTheStats(t *testing.T) {
 	folder := workFolder(t)
 	database := filepath.Join(folder, "troy.db")
 	value, exists, err := statsValue(database, 7)
-	expect(t, value == nil && !exists && err == nil, "no log: %v %v %v", value, exists, err)
+	expect(t, !exists && err == nil, "no log: %v %v", exists, err)
+	// Without a log: the short object `troy stats --json` prints then.
+	short := string(value.(json.RawMessage))
+	contains(t, short, `"exists":false`)
+	contains(t, short, `"surface":{`)
 	for _, days := range []int{0, 91, -3} {
 		_, _, err := statsValue(database, days)
 		expect(t, core.KindOf(err) == core.ErrorInvalid, "%d days are refused as invalid: %v", days, err)
@@ -147,7 +152,7 @@ func TestImprovementsTheAppAndTheCommandLineShareTheStats(t *testing.T) {
 	value, exists, err = statsValue(database, 90)
 	check(t, err)
 	expect(t, exists, "the log exists now")
-	text := value.(mcp.JSON).Text()
+	text := string(value.(json.RawMessage))
 	for _, key := range []string{`"surface":{`, `"use":{`, `"hook_silent":`, `"hook_by_source":`, `"tokens_note":`} {
 		contains(t, text, key)
 	}

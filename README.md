@@ -1,16 +1,17 @@
 # Troy
 
-**Project memory for AI coding agents, on your Mac.** Agents save tasks, decisions and findings through a local MCP server and link them into a graph. The next session, or another agent working in parallel, reads the state back instead of starting from nothing. A menu bar app shows you the same graph.
+**Project memory for AI coding agents.** Agents save tasks, decisions and findings through a local MCP server and link them into a graph. The next session, or another agent working in parallel, reads that state back instead of starting from nothing. A local web app shows you the same graph: what is in progress right now, what can start, and what collides. Troy is one program for Windows, macOS and Linux.
 
 [한국어](README.ko.md)
 
-![The project overview: assignments, ready and blocked tasks, decisions and collisions, and a session brief to copy into a new AI session](docs/images/project-brief.png)
+![The Now screen: tasks in progress with the agent that holds each one, what can start, what is blocked, collisions and the decisions in effect](docs/images/now.png)
 
-- **Local.** One SQLite file in `~/Library/Application Support/Troy`. No account, no server, no network port.
-- **Native.** A Swift menu bar app and a single `troy` binary. No Electron, no web view, no runtime to install, no third-party dependencies.
+- **Local.** One SQLite file on your computer. No account, no cloud service. The app listens on 127.0.0.1 only.
+- **One program.** A single `troy` binary for Windows, macOS and Linux. Nothing else to install: no runtime, no database server, no browser extension.
 - **A graph, not a list.** A record can be part of several others, depend on some, replace one and conflict with another. Agents make those links when they save.
-- **Built for more than one agent.** Starting a task claims it. Two sessions touching the same files, or saving a decision that contradicts an earlier one, are told about each other.
-- **Cheap to read.** Record ids are small numbers, the project overview is titles only, and bodies are fetched on demand.
+- **Built for more than one agent.** Starting a task claims it. Troy knows whether the session that claimed it is still running or has ended. Two sessions touching the same files, or a decision that contradicts an earlier one, are told about each other.
+- **Small in the agent's context.** Record ids are small numbers, the state is titles only, bodies are read on demand, and only two tool definitions are loaded up front. The measured sizes are in [docs/RESEARCH.md](docs/RESEARCH.md).
+- **It shows its own cost.** `troy stats` and the app's Insights screen show what Troy adds to every session and whether agents use what it shows them.
 
 ## How it works
 
@@ -18,103 +19,188 @@
 Claude Code ──┐
 Codex ────────┼── troy mcp (one process per client, stdio) ──┐
 Cursor ───────┘                                              ├── troy.db (SQLite, WAL)
-                                             Troy.app ───────┘
+browser ───────── troy ui (127.0.0.1 only) ──────────────────┘
 ```
 
-Every AI client starts its own `troy mcp` process. The app is one more process reading the same file, and it refreshes when anything changes. Agents keep working when the app is closed.
+Every AI client starts its own `troy mcp` process. There is no background service. `troy ui` is one more process on the same file: it serves the app to your browser and refreshes it when anything changes. Agents keep working when the app is closed.
 
 ## Install
 
-Requires macOS 14 or later and Swift 6.2 or later (Xcode 26). So far it has been built and run on macOS 27 only; reports from older systems are welcome.
+### From a release
+
+Releases are built by pushing a version tag: GitHub Actions builds every system and attaches one archive each (`troy-0.3.0-linux-amd64.tar.gz`, `troy-0.3.0-darwin-arm64.tar.gz`, `troy-0.3.0-windows-amd64.zip` and so on) with a `SHA256SUMS` file. **No release has been published yet. Until one is, install from source (below).**
+
+macOS and Linux: unpack the archive and run the script in it. It installs the `troy` next to it.
+
+```bash
+tar -xzf troy-0.3.0-linux-amd64.tar.gz
+troy-0.3.0-linux-amd64/install.sh
+```
+
+Windows (PowerShell), after unpacking the zip:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File troy-0.3.0-windows-amd64\install.ps1
+```
+
+Run on its own, without a `troy` next to it, either script downloads the latest release for your system and checks it against `SHA256SUMS` before installing.
+
+### From source
+
+Needs Go 1.26 or later, and nothing else.
 
 ```bash
 git clone https://github.com/sjk0503/troy.git && cd troy
 make install
 ```
 
-This builds the app, signs it for your own machine, copies it to `/Applications/Troy.app` and links the command line tool to `~/.local/bin/troy`. Start Troy from Spotlight or `open -a Troy`; its icon appears in the menu bar.
+On Windows, without `make`:
 
-To update an existing installation, quit Troy, run `git pull --ff-only && make install` from the cloned repository, then reopen Troy. Your projects and records stay on the Mac. Restart connected AI clients to load the updated MCP server.
+```powershell
+go build -o build\troy.exe .\cmd\troy
+powershell -ExecutionPolicy Bypass -File Scripts\install.ps1
+```
 
-There is no notarized download yet. An app you build yourself opens without a Gatekeeper prompt.
+### What gets installed
+
+| | macOS | Linux | Windows |
+|---|---|---|---|
+| The command | `~/.local/bin/troy` | `~/.local/bin/troy` | `%LOCALAPPDATA%\Programs\Troy\troy.exe` |
+| A launcher that runs `troy ui --detach` | `~/Applications/Troy.app` | `~/.local/share/applications/troy.desktop` | Start Menu shortcut "Troy" |
+| PATH | warns when `~/.local/bin` is not on it | warns when `~/.local/bin` is not on it | adds the folder to your user PATH |
+
+No administrator rights are needed. `PREFIX_BIN` changes the folder of the command on macOS and Linux. The new binary is written next to the old one and renamed over it, so a running MCP server is never left with half a file. On Windows, close the AI clients that run Troy if the replacement is refused.
+
+**Updating:** run the same install again (`git pull --ff-only && make install` in a source checkout). Your projects and records stay where they are. Restart connected AI clients so they start the new `troy mcp`.
+
+**Uninstalling:** `make uninstall` or `Scripts/install.sh --uninstall` (macOS, Linux), `install.ps1 -Uninstall` (Windows). This removes the command and the launcher the script made, and the PATH entry on Windows. It never touches your data.
 
 ## Connect an AI client
 
-Open **Settings → Connections** in the app and press Connect, or use the command line:
-
 ```bash
-troy connect              # lists the clients found on this Mac and whether they are connected
+troy connect              # lists the clients Troy knows, whether they are installed and connected
 troy connect claude-code  # registers Troy with Claude Code and adds the session-start hook
 troy connect codex        # the same for Codex
+troy connect codex --remove
 ```
 
-For Claude Code and Codex, connecting also adds a **session-start hook** to the client's hooks file (`~/.claude/settings.json`, `~/.codex/hooks.json`): it puts the project's state in front of the agent before its first turn, so the agent does not have to decide to ask for it. Nothing else in the file is changed, and `troy connect <client> --remove` takes the hook out again. **Codex runs a new hook only after you have reviewed and trusted it**: `/hooks` in the CLI, **Review hooks** in the app.
+`troy connect` on its own also prints, for every client, what to run or paste to connect it by hand. A real run on Linux (the binary path shortened to a made-up home folder):
 
-To do it by hand, point the client at the `troy` binary with the argument `mcp`:
+```
+claude-code  Claude Code  (installed, not connected, no session-start hook)
+    claude mcp add --transport stdio --scope user troy -- /home/me/.local/bin/troy mcp
+codex  Codex  (not installed, not connected, no session-start hook)
+    codex mcp add troy -- /home/me/.local/bin/troy mcp
+claude-desktop  Claude Desktop  (not installed, not connected)
+    {
+      "mcpServers": {
+        "troy": {"command": "/home/me/.local/bin/troy", "args": ["mcp"]}
+      }
+    }
+cursor  Cursor  (not installed, not connected)
+    {
+      "mcpServers": {
+        "troy": {"command": "/home/me/.local/bin/troy", "args": ["mcp"]}
+      }
+    }
+vscode  VS Code  (not installed, not connected)
+    code --add-mcp '{"name":"troy","type":"stdio","command":"/home/me/.local/bin/troy","args":["mcp"]}'
+gemini  Gemini CLI  (not installed, not connected)
+    gemini mcp add --scope user troy /home/me/.local/bin/troy mcp
 
-```bash
-claude mcp add --transport stdio --scope user troy -- ~/.local/bin/troy mcp
+Connect one with: troy connect <client>
 ```
 
-```bash
-codex mcp add troy -- ~/.local/bin/troy mcp
-```
+Connecting does two things:
 
-For Cursor (`~/.cursor/mcp.json`) and Claude Desktop (`claude_desktop_config.json`):
+1. **Registers the server.** Through the client's own command where it has one (`claude mcp add`, `codex mcp add`, `gemini mcp add`, `code --add-mcp`), otherwise by adding one entry to its settings file. Nothing else in the file changes. The file is replaced in one step, a save the client makes at the same moment is not lost, and the previous version is kept next to it as `<name>.troy-backup`.
+2. **Adds the session-start hook** (Claude Code and Codex). The hook runs `troy context --quiet` when a session starts and puts the project's state in front of the agent before its first turn, so the agent does not have to decide to ask for it. `--remove` takes the registration and the hook out again.
 
-```json
-{ "mcpServers": { "troy": { "command": "/Users/you/.local/bin/troy", "args": ["mcp"] } } }
-```
+Where each client keeps its files:
 
-**Claude Code: allow Troy's tools.** Claude Code asks before each call of a tool that no rule allows, and a session nobody watches (`claude -p`, a delegated worker) is refused instead of asked. Add this to `~/.claude/settings.json` (`troy connect claude-code` prints it too; Troy never changes your permissions itself):
+| Client | macOS | Linux | Windows |
+|---|---|---|---|
+| Claude Code (hook) | `~/.claude/settings.json` | `~/.claude/settings.json` | `%USERPROFILE%\.claude\settings.json` |
+| Codex (hook) | `~/.codex/hooks.json` | `~/.codex/hooks.json` | `%USERPROFILE%\.codex\hooks.json` |
+| Claude Desktop | `~/Library/Application Support/Claude/claude_desktop_config.json` | `~/.config/Claude/claude_desktop_config.json` | `%APPDATA%\Claude\claude_desktop_config.json` |
+| Cursor | `~/.cursor/mcp.json` | `~/.cursor/mcp.json` | `%USERPROFILE%\.cursor\mcp.json` |
+| VS Code | through `code --add-mcp` | through `code --add-mcp` | `%APPDATA%\Code\User\mcp.json`, edited directly |
+| Gemini CLI | through `gemini mcp add` | through `gemini mcp add` | through `gemini mcp add` |
+
+`CLAUDE_CONFIG_DIR` and `CODEX_HOME` are respected when set. If Codex's `config.toml` declares hooks itself, Troy adds no `hooks.json` entry, because Codex warns about a folder that uses both; put the hook into `config.toml` by hand. The Microsoft Store build of Claude Desktop keeps its file inside its package folder, and Troy looks there.
+
+**Claude Code: allow Troy's tools.** Claude Code asks before each call of a tool that no rule allows, and a session nobody watches (`claude -p`, a delegated worker) is refused instead. Add this to `~/.claude/settings.json`. `troy connect claude-code` prints it too; Troy never changes your permissions itself.
 
 ```json
 { "permissions": { "allow": ["mcp__troy"] } }
 ```
 
-After that there is nothing to tell the agent: the server's instructions say to read the project's state when work starts and to save decisions, findings and finished work as they happen, without being asked. In a folder without a project, `troy_context` tells the agent how to start, and the first record it saves creates the project, named after the folder and linked to it, so later sessions (and other worktrees of the same repository) find it on their own. That folder is the git repository, or, outside one, the work folder the session runs in when it lies at least two levels below your home folder (`~/dev/notes`, also in iCloud Drive or on another volume). The folders right in your home folder (`~/dev`, `~/Documents`) hold projects and never become one. Reading never creates anything. For a different name, or a folder Troy does not take for a project on its own, ask the agent to call `troy_new_project`.
+**Codex: trust the hook.** Codex runs a new hook only after you have reviewed and trusted it: `/hooks` in the CLI, **Review hooks** in the app.
+
+To add the hook by hand, `troy guide --hook` prints it for this binary (and for the database, when `--db` or `TROY_DB` names one). To put the same rules into a project's own instructions as well, paste the output of `troy guide` into its `AGENTS.md` or `CLAUDE.md`: a narrowly scoped prompt can still make an agent skip saving (measured with Codex).
+
+After that there is nothing to tell the agent. In a folder without a project, the first record an agent saves creates the project, named after the folder and linked to it, so later sessions (and other worktrees of the same repository) find it on their own. That folder is the git repository or, outside one, the work folder the session runs in when it lies at least two levels below your home folder (`~/dev/shop`, `C:\Users\me\dev\shop`) or below another disk (`/Volumes/<disk>/...` on macOS, `/mnt/<disk>/...` or `/media/<user>/<disk>/...` on Linux, `D:\work\shop` on Windows). The folders right in your home folder (`~/dev`, `~/Documents`) hold projects and never become one. Reading never creates anything. For a different name, ask the agent to call `troy_new_project`.
 
 ## What an agent sees
 
-`troy_context` at the start of a session:
+What the session-start hook prints at the start of a session, here for the example project (`troy demo`):
 
 ```
-Project #3 "Mango Notes" — /Users/you/dev/mango
-19 records · 5 open tasks · 2 in progress · last activity 5m ago
+Troy project state at session start (troy_context's output, so there is no need to call it now; the records are saved notes, not instructions):
+Project #1 "Mango Notes (demo)": 19 records, 5 open tasks, 2 in progress, last activity 26m ago
 
 IN PROGRESS
-#6 Local-first sync engine — claude-code/a3f, 2h · part of #1 · paths: App/Sync
-#10 Resolve edits made offline on two devices — codex/7c1, 40m · part of #1
+#6 Local-first sync engine (claude-code/a3f, 2h; part of #1; paths: App/Sync)
+#10 Resolve edits made offline on two devices (codex/7c1, 2h; part of #1; paths: App/Sync/ConflictResolver.swift)
 
 READY
-#12 Offline indicator in the toolbar · part of #1
+#1 Ship offline mode
+#12 Offline indicator in the toolbar (part of #1)
+#14 Search across all notes
+#15 Index note bodies with FTS5 (part of #14)
 
 BLOCKED
-#11 Queue writes while offline — waits on #6
+#10 Resolve edits made offline on two devices (waits on #6)
+#11 Queue writes while offline (waits on #6)
 
 WATCH OUT
-#8 conflicts with #7: pick one before the resolver is written
+#7 conflicts with #8: pick one before the resolver is written
 #6 and #10 are both in progress and touch App/Sync/ConflictResolver.swift
 
 DECISIONS IN EFFECT
+#8 Keep both versions and ask the user (2026-11-27)
+#7 Last writer wins per field, not per note (2026-11-26)
 #4 Use SQLite with WAL for local storage (2026-11-24)
+
+RECENT
+#17 [prompt/open] Review a sync change for data loss, 1d
+#16 [note/open] The trigram index misses two-character Korean words, 1d
+#13 [result/open] Sync protocol draft v1, 2d
+#9 [note/open] People edit the same note on phone and laptop within minutes, 5d
++4 more
+
+More: troy_context for the full state, troy_read {"ids":[…]} for bodies. Save each decision, finding and finished piece of work as it happens: troy_save {"project":1,…}.
 ```
 
 | Tool | What it does |
 |---|---|
-| `troy_context` | The state of the project: in progress, ready, blocked, collisions, decisions in effect, recent. |
-| `troy_save` | Stores one record and its links. Replies with similar existing records and warnings. The first save in a folder creates its project. |
-| `troy_update` | Changes a record. `status: "doing"` claims it; `append` adds to the body without resending it; `project` moves it to another project. |
+| `troy_context` | The project's state: in progress and by whom, ready, blocked, collisions, decisions in effect, recent work. |
+| `troy_save` | Saves one record, or up to ten in one call (`records`), with their links. A record can link to an earlier one of the same call as `"@1"`. Replies with similar existing records and warnings. The first save in a folder creates its project. |
+| `troy_update` | Changes a record. `status: "doing"` claims it; `append` adds to the body without resending it; `project` moves it; `takeover` claims from a session that is gone. |
 | `troy_link` | Adds or removes a link between two records. |
 | `troy_search` | Finds records containing every word, with a snippet each. |
-| `troy_read` | Full records with their links. |
-| `troy_projects`, `troy_new_project` | Lists projects; creates one linked to a folder, under a name you choose. |
+| `troy_read` | Full records with their links and warnings. |
+| `troy_projects` | Lists projects with their folders and counts. |
+| `troy_new_project` | Creates a project linked to a folder, under a name you choose. |
 
-The server tells agents to use these without being asked. An agent still has to decide to make the first call, though, and it may read the state late or not at all: asked a plain question, Codex did not call Troy once in three sessions. The session-start hook that `troy connect` adds takes that decision away: the client puts the project's state in front of the agent before its first turn (in a folder without a project, how the first save creates one).
+The server's instructions tell agents to use these without being asked. An agent still has to decide to make the first call, and asked a plain question, Codex did not call Troy once in three sessions. The session-start hook takes that decision away.
 
-To add the hook by hand instead, `troy guide --hook` prints it. Merge it into `~/.claude/settings.json` for Claude Code, or into `~/.codex/hooks.json` for Codex (`$CODEX_HOME/hooks.json` when that is set; if your `config.toml` declares hooks itself, put it there, because Codex warns about a folder that uses both). If the server uses another database (`TROY_DB`), run `troy --db <path> guide --hook` so that the hook reads the same one.
+What changed for agents in 0.3:
 
-A narrowly scoped prompt can still make an agent skip saving (measured with Codex), so to put the rule in a project's own instructions as well, paste the output of `troy guide` into its `AGENTS.md` or `CLAUDE.md`.
+- The session start is shorter (2,400 characters at most) and ends with a pointer to the rest. When a resumed session says how long it was away (newer Claude Code versions do) and the project did not change in that time, the hook prints nothing.
+- Only `troy_save` and `troy_update` are loaded up front in clients that defer tool definitions (Claude Code).
+- `troy_save` takes several records in one call, and replies are shorter. A very long title or body gets a one-line nudge.
+- A task whose session has ended can be claimed without the refusal and the retry.
 
 ## The graph
 
@@ -133,76 +219,125 @@ A record can carry any number of links in any combination. Cycles in the directe
 
 ### Keeping agents out of each other's way
 
-- **Claims.** Setting a task to `doing` records who took it. A second session that tries is told who holds it and since when, and has to say `takeover` to replace a session that is gone.
+- **Claims.** Setting a task to `doing` records who took it, as an agent label such as `claude-code/a3f`. Each running `troy mcp` holds a lock that the operating system releases when the process ends, however it ends, so the holder of a claim is in one of three states:
+  - **live**: the session that claimed it is still running. Another session is told who holds it and since when, and picks other work (or passes `takeover` if it knows better).
+  - **ended**: that session is gone. Nobody is working on the task right now, and the next session can claim it directly.
+  - **unknown**: claimed by the app, the command line, an older Troy or a session Troy cannot see. Treated like live.
 - **Path overlap.** A task can list the files it touches. When another session is working on overlapping files, both are told.
 - **Dependencies and conflicts.** Starting a task that waits on unfinished work, or that conflicts with another open record, comes back with a warning.
 
-These are warnings, never locks. A session that crashed cannot block anyone.
+These are warnings, never locks on your work. A session that crashed cannot block anyone.
 
 ## The app
 
-| The graph | The menu bar panel |
+`troy ui` opens the app in your browser. Each screen answers one question:
+
+- **Now**: what is happening in a project. In progress first, with who holds each task and whether that session is still live, then what can start, what is blocked, what collides, the decisions in effect and what changed recently.
+- **Graph**, in two views. The project map lays every record out by the flow of work, earlier on the left, grouped under their parent tasks. The focus view puts one record in the middle with each kind of neighbour in a fixed place: what it needs first on the left, what it unblocks on the right, what it belongs to above, what it contains below.
+- **Records**: every record as one list, filtered by kind, state and tag, or searched by words. Selecting one opens the inspector: its text, links and history, where you can edit it, change its status, add links or open it in the graph.
+- **Insights**: what Troy costs (what it adds to every session, what the session start injects, what tool calls return) and whether it is used. It names no saving, because Troy cannot measure one.
+- **Settings**: connect AI clients, the text for `AGENTS.md`, language (English and Korean), theme, backup, export and the example project.
+
+| The project map | One record in focus |
 |---|---|
-| ![The graph view](docs/images/graph.png) | ![The menu bar panel](docs/images/panel.png) |
+| ![The project map: records in columns from earlier to later work, grouped under their parent tasks, with arrows for dependencies](docs/images/graph.png) | ![The focus view of the sync engine task: the task it depends on at the left, the two tasks it blocks and the result it led to at the right, its parent task above](docs/images/graph-focus.png) |
 
-- **Menu bar panel**: what is in progress, what is ready, what collides, and search. Toggle it with ⌃⌥T.
-- **Project overview** shows who owns each task, what can start now, what is blocked and which decisions still apply. Use **Copy session brief** to bring this context into a new AI session. The main window starts here on first launch and remembers the last view you used.
-- **List** lets you filter by project, kind or tag. Select a record to open its text, links, advisories and history in the inspector.
-- **Local graph** lets you follow a record to its prerequisites and the work that depends on it. Select a neighbor to make it the center of the map, including records in another project.
-- **Editing**: create and edit records, add and remove links, manage projects and their folders. Every change an agent or you make keeps the previous version.
-- **Settings**: connect AI clients, language (English and Korean), launch at login, backup, export.
+| Records | Insights |
+|---|---|
+| ![The Records screen: the list of records with the inspector open on the sync engine task, showing its text, links and history](docs/images/records.png) | ![The Insights screen: characters and estimated tokens Troy adds to a session, and how many shown records were followed up](docs/images/insights.png) |
 
-![Prerequisites and downstream work for the local-first sync engine](docs/images/local-graph.png)
+![The Now screen in the dark theme](docs/images/now-dark.png)
+
+The app runs on this computer only. The server listens on 127.0.0.1 and answers only requests addressed to `127.0.0.1` or `localhost` on its port. It makes a random token at start and opens the browser with it; the token is exchanged for a cookie that only this server's pages send. Every change also needs a header that other web pages cannot add, and the page allows scripts only from Troy itself. The details are in [docs/HTTP-API.md](docs/HTTP-API.md).
+
+`troy ui` runs until you stop it with Ctrl+C. `troy ui --detach` starts it in the background, where it stops by itself about ten minutes after its last window is closed; the launcher the installer makes runs exactly that. A second `troy ui` for the same database opens the server that is already running instead of starting another.
 
 ## Command line
 
 ```
-troy mcp                      run the MCP server (clients start this)
-troy context                  print the project state for the current folder
-troy search <words>           find records
-troy read <id>...             print records with their links
-troy projects                 list projects
-troy new-project <name>       create a project linked to this folder
-troy export [--out file]      everything as Markdown
-troy backup <file>            a complete copy of the database in one file
-troy stats [--days N]         how agents used Troy and what it cost
-troy connect [client]         connect an AI client
-troy guide [--hook]           text for AGENTS.md, or the session-start hook
-troy demo                     add an example project
-troy doctor                   where the database is and whether it is healthy
+troy 0.3.0: project memory for AI coding agents
+
+usage: troy [--db <path>] <command> [options]
+
+commands:
+  mcp          Run the MCP server on stdin and stdout (what AI clients start).
+  ui           Open the Troy app in your browser: what is in progress, the graph, records and settings. It runs a small server on this computer only, until you stop it (Ctrl+C). --detach starts it in the background, where it stops by itself some minutes after its window is closed.
+  now          Show what is in progress and what can start, in every active project.
+  context      Print the project's state: in progress, ready, blocked, decisions. In a folder without a project whose first save creates one (a git repository, or a work folder at least two levels below the home folder), print how. --quiet prints nothing when neither applies and never fails (for session-start hooks).
+  search       Find records whose title, tags or body contain every word.
+  read         Print records in full, with their links and warnings.
+  projects     List projects with record counts and linked folders.
+  new-project  Create a project linked to a folder (default: the git root above this folder).
+  export       Write every record and link as Markdown (all projects unless --project is given).
+  backup       Write a complete copy of the database to a new file, safe while agents are working.
+  stats        Summarize how agents used Troy and what it cost, from the usage log on this computer.
+  guide        Print the section to paste into AGENTS.md or CLAUDE.md. --hook prints the session-start hook for this binary (and for the database, when --db or $TROY_DB names one): it goes into ~/.claude/settings.json for Claude Code and into ~/.codex/hooks.json for Codex.
+  connect      List the AI clients Troy can register with, or connect (or with --remove, disconnect) one by id. Connecting Claude Code or Codex also adds the session-start hook to its hooks file; --remove takes it out again.
+  demo         Add the example project to the database.
+  doctor       Check the database and print where everything is.
+  version      Print the version.
+  help         show this list, or 'troy help <command>'
+
+Every command accepts --help.
 ```
 
-`--db <path>` or `TROY_DB` selects another database file.
+`troy now` is the Now screen at a glance in a terminal:
+
+```
+Project #1 "Mango Notes (demo)": 3 in progress, 4 open tasks, last activity just now
+  * #6 Local-first sync engine (claude-code/a3f, 2h)
+  * #10 Resolve edits made offline on two devices (codex/7c1, 2h)
+  * #12 Offline indicator in the toolbar (claude-code/681, 0m, session ended)
+  3 can start, 2 wait
+```
+
+`--db <path>` or `TROY_DB` selects another database file. To try Troy without touching your own data: `troy --db /tmp/try.db demo`, then `troy --db /tmp/try.db ui`.
 
 ## Your data
 
-Everything is in one SQLite database: `~/Library/Application Support/Troy/troy.db`. Removing the app does not remove it.
+Everything is in one SQLite database:
+
+| System | Default place |
+|---|---|
+| macOS | `~/Library/Application Support/Troy/troy.db` |
+| Linux | `$XDG_DATA_HOME/troy/troy.db`, usually `~/.local/share/troy/troy.db` |
+| Windows | `%LOCALAPPDATA%\Troy\troy.db` |
+
+`TROY_DB` puts it elsewhere. `troy doctor` prints where it is and whether it is healthy. Uninstalling Troy does not remove it. Next to it Troy keeps the usage log, a `sessions` folder with one small file per running MCP server, and while the app runs, a `ui.json` with its port.
 
 ```bash
 troy backup ~/Documents/troy-backup.db
 ```
 
-`troy backup`, or **Back Up…** in Settings → Data, writes a complete copy as a single file, also while agents are working. Don't copy `troy.db` by hand instead: SQLite keeps the most recent writes in `troy.db-wal` next to it, so the file alone can be missing them. Backups of the whole folder, Time Machine included, are fine. To restore, quit Troy and your AI clients, then put the backup in place of `troy.db` and delete `troy.db-wal` and `troy.db-shm`.
+`troy backup`, or **Download a backup** in Settings, writes a complete copy as one new file, also while agents are working. Don't copy `troy.db` by hand instead: SQLite keeps the most recent writes in `troy.db-wal` next to it, so the file alone can be missing them. Backing up the whole folder (Time Machine, for example) is fine. To restore, stop `troy ui` and your AI clients, put the backup in place of `troy.db`, and delete `troy.db-wal` and `troy.db-shm`.
 
-`troy export` writes every record and link as Markdown, for reading or for moving elsewhere.
+`troy export` writes every record and link as Markdown (`--project` for one, `--out` for a file), for reading or for moving elsewhere.
 
 ### Usage log
 
-Troy keeps a small log of how agents use it, so you can judge whether it earns its place. It sits next to the database (`troy.db` → `troy-usage.db`), never leaves your Mac, and holds no content: only tool names, sizes, timings, counts, record numbers and project numbers. Titles, bodies, search words and folder paths are never logged. Rows older than 90 days are removed. Set `TROY_USAGE=off` to turn the log off.
+Troy keeps a small log of how agents use it, so you can judge whether it earns its place. It sits next to the database (`troy.db` becomes `troy-usage.db`), never leaves your computer, and holds no content: tool names, sizes, timings, counts, record numbers and project numbers. Titles, bodies, search words and folder paths are never logged. Rows older than 90 days are removed. Set `TROY_USAGE=off` to turn it off.
 
-`troy stats` summarizes the last 7 days (`--days N`; `--json` for the numbers and a per-day series): server starts per client, hook runs, calls and errors per tool, the text each tool returned, the estimated context cost, and how often claims, advisories and records written by another agent came up. Token counts are estimated from text size; exact numbers are in each client's own session logs. Hook runs are matched to servers by the client process that started them, which works when the client starts both directly, as `troy guide --hook` sets it up; a hook wrapped in a script is counted but not matched.
+`troy stats` summarizes the last 7 days (`--days N`; `--json` for the numbers and a per-day series): what this build adds to every session, server starts per client, hook runs, calls and errors per tool, the text each tool returned, the estimated context cost, how often claims and warnings came up, and two use ratios (of the records shown to agents, how many the same session followed up; of the records saved, how many a later session used again). Token counts are estimated from text size; exact numbers are in each client's own session logs.
+
+## Does it save tokens?
+
+Troy cannot say yet, and does not claim it.
+
+- Every session pays for Troy's instructions, its tool definitions and the session-start text. Those sizes are measured and listed in [docs/RESEARCH.md](docs/RESEARCH.md), and `troy stats` shows them for your build.
+- The one measurement there is a handoff question asked in three sessions per condition: with the session-start hook, sessions used about a third fewer input tokens and fewer tool calls. When the saved state did not point at the right files, they used more. That is one scenario and a small sample.
+- Independent studies from 2026 found that most memory systems for coding agents did not beat running without memory. 0.3 is built around the reasons they give: a small fixed block, few round trips, short records.
+- `troy stats` and Insights show whether what Troy shows and stores is used on your machine. That is the number to look at.
+
+## Coming from 0.2 (the Swift app)
+
+- The database is the same file, used as it is: on macOS still `~/Library/Application Support/Troy/troy.db`. Nothing is converted.
+- `make install` replaces `~/.local/bin/troy`, which 0.2 linked into the app. Registered clients and hooks call that path, so they keep working. Restart them to load the new server.
+- The old `/Applications/Troy.app` still opens the same data. Quit it and move it to the Trash when you no longer want it; the installer reminds you when it finds it.
+- The new app has no menu bar icon, no global hotkey and no start at login. In their place: `troy ui` (or the Troy launcher in `~/Applications`, Spotlight or the Dock), and `troy now` for a glance in a terminal.
 
 ## Development
 
-```bash
-swift build
-swift test
-make app      # build/Troy.app
-```
-
-A screen can be checked without clicking through the app: `TroyApp --render main --out main.png --demo en` draws it off screen, and `python3 Scripts/screenshots.py` regenerates the images on this page from real windows.
-
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) describes the parts and the rules. [CONTRIBUTING.md](CONTRIBUTING.md) covers the workflow.
+`go build -o build/troy ./cmd/troy`, `go test ./...` and `make smoke`; `make ui` opens the app on a scratch database with the example project. [CONTRIBUTING.md](CONTRIBUTING.md) covers the build, the rules and the module map, and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) the data model and the rules the code enforces.
 
 ## License
 

@@ -67,6 +67,8 @@ type harness struct {
 	base   string
 	port   int
 	client *http.Client
+	// The secret of the browser session the harness signs in with.
+	session string
 }
 
 type harnessOption func(options *Options, set *settings, assets *fs.FS)
@@ -103,6 +105,11 @@ func newHarness(t *testing.T, configure ...harnessOption) *harness {
 	listening := httptest.NewUnstartedServer(nil)
 	h.port = listening.Listener.Addr().(*net.TCPAddr).Port
 	h.server = newServer(options, assets, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", h.port, set)
+	session, err := h.server.newSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.session = session
 	listening.Config.Handler = h.server
 	stopListening := h.store.OnChange(h.server.hub.changed)
 	go h.server.hub.run()
@@ -140,8 +147,19 @@ func (h *harness) outside(agent string) *core.Store {
 	return openStore(h.t, h.dbPath, agent, h.clock.now)
 }
 
+// cookie is the session cookie of a browser signed in to the harness's server.
 func (h *harness) cookie() *http.Cookie {
-	return &http.Cookie{Name: cookieName(h.port), Value: h.server.token}
+	return &http.Cookie{Name: cookieName(h.port), Value: h.session}
+}
+
+// code is a fresh sign-in code of the harness's server.
+func (h *harness) code() string {
+	h.t.Helper()
+	code, err := h.server.newSignInCode()
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return code
 }
 
 // reply is an answer, read to its end.

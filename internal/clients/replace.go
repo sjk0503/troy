@@ -176,10 +176,12 @@ func replaceFile(fs replaceFS, file string, data, expected []byte, existed bool,
 	arriving := data                        // what the spare file holds; the next exchange puts it in place
 	var unseen [][]byte                     // saves by the client that came out of an exchange, oldest first
 
-	// steppedBack is a failure that says where the client's saves in versions are kept. They
+	// steppedBackAt is a failure that says where the client's saves in versions are kept. They
 	// are written only now, so that Troy's version is not in place for longer than the
-	// exchanges take.
-	steppedBack := func(text string, versions [][]byte, holds spareHolds) error {
+	// exchanges take. cameOut is where what the last exchange displaced is: the spare file, or
+	// where a half exchange left it (Windows); holds says what that is. A file other than the
+	// spare is removed here, and only once nothing it may be the last copy of is missing.
+	steppedBackAt := func(text string, versions [][]byte, cameOut string, holds spareHolds) error {
 		var names []string
 		missing := false
 		for index, version := range versions {
@@ -191,8 +193,12 @@ func replaceFile(fs replaceFS, file string, data, expected []byte, existed bool,
 			}
 		}
 		if holds == spareOnlyCopy || (holds == spareSavedElsewhere && missing) {
-			spareIsDisposable = false
-			names = append(names, spare)
+			if cameOut == spare {
+				spareIsDisposable = false
+			}
+			names = append(names, cameOut)
+		} else if cameOut != spare {
+			fs.remove(cameOut)
 		}
 		message := text
 		if len(names) > 0 {
@@ -202,6 +208,9 @@ func replaceFile(fs replaceFS, file string, data, expected []byte, existed bool,
 			message += " Not every copy could be written."
 		}
 		return failure(message)
+	}
+	steppedBack := func(text string, versions [][]byte, holds spareHolds) error {
+		return steppedBackAt(text, versions, spare, holds)
 	}
 	allButLast := func(list [][]byte) [][]byte {
 		if len(list) == 0 {
@@ -234,13 +243,13 @@ func replaceFile(fs replaceFS, file string, data, expected []byte, existed bool,
 			}
 			if same {
 				// An exchange back that put the client's save in place; what came out is what
-				// Troy had put there (its own version, or a save that is kept as a copy).
-				fs.remove(half.at)
+				// Troy had put there: its own version in round 1, which goes, and an earlier
+				// save of the client after that, which goes only once its copy is written.
 				if round == 1 {
-					return steppedBack(changed.Error(), unseen, spareTroysVersion)
+					return steppedBackAt(changed.Error(), unseen, half.at, spareTroysVersion)
 				}
-				return steppedBack(shown+" changed more than once while Troy was editing it, so Troy stepped back. The file may miss something from the client's earlier saves.",
-					unseen, spareTroysVersion)
+				return steppedBackAt(shown+" changed more than once while Troy was editing it, so Troy stepped back. The file may miss something from the client's earlier saves.",
+					unseen, half.at, spareSavedElsewhere)
 			}
 			return steppedBack(shown+" kept changing while Troy was editing it: an earlier save of the client is in place, and its latest is kept as "+half.at+cause+".",
 				unseen, spareTroysVersion)

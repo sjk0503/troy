@@ -88,7 +88,10 @@ func startRun(t *testing.T, change func(options *Options, set *settings)) *runni
 		t.Fatal("the server did not start in time")
 	}
 	r.port = r.listener.(*net.TCPAddr).Port
-	r.token = strings.TrimPrefix(r.address, "http://127.0.0.1:"+strconv.Itoa(r.port)+"/?t=")
+	// The secret of the run, from the state file: what the command line signs in with.
+	if state, found := readState(StatePath(r.dbPath)); found {
+		r.token = state.Token
+	}
 	t.Cleanup(func() {
 		cancel()
 		select {
@@ -129,9 +132,33 @@ func (r *running) get(path string) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	request.AddCookie(&http.Cookie{Name: cookieName(r.port), Value: r.token})
+	request.Header.Set("Authorization", "Bearer "+r.token)
 	client := &http.Client{Timeout: patience, Transport: &http.Transport{DisableKeepAlives: true}}
 	return client.Do(request)
+}
+
+// browserSession signs a browser in the way a second `troy ui` does (a fresh address from
+// Running) and returns its session secret.
+func (r *running) browserSession() string {
+	r.t.Helper()
+	address, ok := Running(r.dbPath)
+	if !ok {
+		r.t.Fatal("Running did not find the server")
+	}
+	client := &http.Client{Timeout: patience, Transport: &http.Transport{DisableKeepAlives: true},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	response, err := client.Get(address)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	response.Body.Close()
+	for _, cookie := range response.Cookies() {
+		if cookie.Name == cookieName(r.port) {
+			return cookie.Value
+		}
+	}
+	r.t.Fatal("signing in set no cookie")
+	return ""
 }
 
 func (r *running) status(path string) int {
@@ -215,7 +242,7 @@ func TestRunSendsWritesThroughToTheEventStream(t *testing.T) {
 	// without waiting for the next look at the database.
 	r := startRun(t, func(_ *Options, set *settings) { set.pollEvery, set.minInterval = time.Hour, time.Millisecond })
 	h := &harness{t: t, store: r.store, dbPath: r.dbPath, port: r.port, base: "http://127.0.0.1:" + strconv.Itoa(r.port),
-		server: &server{token: r.token, port: r.port}, client: &http.Client{Timeout: patience}}
+		server: &server{port: r.port}, session: r.browserSession(), client: &http.Client{Timeout: patience}}
 	events := h.openStream()
 	h.post("/api/projects", map[string]any{"name": "Shop"}).ok()
 	if announced := events.change(); announced != h.dataVersion() {
@@ -277,9 +304,11 @@ func TestStateFileSaysWhereTheServerIs(t *testing.T) {
 		filepath.Join(filepath.Dir(r.dbPath), "sub", "..", "troy.db"),
 		filepath.Dir(r.dbPath) + string(filepath.Separator) + "." + string(filepath.Separator) + "troy.db",
 	} {
+		// Each time with a fresh sign-in code: the printed one works once.
 		address, ok := Running(spelling)
-		if !ok || address != r.address {
-			t.Errorf("Running(%s) = %q, %v; want %q", spelling, address, ok, r.address)
+		prefix := "http://127.0.0.1:" + strconv.Itoa(r.port) + "/?t="
+		if !ok || !strings.HasPrefix(address, prefix) || address == r.address || !isToken(strings.TrimPrefix(address, prefix)) {
+			t.Errorf("Running(%s) = %q, %v; want an address on port %d with a fresh code", spelling, address, ok, r.port)
 		}
 	}
 	// Not for another database, even one in the same folder.
@@ -350,7 +379,8 @@ func TestRunningAsksTheServerItself(t *testing.T) {
 	if err := os.Rename(StatePath(dbPath), StatePath(stranger.dbPath)); err != nil {
 		t.Fatal(err)
 	}
-	if address, ok := Running(stranger.dbPath); !ok || address != signInAddress(stranger.port, stranger.server.token) {
+	if address, ok := Running(stranger.dbPath); !ok || !strings.HasPrefix(address, "http://127.0.0.1:"+strconv.Itoa(stranger.port)+"/?t=") ||
+		strings.Contains(address, stranger.server.token) {
 		t.Errorf("the database's own server: Running = %q, %v", address, ok)
 	}
 
@@ -480,7 +510,7 @@ func TestRunStopsWhenNothingHasUsedItForTheIdleLimit(t *testing.T) {
 
 	// An open event stream keeps it up with no request at all, however long.
 	if r.stillRunning() {
-		h := &harness{t: t, port: r.port, base: "http://127.0.0.1:" + strconv.Itoa(r.port), server: &server{token: r.token, port: r.port}}
+		h := &harness{t: t, port: r.port, base: "http://127.0.0.1:" + strconv.Itoa(r.port), server: &server{port: r.port}, session: r.browserSession()}
 		events := h.openStream()
 		time.Sleep(2 * limit)
 		if !r.stillRunning() {

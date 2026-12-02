@@ -530,8 +530,14 @@ func (r *ToolRuntime) saveBatch(arguments Arguments) (string, error) {
 		}
 		batch[index] = NewArguments("troy_save", members)
 		check := func(earlier int) (int64, error) {
-			if earlier < 1 || earlier >= position {
-				return 0, toolError(`"@%d" in record %d names no earlier record of this call: use "@1" to "@%d".`, earlier, position, position-1)
+			switch {
+			case earlier >= 1 && earlier < position:
+			case position == 1:
+				return 0, toolError(`"@%d" names no earlier record: the first record cannot refer to another record of this call.`, earlier)
+			case position == 2:
+				return 0, toolError(`"@%d" names no earlier record of this call: use "@1".`, earlier)
+			default:
+				return 0, toolError(`"@%d" names no earlier record of this call: use "@1" to "@%d".`, earlier, position-1)
 			}
 			return 1, nil
 		}
@@ -562,7 +568,7 @@ func (r *ToolRuntime) saveBatch(arguments Arguments) (string, error) {
 		position := index + 1
 		draft, err := r.recordDraft(batch[index], func(earlier int) (int64, error) {
 			if earlier < 1 || earlier > len(ids) {
-				return 0, toolError(`"@%d" in record %d names no earlier record of this call.`, earlier, position)
+				return 0, toolError(`"@%d" names no earlier record of this call.`, earlier)
 			}
 			return ids[earlier-1], nil
 		})

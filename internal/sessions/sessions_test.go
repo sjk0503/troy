@@ -28,7 +28,12 @@ func TestMain(m *testing.M) {
 // the label is taken), then waits for standard input to close and closes the session.
 func runHelper(spec string) int {
 	folder, label, _ := strings.Cut(spec, "\n")
-	session, err := OpenFolder(folder).Register(label)
+	label, mode, _ := strings.Cut(label, "\n")
+	register := OpenFolder(folder).Register
+	if mode == "join" {
+		register = OpenFolder(folder).Join
+	}
+	session, err := register(label)
 	if errors.Is(err, ErrLive) {
 		fmt.Println("live")
 		return 0
@@ -444,5 +449,96 @@ func TestTheFileStaysReadableWhileHeld(t *testing.T) {
 	info, ok := registry.Read(label)
 	if !ok || info.Label != label || info.PID != h.cmd.Process.Pid {
 		t.Fatalf("reading a held file = %+v, %v", info, ok)
+	}
+}
+
+// Several processes may run under one fixed label (TROY_AGENT): the label is live while any
+// of them runs, and ends with the last.
+func TestJoinLetsSeveralProcessesHoldOneLabel(t *testing.T) {
+	registry := Open(filepath.Join(t.TempDir(), "troy.db"))
+	const label = "me/fixed"
+	h := startHelper(t, registry.Dir(), label+"\njoin")
+	if h.first != "ready" {
+		t.Fatalf("helper said %q", h.first)
+	}
+	started := time.Now()
+	session, err := registry.Join(label)
+	if err != nil || !session.Registered() {
+		t.Fatalf("Join while another process holds the label: %v", err)
+	}
+	if waited := time.Since(started); waited >= registerRetry {
+		t.Errorf("Join waited %v for a label it may share", waited)
+	}
+	if got := registry.State(label); got != Live {
+		t.Fatalf("state = %v", got)
+	}
+	// The first process ends: the label stays live for the second.
+	_ = h.stdin.Close()
+	if err := h.cmd.Wait(); err != nil {
+		t.Fatalf("helper: %v", err)
+	}
+	if got := registry.State(label); got != Live {
+		t.Fatalf("state after the first process ended = %v", got)
+	}
+	// Nor is the label's file swept while a process holds the label.
+	old := time.Now().Add(-40 * 24 * time.Hour)
+	if err := os.Chtimes(filepath.Join(registry.Dir(), FileName(label)), old, old); err != nil {
+		t.Fatal(err)
+	}
+	registry.Sweep(DefaultMaxAge)
+	if got := registry.State(label); got != Live {
+		t.Fatalf("state after a sweep = %v", got)
+	}
+	// Another join from this process, then both end.
+	third, err := registry.Join(label)
+	if err != nil || !third.Registered() {
+		t.Fatalf("a third Join: %v", err)
+	}
+	if err := session.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := registry.State(label); got != Live {
+		t.Fatalf("state with one holder left = %v", got)
+	}
+	if err := third.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := registry.State(label); got != Ended {
+		t.Fatalf("state after the last holder ended = %v", got)
+	}
+	// Register still refuses a label another process holds through Join.
+	again, err := registry.Join(label)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	if _, err := registry.Register(label); !errors.Is(err, ErrLive) {
+		t.Errorf("Register over a joined label = %v, want ErrLive", err)
+	}
+}
+
+// A probe leaves no lock behind: right after it, registering the label succeeds at once.
+// (On Windows the probe's lock must be released explicitly: closing the handle releases it
+// only eventually.)
+func TestStateLeavesNoLockBehind(t *testing.T) {
+	registry := Open(filepath.Join(t.TempDir(), "troy.db"))
+	const label = "codex/p0b"
+	session, err := registry.Register(label)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.Close()
+	saved := registerRetry
+	registerRetry = 0
+	defer func() { registerRetry = saved }()
+	for round := range 50 {
+		if got := registry.State(label); got != Ended {
+			t.Fatalf("round %d: state = %v", round, got)
+		}
+		again, err := registry.Register(label)
+		if err != nil {
+			t.Fatalf("round %d: Register right after a probe = %v", round, err)
+		}
+		again.Close()
 	}
 }

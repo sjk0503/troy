@@ -10,17 +10,21 @@ Everything is JSON unless noted. Field names are camelCase. Times are integer mi
 ## Server rules
 
 - Listens on `127.0.0.1` only, on a free port (or `--port`). Never on another interface.
-- Every request must carry a `Host` header of `127.0.0.1:<port>` or `localhost:<port>`. Anything
-  else is answered with 403, which stops DNS rebinding.
+- Every request must carry a `Host` header that names a loopback host: `127.0.0.1`, `localhost`
+  or `[::1]`, with any port or none (so a forwarded port still works). Anything else is answered
+  with 403, which stops DNS rebinding.
 - **Sign-in.** The server makes a random token at start. `troy ui` opens
   `http://127.0.0.1:<port>/?t=<token>`. A request to `/` with the right `t` sets the cookie
   `troy_session_<port>` (`HttpOnly`, `SameSite=Strict`, `Path=/`) and redirects to `/`. The port
   is part of the name because cookies are shared across the ports of one host, and two Troy
   servers must not overwrite each other's. Every `/api/` request needs that cookie. Without it
   the answer is 401 with the error shape below, and the app shows how to open Troy again.
-- **Writes** (`POST`, `PATCH`, `PUT`, `DELETE`) also need the header `X-Troy: 1`, and when the
-  browser sends `Origin` it must be the server's own origin. The app sends `X-Troy: 1` on every
-  request.
+- Every `/api/` request that names where it comes from must come from the app itself: an
+  `Origin` header must be the server's own origin (`http://` and the request's `Host`), and a
+  `Sec-Fetch-Site` header must be `same-origin` or `none`. Otherwise the answer is 403, before
+  the cookie is looked at. A request without these headers (curl) is judged by the cookie alone.
+- **Writes** (`POST`, `PATCH`, `PUT`, `DELETE`) also need the header `X-Troy: 1`. The app sends
+  `X-Troy: 1` on every request.
 - Static files of the app are served without the cookie (they hold no data). The HTML carries
   a `Content-Security-Policy` that allows only same-origin scripts, styles, images, fonts and
   connections.
@@ -157,7 +161,7 @@ Relations read "source <relation> target":
     DELETE /api/records/{id}                   -> 204
 
     GET    /api/search?q=&project=&kind=&status=&tag=&limit=      -> SearchHit[]     (limit default 20, at most 100)
-    GET    /api/similar?title=&tags=a,b&project=&exclude=1,2      -> SimilarRecord[]
+    GET    /api/similar?title=&tags=a,b&project=&exclude=1,2      -> SimilarRecord[]   (project is required)
     GET    /api/tags?project=                  -> TagCount[]
 
 ### Links
@@ -172,7 +176,8 @@ Relations read "source <relation> target":
 ### Usage and cost
 
     GET    /api/stats?days=7                   (days 1 to 90)
-      -> { exists: false, log: string }        when there is no usage log yet
+      -> { exists: false, log: string, days: number, surface }    when there is no usage log yet
+                                                                    (surface as below)
       -> the object `troy stats --json` prints. Keys are snake_case, as on the command line:
          {
            exists: true, log: string, days: number, since, until: string (ISO 8601), rows: number,
