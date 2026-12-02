@@ -459,8 +459,7 @@ export function curveBetween(from, to, options = {}) {
     d = pathString(from, [[end.x, end.y]]);
     mid = { x: (from.x + end.x) / 2, y: from.y };
   } else {
-    // `at`: where the curve stands upright between its two level ends (default: half way).
-    const s = sCurve(from, end, options.at ?? (from.x + end.x) / 2);
+    const s = sCurve(from, end);
     d = pathString(from, [s]);
     mid = cubicMid(from, s);
   }
@@ -477,7 +476,6 @@ export function curveBetween(from, to, options = {}) {
   };
 }
 
-/** A curve that leaves and arrives upright, for links drawn above and below a card. */
 /**
  * A quarter turn: leaves `from` level and arrives at `to` upright. The curve stays inside the
  * box its two ends span, so nothing beyond either end is ever crossed.
@@ -498,6 +496,7 @@ export function elbowCurve(from, to) {
   };
 }
 
+/** A curve that leaves and arrives upright, for links drawn above and below a card. */
 export function uprightCurve(from, to) {
   const half = (to.y - from.y) / 2;
   const s = [from.x, from.y + half, to.x, to.y - half, to.x, to.y];

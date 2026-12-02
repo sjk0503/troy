@@ -2413,3 +2413,20 @@
 .usage-foot .btn {
   font-family: var(--mono);
 }
+
+/* A command inside a sentence of the first-run screen: one click copies it. */
+.inline-command {
+  display: inline;
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 0.95em;
+  white-space: nowrap;
+}
+
+.inline-command:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-3);
+}

@@ -738,6 +738,8 @@ export class Store {
     const paths = patch.paths != null ? normalizeRecordPaths(patch.paths) : null;
 
     const row = this.row(id);
+    // An agent that writes is there: whatever its label still holds has a session behind it again.
+    this.endedSessions.delete(agent);
     if (patch.expectedRev != null && patch.expectedRev !== row.rev) {
       throw conflict(`#${id} changed since you read it (it is at revision ${row.rev}, you expected ${patch.expectedRev}). Read it again and redo the change.`);
     }

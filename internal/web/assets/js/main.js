@@ -115,6 +115,49 @@ function drawPage() {
   beginDraw();
   patch(pageRoot, Page());
   endDraw();
+  restoreScroll();
+}
+
+// MARK: Scroll on back and forward
+//
+// Each history entry remembers how far its view was scrolled (in history.state, so nothing
+// is stored anywhere else). Going back or forward scrolls the view there again once it is
+// tall enough, which may take a draw or two while its data loads. A new address starts at
+// the top, as before.
+
+let pendingScroll = null;
+let scrollTimer = 0;
+
+pageRoot.addEventListener('scroll', (event) => {
+  const node = event.target;
+  if (!(node instanceof Element) || !node.classList.contains('view')) return;
+  const hash = globalThis.location.hash;
+  clearTimeout(scrollTimer);
+  scrollTimer = setTimeout(() => {
+    // Only for the entry it was measured on: the address may have changed since.
+    if (globalThis.location.hash !== hash) return;
+    try {
+      globalThis.history.replaceState({ ...(globalThis.history.state ?? {}), scroll: Math.round(node.scrollTop) }, '');
+    } catch {
+      // A browser that refuses: the view simply starts at the top.
+    }
+  }, 120);
+}, true);
+
+window.addEventListener('popstate', (event) => {
+  const y = event.state?.scroll;
+  pendingScroll = typeof y === 'number' && y > 0 ? { y, until: Date.now() + 2000 } : null;
+});
+
+function restoreScroll() {
+  if (!pendingScroll) return;
+  const node = pageRoot.querySelector('.view');
+  if (!node) return;
+  const room = node.scrollHeight - node.clientHeight;
+  if (room >= pendingScroll.y || Date.now() > pendingScroll.until) {
+    node.scrollTop = Math.min(pendingScroll.y, Math.max(0, room));
+    pendingScroll = null;
+  }
 }
 
 // MARK: Keys

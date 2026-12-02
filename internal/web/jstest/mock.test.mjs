@@ -51,7 +51,11 @@ test('the larger fixture has what the screens need to be tested against', () => 
   assert.ok(overview.stats.records >= 150);
   assert.equal(overview.doing.length, 7);
   assert.equal(new Set(overview.doing.map((record) => record.assignee)).size, 7, 'seven different agents');
-  assert.equal(overview.doing.filter((record) => record.stale).length, 1, 'one stale claim');
+  // Two claims whose session ended (one of them older than a day), one the server cannot see.
+  const holders = overview.doing.map((record) => record.holder);
+  assert.equal(holders.filter((holder) => holder === 'ended').length, 2, 'two ended holders');
+  assert.equal(holders.filter((holder) => holder === 'unknown').length, 1, 'one claim Troy cannot see');
+  assert.equal(overview.doing.filter((record) => record.stale && record.holder !== 'ended').length, 1, 'one stale claim that may still be held');
   assert.equal(overview.ready.length, 15, 'the ready list is capped');
   assert.equal(overview.blocked.length, 10, 'the blocked list is capped');
   assert.ok(overview.collisions.some((item) => item.kind === 'pathOverlap'));
@@ -234,7 +238,7 @@ test('the mock answers as docs/HTTP-API.md says', async (t) => {
   const now = await get('/api/now');
   assert.deepEqual(now.body.doing.map((item) => [item.record.id, item.projectName]), [[6, 'Mango Notes (demo)'], [10, 'Mango Notes (demo)']]);
   assert.equal(now.body.projects.length, 1);
-  assert.deepEqual(Object.keys(now.body.doing[0].record).sort(), ['assignee', 'claimedAt', 'createdAt', 'headline', 'id', 'isSuperseded', 'kind',
+  assert.deepEqual(Object.keys(now.body.doing[0].record).sort(), ['assignee', 'claimedAt', 'createdAt', 'headline', 'holder', 'id', 'isSuperseded', 'kind',
     'linkCount', 'paths', 'preview', 'projectId', 'source', 'stale', 'status', 'tags', 'title', 'updatedAt']);
 
   // Errors have one shape, and a status per kind.
@@ -310,7 +314,8 @@ test('the mock answers as docs/HTTP-API.md says', async (t) => {
   assert.match(exported.headers.get('content-disposition'), /attachment; filename="Mango Notes \(demo\)\.md"/);
   assert.match(exported.body, /^# Troy export/);
   assert.match((await get('/api/backup')).headers.get('content-disposition'), /attachment; filename="Troy \d{4}-\d{2}-\d{2}\.db"/);
-  assert.deepEqual((await get('/api/stats?days=7')).body, { exists: false });
+  const usage = (await get('/api/stats?days=7')).body;
+  assert.deepEqual([usage.exists, usage.days], [true, 7]);
 
   const clients = await get('/api/clients');
   assert.deepEqual(Object.keys(clients.body[0]).sort(), ['connected', 'hasHooks', 'hook', 'id', 'installed', 'manual', 'name']);
@@ -354,4 +359,72 @@ test('with --auth the API needs the sign-in cookie', async (t) => {
     }).on('error', reject).end();
   });
   assert.equal(wrongHost, 403, 'another Host header is a rebinding attempt');
+});
+
+// MARK: Holders and usage
+
+test('holder: live, ended, unknown, and nothing from an older server', () => {
+  const store = new Store({ clock: () => NOW });
+  const project = store.createProject({ name: 'Demo' });
+  const a = store.create({ projectId: project.id, kind: 'task', title: 'Write the importer', status: 'doing' }, 'claude-code/a3f').record;
+  const b = store.create({ projectId: project.id, kind: 'task', title: 'Draw the settings page' }, 'app').record;
+  store.update(b.id, { status: 'doing' }, 'app');
+  const c = store.create({ projectId: project.id, kind: 'note', title: 'A note' }, 'codex/7c1').record;
+  assert.equal(store.summary(store.row(a.id)).holder, 'live');
+  assert.equal(store.summary(store.row(b.id)).holder, 'unknown', 'the app has no session Troy can watch');
+  assert.equal(store.summary(store.row(c.id)).holder, null, 'only a record in progress has a holder');
+  store.endSession('claude-code/a3f');
+  assert.equal(store.summary(store.row(a.id)).holder, 'ended');
+  assert.equal(store.summary(store.row(a.id)).status, 'doing', 'the claim stays; only nobody is behind it');
+  // The same label claiming again is a session that runs.
+  store.update(a.id, { status: 'doing' }, 'claude-code/a3f');
+  assert.equal(store.summary(store.row(a.id)).holder, 'live');
+  store.update(a.id, { status: 'done' }, 'claude-code/a3f');
+  assert.equal(store.summary(store.row(a.id)).holder, null);
+  const old = buildStore({ oldServer: true });
+  assert.ok(!('holder' in old.summary(old.records.find((row) => row.status === 'doing'))), 'an older server sends no holder');
+});
+
+test('the usage numbers follow the shape of docs/HTTP-API.md', async () => {
+  const { mockStats } = await import('../dev/mock-stats.mjs');
+  const store = buildStore({ large: true });
+  const week = mockStats({ days: 7, now: NOW, store });
+  for (const key of ['exists', 'log', 'days', 'since', 'until', 'rows', 'tokens_note', 'surface', 'sessions', 'tools', 'protocol_errors', 'tokens',
+    'use', 'coordination', 'memory', 'projects', 'growth', 'daily']) {
+    assert.ok(key in week, `has ${key}`);
+  }
+  assert.equal(week.exists, true);
+  assert.deepEqual(Object.keys(week.surface).sort(), ['all_tools', 'always_loaded', 'instructions']);
+  assert.deepEqual(Object.keys(week.use).sort(), ['followed_up', 'reused', 'saved', 'shown']);
+  assert.ok(week.use.followed_up <= week.use.shown && week.use.reused <= week.use.saved);
+  assert.ok(week.sessions.hook_silent <= week.sessions.hook_runs);
+  assert.equal(Object.values(week.sessions.hook_by_source).reduce((a, b) => a + b, 0), week.sessions.hook_runs);
+  assert.equal(week.tokens.total, week.tokens.instructions_and_tools + week.tokens.hook + week.tokens.tool_results + week.tokens.tool_arguments);
+  assert.equal(week.tools.reduce((sum, tool) => sum + tool.calls, 0), week.daily.reduce((sum, item) => sum + item.tool_calls, 0));
+  // The same day gives the same numbers, whatever the period asked for.
+  const month = mockStats({ days: 30, now: NOW, store });
+  const calls = (daily) => daily.map((item) => [item.date, item.server_starts, item.tool_calls]);
+  assert.deepEqual(calls(month.daily.slice(-week.daily.length)), calls(week.daily));
+  assert.deepEqual(mockStats({ days: 7, now: NOW, store }), week, 'nothing depends on chance');
+  // An older log, no log, and a log with nothing in the period.
+  const old = mockStats({ days: 7, now: NOW, store, mode: 'old' });
+  assert.ok(!('surface' in old) && !('use' in old) && !('hook_silent' in old.sessions) && !('hook_by_source' in old.sessions));
+  assert.deepEqual(Object.keys(mockStats({ mode: 'none', log: '/home/me/.local/share/troy/troy-usage.db' })).sort(), ['days', 'exists', 'log']);
+  const quiet = mockStats({ days: 7, now: NOW, store, mode: 'quiet' });
+  assert.equal(quiet.rows, 0);
+  assert.equal(quiet.tools.length, 0);
+});
+
+test('GET /api/stats takes days from 1 to 90', async (t) => {
+  const mock = await startMock({ port: 0, lang: 'en' });
+  t.after(() => mock.close());
+  const base = mock.url.replace(/\/$/, '');
+  const stats = await (await fetch(`${base}/api/stats?days=30`)).json();
+  assert.equal(stats.days, 30);
+  assert.equal(stats.exists, true);
+  assert.equal((await fetch(`${base}/api/stats?days=91`)).status, 400);
+  assert.equal((await fetch(`${base}/api/stats?days=0`)).status, 400);
+  const none = await startMock({ port: 0, empty: true });
+  t.after(() => none.close());
+  assert.equal((await (await fetch(`${none.url.replace(/\/$/, '')}/api/stats`)).json()).exists, false, 'an empty database has no usage log');
 });

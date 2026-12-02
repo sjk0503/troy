@@ -182,7 +182,13 @@ func (s *Store) resolve(db *sqlitedb.DB, reference, directory string, exactName 
 // letter below U+0510 with marks on it counts as the letter alone, whether the marks are part
 // of the code point or follow it as code points of their own. Other scripts keep their marks,
 // so a Japanese syllable with a voicing mark stays apart from the one without.
+//
+// Hangul written as conjoining jamo (how macOS hands out the names of folders made in Finder)
+// is composed into syllables first, so a Korean name is found whichever of the two forms it
+// was stored or typed in. This is narrower than Foundation, which also found a fragment of a
+// syllable's jamo and ignored the marks of every script; see composeHangul.
 func foldForMatching(text string) string {
+	text = composeHangul(text)
 	var folded strings.Builder
 	folded.Grow(len(text))
 	first := true
@@ -209,6 +215,75 @@ func foldForMatching(text string) string {
 		folded.WriteRune(r)
 	}
 	return folded.String()
+}
+
+// The Hangul blocks the composition works with (Unicode, chapter 3.12): 19 leading consonants,
+// 21 vowels and 27 trailing consonants, and the 11,172 syllables made of them.
+const (
+	hangulSyllableBase = 0xAC00
+	hangulLeadingBase  = 0x1100
+	hangulVowelBase    = 0x1161
+	hangulTrailingBase = 0x11A7 // one before the first trailing consonant: "no trailing consonant"
+	hangulLeadingCount = 19
+	hangulVowelCount   = 21
+	hangulTrailCount   = 28 // with the empty one
+	hangulSyllables    = hangulLeadingCount * hangulVowelCount * hangulTrailCount
+)
+
+// composeHangul composes conjoining Hangul jamo into syllables, by the arithmetic of the
+// Unicode standard: a leading consonant and a vowel make a syllable, and a syllable without a
+// trailing consonant takes the trailing consonant that follows it. Everything else is left as
+// it is; text without jamo comes back unchanged. It is the Hangul part of Unicode NFC, with no
+// table needed.
+func composeHangul(text string) string {
+	if !strings.ContainsFunc(text, func(r rune) bool { return r >= hangulLeadingBase && r <= 0x11FF }) {
+		return text
+	}
+	runes := make([]rune, 0, len(text))
+	for _, r := range text {
+		if count := len(runes); count > 0 {
+			last := runes[count-1]
+			if last >= hangulLeadingBase && last < hangulLeadingBase+hangulLeadingCount &&
+				r >= hangulVowelBase && r < hangulVowelBase+hangulVowelCount {
+				runes[count-1] = hangulSyllableBase +
+					((last-hangulLeadingBase)*hangulVowelCount+(r-hangulVowelBase))*hangulTrailCount
+				continue
+			}
+			if last >= hangulSyllableBase && last < hangulSyllableBase+hangulSyllables &&
+				(last-hangulSyllableBase)%hangulTrailCount == 0 &&
+				r > hangulTrailingBase && r < hangulTrailingBase+hangulTrailCount {
+				runes[count-1] = last + (r - hangulTrailingBase)
+				continue
+			}
+		}
+		runes = append(runes, r)
+	}
+	return string(runes)
+}
+
+// decomposeHangul takes Hangul syllables apart into conjoining jamo, the reverse of
+// composeHangul (the Hangul part of Unicode NFD).
+func decomposeHangul(text string) string {
+	if !strings.ContainsFunc(text, func(r rune) bool {
+		return r >= hangulSyllableBase && r < hangulSyllableBase+hangulSyllables
+	}) {
+		return text
+	}
+	var out strings.Builder
+	out.Grow(len(text) * 2)
+	for _, r := range text {
+		if r < hangulSyllableBase || r >= hangulSyllableBase+hangulSyllables {
+			out.WriteRune(r)
+			continue
+		}
+		index := r - hangulSyllableBase
+		out.WriteRune(hangulLeadingBase + index/(hangulVowelCount*hangulTrailCount))
+		out.WriteRune(hangulVowelBase + index%(hangulVowelCount*hangulTrailCount)/hangulTrailCount)
+		if trailing := index % hangulTrailCount; trailing != 0 {
+			out.WriteRune(hangulTrailingBase + trailing)
+		}
+	}
+	return out.String()
 }
 
 // accentLimit: below it lie the Roman, Greek and Cyrillic letters.

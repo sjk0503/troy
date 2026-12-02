@@ -20,7 +20,25 @@ test('scopes and views', () => {
     { view: 'graph', project: 3, record: 42, mode: 'focus', focus: 42 });
   assert.deepEqual(parseRoute('#/settings'), { view: 'settings', project: null, record: null, section: null });
   assert.deepEqual(parseRoute('#/settings/clients'), { view: 'settings', project: null, record: null, section: 'clients' });
-  assert.deepEqual(parseRoute('#/insights'), { view: 'insights', project: null, record: null });
+  assert.deepEqual(parseRoute('#/insights'), { view: 'insights', project: null, record: null, days: 7 });
+});
+
+test('the insights period lives in the address: 7, 30 or 90 days', () => {
+  assert.equal(parseRoute('#/insights?days=30').days, 30);
+  assert.equal(parseRoute('#/insights?days=90').days, 90);
+  for (const hash of ['#/insights?days=14', '#/insights?days=abc', '#/insights?days=-7', '#/insights?days=']) {
+    assert.equal(parseRoute(hash).days, 7, `${hash} falls back to a week`);
+  }
+  assert.equal(formatRoute({ view: 'insights', days: 7 }), '#/insights', 'the default is left out');
+  assert.equal(formatRoute({ view: 'insights', days: 30 }), '#/insights?days=30');
+  assert.equal(formatRoute({ view: 'insights', days: 12 }), '#/insights');
+  assert.equal(formatRoute(parseRoute('#/insights?days=90')), '#/insights?days=90');
+  assert.ok(!sameRoute(parseRoute('#/insights'), parseRoute('#/insights?days=30')));
+});
+
+test('work whose session ended is a state the records filter offers', () => {
+  assert.deepEqual([...parseRoute('#/p/3/records?status=ended,doing').states].sort(), ['doing', 'ended']);
+  assert.equal(formatRoute(parseRoute('#/p/3/records?status=ended,doing')), '#/p/3/records?status=doing,ended');
 });
 
 test('the records filter lives in the address', () => {

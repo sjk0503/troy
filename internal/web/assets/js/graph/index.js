@@ -19,12 +19,13 @@ import { RELATIONS, buildModel, otherEnd, selectVisible } from './model.js';
 import * as T from './text.js';
 import { MAX_SCALE, MIN_SCALE, createViewport } from './viewport.js';
 
-const DEFAULT_PREFS = { showFinished: false, showUnlinked: false, hiddenRelations: [] };
+const DEFAULT_PREFS = { showFinished: false, showUnlinked: false, hiddenRelations: [], legendCollapsed: false };
 const WHOLE_FITS_FROM = 0.72; // show everything at once when it stays at least this large
 const COMFORTABLE = 0.9; // otherwise open at this scale, around the work in progress
 const CULL_FROM = 500; // with fewer cards everything stays mounted
 const HOVER_DWELL = 110;
-const NARROW = 1040; // below this width the focus view uses the smaller measures
+const NARROW = 1040; // below this width the focus view uses the smaller measures, and a selected record is framed with its neighbours
+const READABLE = 0.6; // the smallest scale at which a selected record is framed with its neighbours
 const COMPACT_FOCUS = { nodeW: 206, centerW: 300, sideGap: 84, margin: 18, bandGap: 52 };
 
 function h(tag, className, text) {
@@ -48,7 +49,13 @@ function cleanPrefs(prefs) {
     showFinished: Boolean(p.showFinished),
     showUnlinked: Boolean(p.showUnlinked),
     hiddenRelations: Array.isArray(p.hiddenRelations) ? p.hiddenRelations.filter((r) => RELATIONS.includes(r)) : [],
+    legendCollapsed: Boolean(p.legendCollapsed),
   };
+}
+
+/** The choices that change what is laid out; folding the legend changes none of it. */
+function layoutPrefs(prefs) {
+  return JSON.stringify([prefs.showFinished, prefs.showUnlinked, prefs.hiddenRelations]);
 }
 
 export function createGraph(container, options = {}) {
@@ -81,6 +88,7 @@ export function createGraph(container, options = {}) {
     hoverId: null,
     hoverEdge: null,
     doingCursor: -1,
+    stoppedCursor: -1,
     viewReady: false,
     lastFocusAt: 0,
     destroyed: false,
@@ -118,6 +126,15 @@ export function createGraph(container, options = {}) {
   const sticky = h('div', 'tg-sticky');
   stage.append(viewportEl, sticky, empty, live);
   const legend = h('div', 'tg-legend');
+  const legendBody = h('div', 'tg-legend-body');
+  // Folds the legend to one line: the direction of the map and this button. Kept across
+  // rebuilds of the legend, so the keyboard focus stays on it.
+  const legendToggle = button('tg-legend-toggle', '', () => {
+    state.prefs = { ...state.prefs, legendCollapsed: !state.prefs.legendCollapsed };
+    if (opts.onPrefsChange) opts.onPrefsChange({ ...state.prefs, hiddenRelations: [...state.prefs.hiddenRelations] });
+    renderLegend();
+  });
+  legend.append(legendBody, legendToggle);
   root.append(toolbar, notice, stage, legend);
   container.appendChild(root);
 
@@ -138,8 +155,11 @@ export function createGraph(container, options = {}) {
   modeGroup.append(flowButton, focusButton);
   const backButton = button('tg-btn tg-btn--back', '', () => goBack());
   backButton.prepend(icon('back'));
-  const doingButton = button('tg-btn tg-btn--doing', '', () => goToInProgress());
+  const doingButton = button('tg-btn tg-btn--doing', '', () => goToClaims('doing'));
   doingButton.prepend(h('span', 'tg-pulse-dot'));
+  // Claimed, but nobody is at it any more: a second, quieter count right after the first.
+  const stoppedButton = button('tg-btn tg-btn--stopped', '', () => goToClaims('stopped'));
+  stoppedButton.prepend(icon('stopped'));
   const finishedToggle = button('tg-btn tg-fold', '', () => setPrefs({ showFinished: !state.prefs.showFinished }));
   const unlinkedToggle = button('tg-btn tg-fold', '', () => setPrefs({ showUnlinked: !state.prefs.showUnlinked }));
   const spacer = h('span', 'tg-toolbar-space');
@@ -153,7 +173,7 @@ export function createGraph(container, options = {}) {
   const fitButton = button('tg-icon-btn', null, () => fitAll(true));
   fitButton.appendChild(icon('fit'));
   zoomGroup.append(zoomOut, zoomLabel, zoomIn, fitButton);
-  toolbar.append(modeGroup, backButton, doingButton, finishedToggle, unlinkedToggle, spacer, summary, zoomGroup);
+  toolbar.append(modeGroup, backButton, doingButton, stoppedButton, finishedToggle, unlinkedToggle, spacer, summary, zoomGroup);
 
   const viewport = createViewport(viewportEl, world, {
     onChange: (view) => {
@@ -190,17 +210,27 @@ export function createGraph(container, options = {}) {
     doingButton.classList.toggle('is-idle', doing === 0);
     doingButton.title = doing ? L('Go to the work in progress; press again for the next one (I)', '진행 중인 일로 이동합니다. 다시 누르면 다음 일로 (I)') : '';
 
+    const stopped = state.model.stopped.length;
+    stoppedButton.hidden = stopped === 0;
+    setLabel(stoppedButton, L(`Session ended ${stopped}`, `세션 종료 ${stopped}`));
+    stoppedButton.title = L(
+      'Claimed, but the session that claimed them has ended, so nobody is working on them now. Go to them one by one.',
+      '맡은 세션이 끝나 지금은 아무도 작업하지 않는 기록입니다. 누르면 하나씩 찾아갑니다.',
+    );
+
     const counts = state.selection ? state.selection.counts : { finished: 0, unlinked: 0 };
     finishedToggle.hidden = !flow || counts.finished === 0;
     unlinkedToggle.hidden = !flow || counts.unlinked === 0;
     fillFold(finishedToggle, state.prefs.showFinished,
       L(`${counts.finished} finished shown`, `끝난 기록 ${counts.finished}개 표시 중`),
       L(`${counts.finished} finished hidden`, `끝난 기록 ${counts.finished}개 숨김`),
-      L('Done, dropped and replaced records that no open work links to, and notes linked only to them.', '열린 일과 직접 연결되지 않은 완료, 중단, 대체된 기록과 거기에만 연결된 메모입니다.'));
+      L('Done, dropped and replaced records that no open work links to, and notes linked only to them.', '열린 일과 직접 연결되지 않은 완료, 중단, 대체된 기록과 거기에만 연결된 메모입니다.'),
+      L(`${counts.finished} finished`, `끝난 기록 ${counts.finished}`));
     fillFold(unlinkedToggle, state.prefs.showUnlinked,
       L(`${counts.unlinked} without links shown`, `연결 없는 기록 ${counts.unlinked}개 표시 중`),
       L(`${counts.unlinked} without links hidden`, `연결 없는 기록 ${counts.unlinked}개 숨김`),
-      L('Records nothing links to and that link to nothing. Open tasks are always shown.', '어떤 기록과도 연결되지 않은 기록입니다. 열린 할 일은 항상 표시합니다.'));
+      L('Records nothing links to and that link to nothing. Open tasks are always shown.', '어떤 기록과도 연결되지 않은 기록입니다. 열린 할 일은 항상 표시합니다.'),
+      L(`${counts.unlinked} unlinked`, `연결 없음 ${counts.unlinked}`));
 
     summary.textContent = '';
     if (flow && state.layout) {
@@ -222,10 +252,12 @@ export function createGraph(container, options = {}) {
       : L('One record and its neighbours. Arrow keys move between records, Enter opens one, F puts it in the centre.', '한 기록과 연결된 기록. 화살표 키로 이동하고, Enter로 열고, F로 그 기록을 중심에 놓습니다.'));
   }
 
-  function fillFold(b, shown, shownText, hiddenText, hint) {
+  // `shortText` is what a narrow pane shows: the eye and the outline already say shown or hidden.
+  function fillFold(b, shown, shownText, hiddenText, hint, shortText) {
     b.textContent = '';
     b.appendChild(icon(shown ? 'eye' : 'eyeOff'));
     b.appendChild(h('span', 'tg-btn-label', shown ? shownText : hiddenText));
+    b.appendChild(h('span', 'tg-btn-short', shortText));
     b.setAttribute('aria-pressed', String(shown));
     b.classList.toggle('is-on', shown);
     b.title = `${hint} ${shown ? L('Click to hide.', '누르면 숨깁니다.') : L('Click to show.', '누르면 표시합니다.')}`;
@@ -254,15 +286,27 @@ export function createGraph(container, options = {}) {
 
   function renderLegend() {
     // Rebuilt only when what it says changes, so a data refresh does not disturb a pointer resting on it.
-    const signature = `${ctx.language}|${state.prefs.hiddenRelations.join(',')}`;
+    const collapsed = state.prefs.legendCollapsed;
+    const signature = `${ctx.language}|${state.prefs.hiddenRelations.join(',')}|${collapsed}`;
     if (signature === legendSignature) return;
     legendSignature = signature;
-    legend.textContent = '';
+    legendBody.textContent = '';
+    legend.setAttribute('role', 'region');
     legend.setAttribute('aria-label', L('Legend', '범례'));
+    legend.classList.toggle('is-collapsed', collapsed);
+    legendToggle.textContent = '';
+    legendToggle.appendChild(h('span', 'tg-btn-label', collapsed ? L('Legend', '범례') : L('Hide', '접기')));
+    legendToggle.appendChild(icon(collapsed ? 'chevronRight' : 'chevronDown'));
+    legendToggle.setAttribute('aria-expanded', String(!collapsed));
+    legendToggle.title = collapsed ? L('Show what the lines, colours and icons mean', '선, 색, 아이콘이 뜻하는 것을 펼쳐 봅니다') : L('Fold the legend to one line', '범례를 한 줄로 접습니다');
 
-    const relations = h('div', 'tg-legend-group tg-legend-relations');
     const rule = h('span', 'tg-legend-rule', T.flowRule(L));
     rule.title = T.flowRuleHint(L);
+    if (collapsed) {
+      legendBody.appendChild(rule);
+      return;
+    }
+    const relations = h('div', 'tg-legend-group tg-legend-relations');
     relations.appendChild(rule);
     for (const relation of ['depends_on', 'derived_from', 'supersedes', 'relates_to', 'conflicts_with', 'part_of']) {
       const text = T.legendRelation(L, relation);
@@ -289,20 +333,21 @@ export function createGraph(container, options = {}) {
       waiting.appendChild(h('span', '', L('still waiting', '아직 기다리는 중')));
       relations.appendChild(waiting);
     }
-    legend.appendChild(relations);
+    legendBody.appendChild(relations);
 
     const statuses = h('div', 'tg-legend-group tg-legend-statuses');
-    for (const state_ of ['doing', 'ready', 'blocked', 'done', 'dropped']) {
+    for (const state_ of ['doing', 'stopped', 'ready', 'blocked', 'done', 'dropped']) {
       const item = h('span', `tg-legend-item tg-status tg-status--${state_}`);
       item.appendChild(icon(state_));
       item.appendChild(h('span', '', state_ === 'dropped' ? L('Dropped or replaced', '중단 또는 대체됨') : T.stateName(L, state_)));
+      if (state_ === 'stopped') item.title = T.stoppedHint(L);
       statuses.appendChild(item);
     }
     const alert = h('span', 'tg-legend-item tg-legend-alert');
     alert.appendChild(icon('warning'));
     alert.appendChild(h('span', '', L('Collides', '충돌')));
     statuses.appendChild(alert);
-    legend.appendChild(statuses);
+    legendBody.appendChild(statuses);
 
     const kinds = h('div', 'tg-legend-group tg-legend-kinds');
     for (const kind of ['task', 'decision', 'note', 'result', 'prompt']) {
@@ -313,7 +358,7 @@ export function createGraph(container, options = {}) {
       item.appendChild(h('span', '', T.kindName(L, kind)));
       kinds.appendChild(item);
     }
-    legend.appendChild(kinds);
+    legendBody.appendChild(kinds);
   }
 
   // ---- Layout ----------------------------------------------------------------------------------
@@ -450,7 +495,10 @@ export function createGraph(container, options = {}) {
           said.push(node.note);
         }
         line.title = said.join('\n');
-        place(line, { x: node.x, y: node.y + node.h + 2, w: node.w, h: layout.metrics.noteH - 2 });
+        // The layout gave it one line or two; what is longer still ends in an ellipsis.
+        const lines = Math.max(1, node.noteLines ?? 1);
+        line.style.setProperty('--tg-note-lines', String(lines));
+        place(line, { x: node.x, y: node.y + node.h + 2, w: node.w, h: layout.metrics.noteH - 2 + (lines - 1) * layout.metrics.noteLineH });
         laneLayer.appendChild(line);
       }
     }
@@ -663,7 +711,7 @@ export function createGraph(container, options = {}) {
         const title = node
           ? node.record.headline || node.record.title
           : lane.kind === 'shelf' ? L('Without links', '연결 없는 기록') : L('On their own', '따로 있는 기록');
-        const signature = JSON.stringify([title, progress ? [progress.done, progress.total, progress.doing] : lane.count, node ? node.state : '', ctx.language]);
+        const signature = JSON.stringify([title, progress ? [progress.done, progress.total, progress.doing, progress.stopped] : lane.count, node ? node.state : '', ctx.language]);
         let entry = stickyChips.get(lane.key);
         if (!entry) {
           const el = button('tg-sticky-chip', null, () => {
@@ -693,9 +741,15 @@ export function createGraph(container, options = {}) {
               doing.appendChild(h('span', '', String(progress.doing)));
               entry.el.appendChild(doing);
             }
+            if (progress.stopped > 0) {
+              const stopped = h('span', 'tg-meta-stopped');
+              stopped.appendChild(icon('stopped'));
+              stopped.appendChild(h('span', '', String(progress.stopped)));
+              entry.el.appendChild(stopped);
+            }
           } else if (!node) entry.el.appendChild(h('span', 'tg-meta-progress', String(lane.count)));
           entry.el.title = node
-            ? `${node.record.title}${progress ? `\n${T.progressText(L, progress)}${progress.doing ? `, ${T.doingCountText(L, progress.doing)}` : ''}` : ''}`
+            ? `${node.record.title}${progress ? `\n${T.progressDetail(L, progress)}` : ''}`
             : title;
         }
         const left = Math.max(8, Math.min(lane.x * view.k + view.x + 8, size.w - 120));
@@ -837,10 +891,11 @@ export function createGraph(container, options = {}) {
   function refresh({ data = false, layout = false, view = null } = {}) {
     if (state.destroyed) return;
     if (data) {
-      const before = state.model.inProgress.join(',');
+      const before = [state.model.inProgress.join(','), state.model.stopped.join(',')];
       state.model = buildModel(opts.records, opts.links);
-      // The walk through the work in progress starts over only when that work changed.
-      if (state.model.inProgress.join(',') !== before) state.doingCursor = -1;
+      // The walk through the claimed work starts over only when that work changed.
+      if (state.model.inProgress.join(',') !== before[0]) state.doingCursor = -1;
+      if (state.model.stopped.join(',') !== before[1]) state.stoppedCursor = -1;
     }
     ctx.language = L('en', 'ko');
     root.dataset.mode = state.mode;
@@ -906,26 +961,44 @@ export function createGraph(container, options = {}) {
       }
       return;
     }
-    if (whole >= WHOLE_FITS_FROM) {
+    const selected = state.selectedId != null && state.placed.has(state.selectedId) ? state.selectedId : null;
+    if (whole >= WHOLE_FITS_FROM && !(selected != null && narrow() && whole < COMFORTABLE)) {
       viewport.frame(all, { max: 1, pad: 16 });
       return;
     }
-    // Too large to read at once: open on the work in progress, at a size that reads well.
-    const k = COMFORTABLE;
+    // A record was selected before the map opened: start there, with its neighbours.
+    if (selected != null) {
+      showAround(selected, false);
+      return;
+    }
+    // Too large to read at once: open on the work in progress, at a size that reads well. When
+    // only the height is too much, the whole width is shown, a little smaller, so nothing is cut
+    // at either side.
+    const acrossFits = (size.w - 32) / layout.width;
     const doing = state.model.inProgress.filter((id) => state.placed.has(id));
-    let target = doing.length ? boundsOf(doing, 40) : null;
-    if (target && (target.w * k > size.w - 32 || target.h * k > size.h - 32)) target = boundsOf([doing[0]], 40);
-    const axis = (content, room, t0, t1) => {
-      if (content * k <= room - 32) return (room - content * k) / 2;
-      if (t0 == null) return 16;
-      const wantsCentre = room / 2 - ((t0 + t1) / 2) * k;
-      return Math.max(room - 16 - content * k, Math.min(16, wantsCentre));
+    // At scale k: the view around the work in progress, its left edge moved off any card.
+    const viewAt = (k) => {
+      let target = doing.length ? boundsOf(doing, 40) : null;
+      if (target && (target.w * k > size.w - 32 || target.h * k > size.h - 32)) target = boundsOf([doing[0]], 40);
+      const axis = (content, room, t0, t1) => {
+        if (content * k <= room - 32) return (room - content * k) / 2;
+        if (t0 == null) return 16;
+        const wantsCentre = room / 2 - ((t0 + t1) / 2) * k;
+        return Math.max(room - 16 - content * k, Math.min(16, wantsCentre));
+      };
+      let x = axis(layout.width, size.w, target?.x, target ? target.x + target.w : null);
+      if (layout.width * k > size.w - 32) x = -uncutLeft(-x / k, k, [target, doing.length ? boundsOf([doing[0]]) : null]) * k;
+      const whole = !target || (target.x * k + x >= 0 && (target.x + target.w) * k + x <= size.w);
+      return { view: { x, y: axis(layout.height, size.h, target?.y, target ? target.y + target.h : null), k }, whole };
     };
-    viewport.set({
-      x: axis(layout.width, size.w, target?.x, target ? target.x + target.w : null),
-      y: axis(layout.height, size.h, target?.y, target ? target.y + target.h : null),
-      k,
-    });
+    // A little smaller than comfortable, down to what still reads well, when that keeps the work
+    // in progress whole without cutting a card at the left edge.
+    let chosen = viewAt(acrossFits >= WHOLE_FITS_FROM ? Math.min(COMFORTABLE, acrossFits) : COMFORTABLE);
+    for (let k = COMFORTABLE - 0.03; !chosen.whole && k >= WHOLE_FITS_FROM - 1e-9; k -= 0.03) {
+      const next = viewAt(k);
+      if (next.whole) chosen = next;
+    }
+    viewport.set(chosen.view);
   }
 
   function fitAll(animate) {
@@ -964,6 +1037,74 @@ export function createGraph(container, options = {}) {
     }
     if (reveal && id != null) revealCard(id);
     if (!silent && opts.onSelect) opts.onSelect(id);
+  }
+
+  // In a narrow pane a selected record is shown together with what it links to directly. The
+  // left edge of the view is then moved to where it cuts no card: a card at that edge is either
+  // all there or not there at all, so no lane opens on half a title.
+  function viewAround(id) {
+    const p = state.placed.get(id);
+    const size = viewport.size();
+    if (!p || size.w <= 0 || size.h <= 0) return null;
+    // Its neighbours along the flow and in conflict first; what is merely related, and lines
+    // too long to follow (drawn as two labelled stubs), only when everything still fits.
+    const near = [id];
+    const all = [id];
+    for (const edge of state.touching.get(id) ?? []) {
+      if (edge.implied || !edge.d || edge.far) continue;
+      const other = otherEnd(edge, id);
+      if (!state.placed.has(other)) continue;
+      if (!all.includes(other)) all.push(other);
+      if (edge.relation !== 'relates_to' && edge.relation !== 'part_of' && !near.includes(other)) near.push(other);
+    }
+    const wide = boundsOf(all, 20);
+    const box = viewport.scaleFor(wide, 16) >= 0.72 ? wide : boundsOf(near, 20);
+    const k = Math.max(READABLE, Math.min(COMFORTABLE, viewport.scaleFor(box, 16)));
+    const w = size.w / k;
+    const h = size.h / k;
+    const edge = 16 / k;
+    // Centred on the neighbourhood, but never so that the selected card leaves the view.
+    const keepIn = (start, room, from, length) => Math.max(from + length + edge - room, Math.min(from - edge, start));
+    // No empty room past the map's own edges while there is map to show instead.
+    const within = (start, room, length) => Math.max(-edge, Math.min(start, length + edge - room));
+    let left = keepIn(within(box.x + box.w / 2 - w / 2, w, state.layout.width), w, p.x, p.w);
+    const top = keepIn(within(box.y + box.h / 2 - h / 2, h, state.layout.height), h, p.y, p.h);
+    left = uncutLeft(left, k, [box, p]);
+    return { x: -left * k, y: -top * k, k };
+  }
+
+  // The left edge of a view (in world units, at scale k) moved to where it cuts no card and no
+  // lane name: the cut cards come in whole, or go out whole. `keep` lists rectangles in order of
+  // importance; the first one that can stay in view decides.
+  function uncutLeft(left, k, keep) {
+    const w = viewport.size().w / k;
+    const edge = 16 / k;
+    const cut = state.layout.nodes.filter((n) => n.x < left - 1 && n.x + n.w > left + 1);
+    for (const lane of state.layout.lanes) if (lane.label && lane.label.x < left - 1 && lane.label.x + lane.label.w > left + 1) cut.push(lane.label);
+    if (!cut.length || left <= 0) return left;
+    const showCut = Math.min(...cut.map((n) => n.x)) - edge;
+    const hideCut = Math.max(...cut.map((n) => n.x + n.w)) + 8 / k;
+    const keeps = (l, r) => r.x >= l + edge / 2 && r.x + r.w <= l + w - edge / 2;
+    // Going out whole is second best, and worse still when it opens empty room past the map's end.
+    const roomy = hideCut + w <= state.layout.width + edge;
+    for (const pass of [true, false]) {
+      for (const r of keep) {
+        if (!r) continue;
+        if (keeps(showCut, r)) return showCut;
+        if ((roomy || !pass) && keeps(hideCut, r)) return hideCut;
+      }
+    }
+    return left;
+  }
+
+  function showAround(id, animate) {
+    const next = viewAround(id);
+    if (next) viewport.set(next, animate);
+  }
+
+  function narrow() {
+    const size = viewport.size();
+    return size.w > 0 && size.w < NARROW;
   }
 
   function revealCard(id) {
@@ -1051,38 +1192,47 @@ export function createGraph(container, options = {}) {
     }
   }
 
-  function goToInProgress() {
-    const ids = state.model.inProgress;
+  // Walks through the claimed work: what is in progress ("doing"), or what stopped because its
+  // session ended ("stopped"). First all of them at once when they fit; after that one by one.
+  function goToClaims(which) {
+    const doing = which === 'doing';
+    const ids = doing ? state.model.inProgress : state.model.stopped;
+    const cursor = doing ? 'doingCursor' : 'stoppedCursor';
     if (!ids.length) return;
     if (state.mode === 'focus') {
-      state.doingCursor = (ids.indexOf(state.focusId) + 1) % ids.length;
-      focusOn(ids[state.doingCursor]);
+      state[cursor] = (ids.indexOf(state.focusId) + 1) % ids.length;
+      focusOn(ids[state[cursor]]);
       return;
     }
     const shown = ids.filter((id) => state.placed.has(id));
     if (!shown.length) return;
-    // First all of them at once when they fit; after that one by one.
-    if (state.doingCursor < 0 && shown.length > 1) {
+    if (state[cursor] < 0 && shown.length > 1) {
       const box = boundsOf(shown, 70);
       if (viewport.scaleFor(box, 16) >= 0.7) {
-        state.doingCursor = shown.length - 1;
+        state[cursor] = shown.length - 1;
         viewport.frame(box, { max: 1, min: 0.7, pad: 16, animate: true });
         queueFrame();
         setTimeout(() => flash(shown), 60);
-        announce(L(`${shown.length} records in progress`, `진행 중인 기록 ${shown.length}개`));
+        announce(doing
+          ? L(`${shown.length} records in progress`, `진행 중인 기록 ${shown.length}개`)
+          : L(`${shown.length} records whose session ended`, `세션이 끝난 기록 ${shown.length}개`));
         return;
       }
     }
-    state.doingCursor = (state.doingCursor + 1) % shown.length;
-    const id = shown[state.doingCursor];
+    state[cursor] = (state[cursor] + 1) % shown.length;
+    const id = shown[state[cursor]];
     const p = state.placed.get(id);
     viewport.centerOn({ x: p.x + p.w / 2, y: p.y + p.h / 2 }, { scale: Math.max(viewport.state.k, COMFORTABLE), animate: true });
     setTimeout(() => {
+      if (state.destroyed) return;
       syncNodes();
       flash([id]);
     }, 300);
     const record = state.model.byId.get(id).record;
-    announce(L(`In progress ${state.doingCursor + 1} of ${shown.length}: ${record.title}`, `진행 중 ${shown.length}개 중 ${state.doingCursor + 1}번째: ${record.title}`));
+    const n = state[cursor] + 1;
+    announce(doing
+      ? L(`In progress ${n} of ${shown.length}: ${record.title}`, `진행 중 ${shown.length}개 중 ${n}번째: ${record.title}`)
+      : L(`Session ended ${n} of ${shown.length}: ${record.title}`, `세션 종료 ${shown.length}개 중 ${n}번째: ${record.title}`));
   }
 
   function announce(text) {
@@ -1204,7 +1354,7 @@ export function createGraph(container, options = {}) {
     } else if (key === '+' || key === '=') viewport.zoomAt(1.25, null, null, true);
     else if (key === '-' || key === '_') viewport.zoomAt(1 / 1.25, null, null, true);
     else if (key === '0') fitAll(true);
-    else if (event.code === 'KeyI' || key === 'i' || key === 'I') goToInProgress();
+    else if (event.code === 'KeyI' || key === 'i' || key === 'I') goToClaims('doing');
     else if (key === 'Backspace' && state.mode === 'focus' && state.history.length) goBack();
     else handled = false;
     if (handled) {
@@ -1235,7 +1385,9 @@ export function createGraph(container, options = {}) {
             const x = p.x * view.k + view.x;
             const y = p.y * view.k + view.y;
             const wasInView = x < lastSize.w && x + p.w * view.k > 0 && y < lastSize.h && y + p.h * view.k > 0;
-            if (wasInView) revealCard(p.id);
+            // Narrower than before and narrow now: the record and its neighbours, cut nowhere.
+            if (wasInView && state.mode === 'flow' && narrow() && size.w < lastSize.w - 24) showAround(p.id, true);
+            else if (wasInView) revealCard(p.id);
           }
         }
         lastSize = size;
@@ -1270,10 +1422,8 @@ export function createGraph(container, options = {}) {
       }
       if ('prefs' in partial && partial.prefs) {
         const next = { ...DEFAULT_PREFS, ...cleanPrefs(partial.prefs) };
-        if (JSON.stringify(next) !== JSON.stringify(state.prefs)) {
-          state.prefs = next;
-          layout = true;
-        }
+        if (layoutPrefs(next) !== layoutPrefs(state.prefs)) layout = true;
+        state.prefs = next;
       }
       if ('mode' in partial && (partial.mode === 'flow' || partial.mode === 'focus') && partial.mode !== state.mode) {
         state.mode = partial.mode;
@@ -1313,7 +1463,16 @@ export function createGraph(container, options = {}) {
         const whole = viewport.scaleFor({ x: 0, y: 0, w: state.layout.width, h: state.layout.height }, 16);
         if (whole >= 0.62) viewport.frame({ x: 0, y: 0, w: state.layout.width, h: state.layout.height }, { max: 1, pad: 16, animate: true });
       }
-      if (reveal && view !== 'initial') revealCard(state.selectedId);
+      if (reveal && view !== 'initial') {
+        // Chosen elsewhere (a list, the inspector): in a narrow pane it comes with its neighbours.
+        const p = state.placed.get(state.selectedId);
+        const seen = p && (() => {
+          const r = viewport.visibleRect();
+          return p.x >= r.x0 && p.x + p.w <= r.x1 && p.y >= r.y0 && p.y + p.h <= r.y1;
+        })();
+        if (state.mode === 'flow' && narrow() && !seen) showAround(state.selectedId, true);
+        else revealCard(state.selectedId);
+      }
     },
     fit() {
       fitAll(true);

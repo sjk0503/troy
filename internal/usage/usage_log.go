@@ -7,6 +7,7 @@
 package usage
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -82,6 +83,36 @@ func HookEvent(projectID *int64, state, printed string, micros int) Event {
 		ResponseChars: utf8.RuneCountInString(printed), ResponseBytes: len(printed), Micros: micros,
 		Detail: "{\"state\":\"" + state + "\"}",
 	}
+}
+
+// MaxLoggedIDs is the most record ids a row notes in its detail (the records a reply listed).
+const MaxLoggedIDs = 40
+
+// LoggedIDs is ids cut to MaxLoggedIDs, for the "ids" field of a row's detail.
+func LoggedIDs(ids []int64) []int64 {
+	if len(ids) > MaxLoggedIDs {
+		return ids[:MaxLoggedIDs]
+	}
+	return ids
+}
+
+// HookRunEvent is one run of the session-start hook with what the summary reads about it:
+// detail {"state", "source", "printed", "ids"}. source is what the client said started the
+// session ("startup", "resume", "clear", "compact", "fork"); empty leaves it out. printed is the
+// text the hook printed ("printed" notes whether it was empty). ids are the records it listed,
+// cut to MaxLoggedIDs; none leaves the field out. state is as for HookEvent.
+func HookRunEvent(projectID *int64, state, source, printed string, ids []int64, micros int) Event {
+	event := HookEvent(projectID, state, printed, micros)
+	fields := struct {
+		State   string  `json:"state"`
+		Source  string  `json:"source,omitempty"`
+		Printed bool    `json:"printed"`
+		IDs     []int64 `json:"ids,omitempty"`
+	}{state, source, printed != "", LoggedIDs(ids)}
+	if data, err := json.Marshal(fields); err == nil {
+		event.Detail = string(data)
+	}
+	return event
 }
 
 // Logged is a row read back from the log, with the moment it was written (Swift: LoggedUsage).

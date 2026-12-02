@@ -33,7 +33,9 @@ function dismissToast(id) {
 }
 
 function Toasts() {
-  return h('div', { class: 'toasts', role: 'status', 'aria-live': 'polite' }, toasts.map((item) =>
+  // A dialog keeps its buttons at its foot: while one is open, toasts show at the top of the
+  // window instead, in the margin above the dialog, where they cover nothing to press.
+  return h('div', { class: cx('toasts', dialogs.length > 0 && 'is-top'), role: 'status', 'aria-live': 'polite' }, toasts.map((item) =>
     h('div', { class: cx('toast', `toast-${item.kind}`), key: item.id },
       item.kind === 'error' ? icon('warning') : item.kind === 'ok' ? icon('check') : null,
       h('span', { class: 'toast-text' }, item.message),

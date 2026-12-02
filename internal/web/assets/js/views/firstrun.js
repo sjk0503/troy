@@ -8,7 +8,7 @@ import { refresh } from '../state.js';
 import { invalidate } from '../render.js';
 import { navigate } from '../router.js';
 import { button } from '../components.js';
-import { reportError } from '../actions.js';
+import { copy, reportError } from '../actions.js';
 import { newProject } from '../editors/project.js';
 
 let loading = false;
@@ -28,6 +28,14 @@ async function loadExample() {
   invalidate();
 }
 
+/** A command inside a sentence; a click copies it. The same on Windows, macOS and Linux. */
+function command(text) {
+  return h('button', {
+    class: 'inline-command', type: 'button', title: L('Copy this command', '이 명령 복사'),
+    onClick: () => copy(text, L('Command copied', '명령을 복사했습니다')),
+  }, h('code', null, text));
+}
+
 function step(number, title, text) {
   return h('li', { class: 'start-step' },
     h('span', { class: 'start-number', 'aria-hidden': 'true' }, String(number)),
@@ -43,7 +51,8 @@ export function FirstRunView() {
         'Troy는 코딩 에이전트가 함께 쓰는 기억입니다. 에이전트가 일하면서 할 일, 결정, 알아낸 것을 여기에 저장하고, 이 화면은 무엇이 진행 중이고 무엇이 막혔으며 무엇이 결정됐는지 보여 줍니다.')),
       h('ol', { class: 'start-steps' },
         step(1, L('Connect an AI client', 'AI 클라이언트 연결'),
-          L('One click for Claude Code, Codex and others. Troy is added to the client\'s tools.', 'Claude Code, Codex 등을 클릭 한 번으로 연결합니다. 클라이언트의 도구에 Troy가 추가됩니다.')),
+          L(['One click below for Claude Code, Codex and others, or in a terminal: ', command('troy connect'), ' lists the clients it found, and ', command('troy connect claude-code'), ' connects one.'],
+            ['아래 버튼으로 Claude Code, Codex 등을 클릭 한 번에 연결합니다. 터미널에서는 ', command('troy connect'), '로 찾은 클라이언트를 보고 ', command('troy connect claude-code'), '처럼 하나를 연결합니다.'])),
         step(2, L('Start a session in a repository', '저장소에서 세션 시작'),
           L('Work as usual. The agent creates the project with its first save, named after the folder.', '평소처럼 작업하세요. 에이전트가 처음 저장할 때 폴더 이름으로 프로젝트가 만들어집니다.')),
         step(3, L('Come back here', '여기로 돌아오기'),

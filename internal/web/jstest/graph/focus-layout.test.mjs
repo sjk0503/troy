@@ -224,3 +224,54 @@ test('a neighbour from another project is laid out like any other', () => {
   const { placed } = focusOf([record(1), record(2, { projectId: 77 })], [link(1, 'depends_on', 2)], 1);
   assert.equal(placed.get(2).group, 'needs');
 });
+
+test('the line under a neighbour takes one line, or two when it is too long for the card, and the next card makes room', () => {
+  for (const name of ['demo-en', 'demo-ko']) {
+    const f = fixture(name);
+    for (const metrics of [undefined, { nodeW: 206, centerW: 300, sideGap: 84, margin: 18, bandGap: 52 }]) {
+      const model = buildModel(f.records, f.links);
+      const layout = layoutFocus(model, 6, { metrics });
+      const placed = new Map(layout.nodes.map((node) => [node.id, node]));
+      // #10 works on the same files as #6: the path is long, so the note wraps.
+      assert.equal(placed.get(10).noteLines, 2, `${name}: the collision note wraps`);
+      assert.equal(placed.get(11).noteLines, 0, `${name}: nothing to say under #11`);
+      const M = layout.metrics;
+      assert.ok(placed.get(11).y >= placed.get(10).y + M.nodeH + M.noteH + M.noteLineH, `${name}: the card below starts after both lines`);
+    }
+  }
+  // A short note keeps to one line.
+  const model = buildModel([record(1), record(2)], [link(2, 'depends_on', 1, 'after the schema')]);
+  assert.equal(layoutFocus(model, 1).nodes.find((node) => node.id === 2).noteLines, 1);
+});
+
+test('the line to a corner box leaves it sideways and runs clear of every caption and card', () => {
+  const cases = [];
+  for (const name of ['demo-en', 'demo-ko']) {
+    const f = fixture(name);
+    cases.push([f.records, f.links, 6], [f.records, f.links, 10], [f.records, f.links, 7]);
+  }
+  // Two parents side by side reach past the record's corners: the line comes in at its side.
+  cases.push([
+    [record(1), record(2), record(3), record(4, { kind: 'note' }), record(5, { kind: 'decision' }), record(6), record(7)],
+    [link(1, 'part_of', 2), link(1, 'part_of', 3), link(1, 'relates_to', 4), link(1, 'conflicts_with', 5), link(6, 'depends_on', 1), link(1, 'depends_on', 7)],
+    1,
+  ]);
+  let checked = 0;
+  for (const [records, links, id] of cases) {
+    for (const metrics of [undefined, { nodeW: 206, centerW: 300, sideGap: 84, margin: 18, bandGap: 52 }]) {
+      const layout = layoutFocus(buildModel(records, links), id, { metrics });
+      for (const edge of layout.edges.filter((e) => e.toZone)) {
+        checked += 1;
+        const points = samplePath(edge.d, 24).slice(2, -2);
+        for (const caption of layout.captions) {
+          assert.ok(!points.some((p) => rectsOverlap({ x: p.x, y: p.y, w: 0.1, h: 0.1 }, caption)), `#${id}: the line to a box crosses the caption ${caption.key}`);
+        }
+        for (const node of layout.nodes) {
+          if (node.id === id) continue;
+          assert.ok(!points.some((p) => rectsOverlap({ x: p.x, y: p.y, w: 0.1, h: 0.1 }, node)), `#${id}: the line to a box runs under #${node.id}`);
+        }
+      }
+    }
+  }
+  assert.ok(checked >= 8, `${checked} lines to boxes checked`);
+});

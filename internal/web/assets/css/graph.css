@@ -171,6 +171,18 @@
   animation: none;
 }
 
+/* Claimed work whose session ended: a second count, plain grey, so it never reads as live. */
+.tg-btn--stopped {
+  border-color: var(--border);
+  background: transparent;
+  color: var(--text-2);
+  font-weight: 550;
+}
+
+.tg-btn--stopped .tg-icon {
+  color: var(--text-3);
+}
+
 /* Folded groups: a dashed outline while hidden, solid once opened. */
 .tg-fold {
   border-style: dashed;
@@ -427,27 +439,27 @@
   color: var(--text);
 }
 
+/*
+ * The line under a neighbour: what else joins it to the centre, and its link's note. It wraps
+ * inside the card's width to the lines the layout made room for (one or two, set as
+ * --tg-note-lines) and ends in an ellipsis after that. A long path breaks where it must.
+ */
 .tg-link-note {
   position: absolute;
-  display: flex;
-  align-items: center;
+  display: -webkit-box;
   overflow: hidden;
-  padding: 0 4px 0 12px;
-  white-space: nowrap;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: var(--tg-note-lines, 1);
+  line-clamp: var(--tg-note-lines, 1);
+  padding: 1px 4px 0 12px;
   font-size: var(--text-xs);
-  line-height: 18px;
+  line-height: 16px;
   color: var(--text-3);
-}
-
-.tg-link-note-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
 }
 
 .tg-also {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
   margin-right: 6px;
   color: var(--text-2);
   font-weight: 600;
@@ -458,8 +470,11 @@
 }
 
 .tg-also .tg-icon {
+  display: inline-block;
   width: 11px;
   height: 11px;
+  margin-right: 3px;
+  vertical-align: -1.5px;
 }
 
 .tg-link-note::before {
@@ -1543,15 +1558,62 @@
 
 .tg-legend {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 20px;
+  align-items: flex-start;
+  gap: 12px;
   padding: 6px var(--s-3);
   border-top: 1px solid var(--border);
   background: var(--surface);
   color: var(--text-2);
   font-size: var(--text-xs);
   line-height: 1.3;
+}
+
+.tg-legend-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 20px;
+  min-width: 0;
+}
+
+.tg-legend.is-collapsed {
+  align-items: center;
+}
+
+.tg-legend.is-collapsed .tg-legend-rule {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+}
+
+/* Folds the legend to one line and opens it again: quiet, at the end of the first row. */
+.tg-legend-toggle {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  height: 22px;
+  padding: 0 4px 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.tg-legend-toggle:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.tg-legend-toggle .tg-icon {
+  width: 12px;
+  height: 12px;
 }
 
 .tg-legend-group {
@@ -1721,9 +1783,13 @@
 /* In a narrow pane the legend tightens up instead of growing taller. */
 @container tg (max-width: 980px) {
   .tg-legend {
-    gap: 2px 14px;
+    gap: 8px;
     padding: 5px var(--s-2);
     font-size: 10.5px;
+  }
+
+  .tg-legend-body {
+    gap: 2px 14px;
   }
 
   .tg-legend-relations {
@@ -1760,6 +1826,29 @@
   .tg-summary {
     display: none;
   }
+
+  /* Room is short: the folds say only what they hold, and zooming is the wheel, the keys or the level. */
+  .tg-fold .tg-btn-label,
+  .tg-zoom > .tg-icon-btn:not(:last-child) {
+    display: none;
+  }
+
+  .tg-fold .tg-btn-short {
+    display: inline;
+  }
+
+  .tg-zoom > .tg-zoom-level {
+    border-left: 0 !important;
+  }
+
+  .tg-toolbar .tg-btn,
+  .tg-seg-btn {
+    padding: 0 8px;
+  }
+}
+
+.tg-btn-short {
+  display: none;
 }
 
 /* ---- Motion ----------------------------------------------------------------------------- */

@@ -236,11 +236,17 @@ func (s *Store) matchFolders(db *sqlitedb.DB, folders, repositoryRoots, worktree
 
 // freeProjectName: the folder's name; when taken, "name (parent)"; then "name (parent) 2", "3", …
 // Names are unique ignoring case, as insertProject checks.
+//
+// Korean folder names are stored as syllables (composeHangul), the form in which they are
+// typed: macOS hands out the names of folders made in Finder as conjoining jamo, and the Swift
+// version stored those. A name is taken in either form, so that a project an earlier version
+// named as jamo does not get a second one that looks the same.
 func (s *Store) freeProjectName(db *sqlitedb.DB, root string) (string, error) {
-	folder := hostPaths.lastComponent(root)
-	parent := hostPaths.lastComponent(hostPaths.parent(root))
+	folder := composeHangul(hostPaths.lastComponent(root))
+	parent := composeHangul(hostPaths.lastComponent(hostPaths.parent(root)))
 	taken := func(name string) (bool, error) {
-		return db.Exists("SELECT 1 FROM projects WHERE name = ? COLLATE NOCASE", name)
+		return db.Exists("SELECT 1 FROM projects WHERE name = ? COLLATE NOCASE OR name = ? COLLATE NOCASE",
+			name, decomposeHangul(name))
 	}
 	// Never longer than the limit, whatever the folder names: a long parent name is cut
 	// inside the suffix rather than leaving no room.

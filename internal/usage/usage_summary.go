@@ -6,6 +6,7 @@ import (
 	"math"
 	"slices"
 	"time"
+	"unicode/utf8"
 )
 
 // Growth is what the graph gained in the period: records, links and projects created at or after
@@ -28,14 +29,39 @@ func (g Growth) Records() int {
 	return total
 }
 
-// Tokens is a rough token count from text size (Swift: UsageSummary.tokens). Troy cannot
-// tokenize. About four ASCII characters per token, and about one and a half non-ASCII
-// characters (Korean takes three UTF-8 bytes per character, so (bytes - chars) / 2 counts those
-// characters).
+// The token estimate for current Claude models: about 2.8 ASCII characters per token, and 0.8
+// token for every other character. Troy cannot tokenize; the estimate is accurate to about a
+// quarter (more off for Korean). Everything that shows a token number uses it.
+const (
+	ASCIICharsPerToken    = 2.8
+	TokensPerNonASCIIChar = 0.8
+)
+
+// TokensNote says how token numbers are estimated; it is shown next to every token number.
+const TokensNote = "Estimated from text size for current Claude models (about 2.8 characters per token, 0.8 token per non-ASCII character), accurate to about a quarter; exact numbers are in each client's own session logs."
+
+// EstimateTokens is the estimated token count of a text: every ASCII character counts 1/2.8
+// token, every other character (Unicode code point) 0.8 token.
+func EstimateTokens(text string) float64 {
+	ascii, other := 0, 0
+	for _, r := range text {
+		if r < utf8.RuneSelf {
+			ascii++
+		} else {
+			other++
+		}
+	}
+	return float64(ascii)/ASCIICharsPerToken + float64(other)*TokensPerNonASCIIChar
+}
+
+// Tokens is the same estimate from the sizes the log stores: chars characters taking bytes
+// bytes of UTF-8 (Swift: UsageSummary.tokens, with the new rates). The log does not store how
+// many characters are ASCII, so the non-ASCII ones are estimated from the byte surplus: Korean
+// takes three UTF-8 bytes per character, so (bytes - chars) / 2 counts those characters.
 func Tokens(chars, bytes int) float64 {
 	nonASCII := max(0, float64(bytes-chars)/2)
 	ascii := max(0, float64(chars)-nonASCII)
-	return ascii/4 + nonASCII/1.5
+	return ascii/ASCIICharsPerToken + nonASCII*TokensPerNonASCIIChar
 }
 
 // Handshake is the set of methods every session pays for before its first tool call.
@@ -92,8 +118,13 @@ type Summary struct {
 	// RunningFromBefore: servers that were already running when the period began and made calls in it.
 	RunningFromBefore int
 
-	HookRuns                  int
-	HookByState               []Count
+	HookRuns    int
+	HookByState []Count
+	// HookBySource: hook runs by the "source" the client gave (startup, resume, clear, compact,
+	// fork); "unknown" for rows without it.
+	HookBySource []Count
+	// HookSilent: hook runs that printed nothing ("printed": false in the detail).
+	HookSilent                int
 	ClientProcesses           int
 	HookProcesses             int
 	HookProcessesWithToolCall int
@@ -126,6 +157,18 @@ type Summary struct {
 	SearchesWithHits   int
 	RecordsRead        int
 	ForeignRecordsRead int
+
+	// Whether what Troy shows and stores is used (see use).
+	// Shown: per session, the distinct records listed to it (troy_context, troy_search, the
+	// session-start hook), summed over sessions.
+	Shown int
+	// FollowedUp: of those, the records the same session read, updated or linked afterwards.
+	FollowedUp int
+	// Saved: the distinct records saved in the period.
+	Saved int
+	// Reused: of those, the records a different session was shown, read, updated or linked
+	// after the save.
+	Reused int
 
 	ProjectsCreatedOnSave int
 	ProjectsCreatedByTool int
@@ -238,6 +281,19 @@ func NewSummary(
 		states = append(states, state)
 	}
 	s.HookByState = counted(states)
+	var sources []string
+	for _, row := range hooks {
+		d := detail(row)
+		source, ok := d["source"].(string)
+		if !ok {
+			source = "unknown"
+		}
+		sources = append(sources, source)
+		if printed, ok := d["printed"].(bool); ok && !printed {
+			s.HookSilent++
+		}
+	}
+	s.HookBySource = counted(sources)
 	hosts := map[string]bool{}
 	for _, row := range logged {
 		if row.Event.Host != "" {
@@ -385,6 +441,7 @@ func NewSummary(
 		}
 	}
 	s.AdvisoryKinds = counted(kinds)
+	s.Shown, s.FollowedUp, s.Saved, s.Reused = use(logged)
 
 	// The busiest projects.
 	busy := map[int64]*Busy{}
@@ -559,4 +616,147 @@ func advisories(value any) (count int, kinds []string) {
 		return len(items), kinds
 	}
 	return detailInt(value), nil
+}
+
+// MARK: Use
+
+// use counts whether the records Troy shows and stores are used, from the ids tools note in
+// their detail. Rows without the fields (written by an older Troy) and rows of failed calls
+// count as nothing.
+//
+//   - Shown: "ids" on troy_context, troy_search and hook rows.
+//   - Followed up: "ids" on troy_read, "id" on troy_update, "from" and "to" on troy_link (a
+//     number or an array of numbers each).
+//   - Saved: "id" (a number) or "ids" (an array) on troy_save.
+//
+// Rows are taken in the order they were written. A session is one server process; a hook row
+// belongs to a server session of the same client process (same non-empty host): the latest one
+// that started at or before the hook ran, else the first one that started after it. A hook row
+// whose host no server shares is a session of its own.
+//
+// shown sums, over sessions, the distinct records listed to each; followedUp counts those the
+// same session then read, updated or linked. saved is the number of distinct records saved;
+// reused counts those that a session other than the one that first saved them was shown, read,
+// updated or linked after that save.
+func use(logged []Logged) (shown, followedUp, saved, reused int) {
+	order := make([]int, len(logged))
+	for index := range order {
+		order[index] = index
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(logged[a].At, logged[b].At) })
+
+	// The server sessions of each client process, with the moment each was first seen.
+	type started struct {
+		session string
+		at      int64
+	}
+	servers := map[string][]started{}
+	seen := map[string]bool{}
+	for _, index := range order {
+		row := logged[index]
+		if row.Event.Source != "mcp" || row.Event.Host == "" || seen[row.Event.Session] {
+			continue
+		}
+		seen[row.Event.Session] = true
+		servers[row.Event.Host] = append(servers[row.Event.Host], started{row.Event.Session, row.At})
+	}
+	sessionOf := func(row Logged) string {
+		if row.Event.Source != "hook" {
+			return "server " + row.Event.Session
+		}
+		candidates := servers[row.Event.Host]
+		if row.Event.Host == "" || len(candidates) == 0 {
+			return "hook " + row.Event.Session
+		}
+		// candidates are in the order they started.
+		chosen := candidates[0].session
+		for _, candidate := range candidates {
+			if candidate.at > row.At {
+				break
+			}
+			chosen = candidate.session
+		}
+		return "server " + chosen
+	}
+
+	type key struct {
+		session string
+		id      int64
+	}
+	shownTo := map[key]bool{}
+	followed := map[key]bool{}
+	savedBy := map[int64]string{}
+	reusedIDs := map[int64]bool{}
+	for _, index := range order {
+		row := logged[index]
+		if !row.Event.OK {
+			continue
+		}
+		var listed, touched, stored []int64
+		d := detail(row)
+		switch {
+		case row.Event.Source == "hook":
+			listed = detailIDs(d["ids"])
+		case row.Event.Source != "mcp":
+			continue
+		case row.Event.Event == "troy_context" || row.Event.Event == "troy_search":
+			listed = detailIDs(d["ids"])
+		case row.Event.Event == "troy_read":
+			touched = detailIDs(d["ids"])
+		case row.Event.Event == "troy_update":
+			touched = detailIDs(d["id"])
+		case row.Event.Event == "troy_link":
+			touched = append(detailIDs(d["from"]), detailIDs(d["to"])...)
+		case row.Event.Event == "troy_save":
+			stored = append(detailIDs(d["id"]), detailIDs(d["ids"])...)
+		}
+		if len(listed) == 0 && len(touched) == 0 && len(stored) == 0 {
+			continue
+		}
+		session := sessionOf(row)
+		for _, id := range listed {
+			shownTo[key{session, id}] = true
+		}
+		for _, id := range touched {
+			if shownTo[key{session, id}] {
+				followed[key{session, id}] = true
+			}
+		}
+		for _, id := range append(listed, touched...) {
+			if saver, ok := savedBy[id]; ok && saver != session {
+				reusedIDs[id] = true
+			}
+		}
+		for _, id := range stored {
+			if _, ok := savedBy[id]; !ok {
+				savedBy[id] = session
+			}
+		}
+	}
+	return len(shownTo), len(followed), len(savedBy), len(reusedIDs)
+}
+
+// detailIDs reads record numbers: a whole positive number, or an array of them; anything else
+// (and any other item of an array) is left out.
+func detailIDs(value any) []int64 {
+	one := func(value any) (int64, bool) {
+		number, ok := value.(float64)
+		if !ok || number < 1 || number > 1<<53 || number != math.Trunc(number) {
+			return 0, false
+		}
+		return int64(number), true
+	}
+	if items, ok := value.([]any); ok {
+		ids := make([]int64, 0, len(items))
+		for _, item := range items {
+			if id, ok := one(item); ok {
+				ids = append(ids, id)
+			}
+		}
+		return ids
+	}
+	if id, ok := one(value); ok {
+		return []int64{id}
+	}
+	return nil
 }

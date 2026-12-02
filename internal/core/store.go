@@ -37,6 +37,9 @@ type Store struct {
 	// The clock. Tests replace it.
 	now func() time.Time
 
+	// Tells the claim rule that the session of a holder has ended; nil: none ever ended.
+	holderEnded func(label string) bool
+
 	listenerLock sync.Mutex
 	listeners    map[int]func()
 	nextListener int
@@ -133,6 +136,37 @@ func (s *Store) Close() error {
 	s.database.Close()
 	s.database = nil
 	return nil
+}
+
+// Release closes the connection without `PRAGMA optimize`, for a process that only read: the
+// session-start hook, a command that lists or shows. That statement may write, and then waits
+// for the write lock behind whichever agent is writing at that moment, up to the busy timeout.
+// A process that wrote should call Close, so the planner's statistics stay current. Like Close,
+// the store cannot be used afterwards, releasing twice is fine, and it always returns nil.
+func (s *Store) Release() error {
+	s.lock.Lock()
+	defer s.lock.Unlock()
+	if s.database == nil {
+		return nil
+	}
+	s.database.Close()
+	s.database = nil
+	return nil
+}
+
+// SetHolderEnded gives the claim rule a way to know that the session holding a record has
+// ended (for the MCP server: the session registry next to the database). When another agent
+// holds a record and the caller did not pass Takeover, a status change or a move goes through
+// as a takeover would if ended(holder) is true; the version history then records the
+// previous holder, as for a takeover. A holder that is live or unknown (false) is refused as
+// before, with the same messages. nil, the default, means that no session ever ended.
+//
+// ended is called at most once per write, inside the write transaction and with the store's
+// lock held: it must not call the store, and should return quickly.
+func (s *Store) SetHolderEnded(ended func(label string) bool) {
+	s.lock.Lock()
+	defer s.lock.Unlock()
+	s.holderEnded = ended
 }
 
 // MARK: Change signals
@@ -324,6 +358,12 @@ func (s *Store) List(query RecordQuery) ([]RecordSummary, error) {
 //
 // The result carries similar existing records and advisories; neither blocks the save.
 func (s *Store) Create(draft RecordDraft) (SaveResult, error) {
+	return s.createThen(draft, nil)
+}
+
+// createThen is Create with then, when not nil, run in the same transaction right after the
+// insert, given the new record's id.
+func (s *Store) createThen(draft RecordDraft, then func(db *sqlitedb.DB, id int64) error) (SaveResult, error) {
 	checked, err := checkDraft(draft)
 	if err != nil {
 		return SaveResult{}, err
@@ -335,6 +375,9 @@ func (s *Store) Create(draft RecordDraft) (SaveResult, error) {
 			var wrote bool
 			var err error
 			outcome, wrote, err = s.insertRecord(db, checked, s.label)
+			if err == nil && then != nil {
+				err = then(db, outcome.id)
+			}
 			return wrote, err
 		})
 		if err != nil {
@@ -815,6 +858,11 @@ func prepare(db *sqlitedb.DB, path string, searchIndex bool) (bool, error) {
 	err = db.Execute("PRAGMA synchronous = NORMAL;\nPRAGMA foreign_keys = ON;\nPRAGMA temp_store = MEMORY;")
 	if err != nil {
 		return false, err
+	}
+	if platformSettings != "" {
+		if err := db.Execute(platformSettings); err != nil {
+			return false, err
+		}
 	}
 	// An up-to-date file needs no write lock to open. Asking for one anyway would make every
 	// launch wait on whichever process happens to be writing.

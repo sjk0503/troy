@@ -457,12 +457,20 @@ func (s *Store) applyPatch(db *sqlitedb.DB, id int64, patch checkedPatch, agent 
 	if old.assignee != nil {
 		holder = *old.assignee
 	}
+	// A holder whose session has ended (SetHolderEnded) needs no takeover. Asked once, and
+	// only when the answer decides something: a status change or a move of a record another
+	// agent holds, without Takeover.
+	takeover := patch.takeover
+	moves := patch.projectID != nil && *patch.projectID != old.projectID
+	if heldByOther && !takeover && (patch.status != nil || moves) && s.holderEnded != nil {
+		takeover = s.holderEnded(holder)
+	}
 	claimed := ""
 	if old.claimedAt != nil {
 		claimed = ", claimed " + AgeAgo(clockDate(*old.claimedAt), clockDate(now))
 	}
 	var movedFrom *int64
-	if patch.projectID != nil && *patch.projectID != old.projectID {
+	if moves {
 		state, found, err := sqlitedb.First(db, "SELECT status FROM projects WHERE id = ?", []any{*patch.projectID},
 			func(row *sqlitedb.Row) string { return row.Text() })
 		if err != nil {
@@ -477,7 +485,7 @@ func (s *Store) applyPatch(db *sqlitedb.DB, id int64, patch checkedPatch, agent 
 				"Project #%d is archived, so nothing is moved into it. Unarchive it first.", *patch.projectID))
 		}
 		// Moved, the record would leave the project its holder works in and reads.
-		if heldByOther && !patch.takeover {
+		if heldByOther && !takeover {
 			return patchOutcome{}, conflict(fmt.Sprintf(
 				"#%d is in progress by %s%s, so it stays in its project. Leave it there, or take it over if that session is gone.",
 				id, holder, claimed))
@@ -492,7 +500,7 @@ func (s *Store) applyPatch(db *sqlitedb.DB, id int64, patch checkedPatch, agent 
 		status := *patch.status
 		claims := false
 		clears := false
-		if heldByOther && !patch.takeover {
+		if heldByOther && !takeover {
 			return patchOutcome{}, conflict(fmt.Sprintf(
 				"#%d is in progress by %s%s. Pick other work, or take it over if that session is gone.", id, holder, claimed))
 		}

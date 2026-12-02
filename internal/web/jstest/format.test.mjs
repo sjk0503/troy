@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { age, ago, lasting, formatAge, day, timestamp, count, codePoints, homeRelative, baseName, middleEllipsis, agentParts } from '../assets/js/format.js';
+import { age, ago, lasting, formatAge, day, timestamp, count, codePoints, homeRelative, baseName, middleEllipsis, agentParts, displayWidth } from '../assets/js/format.js';
 import { detectLanguage, endsInConsonant, withParticle, particle, plural, L, setLanguage, language } from '../assets/js/i18n.js';
 
 const NOW = Date.UTC(2026, 11, 2, 12, 0, 0); // 2 December 2026, noon
@@ -134,4 +134,13 @@ test('Korean particles follow the last sound', () => {
   assert.equal(particle('data', '은', '는'), '는');
   assert.equal(endsInConsonant('“결정”'), true, 'trailing punctuation is skipped');
   assert.equal(endsInConsonant(''), false);
+});
+
+test('display width counts a wide character as two', () => {
+  assert.equal(displayWidth('sync'), 4);
+  assert.equal(displayWidth('동기화'), 6);
+  assert.equal(displayWidth('재고 sync'), 9);
+  assert.equal(displayWidth('ＡＢ'), 4, 'fullwidth forms are wide');
+  assert.equal(displayWidth(''), 0);
+  assert.equal(displayWidth(null), 0);
 });

@@ -23,6 +23,8 @@ import {
 // MARK: Words for numbers
 
 /** An estimated number of tokens, always marked as an estimate. */
+/** "1 run", "3 runs": a count with its English noun in the right number. */
+const n = (value, one, many = `${one}s`) => `${count(value)} ${value === 1 ? one : many}`;
 const tokens = (value) => L(`~${count(value)} tokens`, `약 ${count(value)}토큰`);
 /** An exact number of characters. */
 const chars = (value) => L(`${count(value)} characters`, `${count(value)}자`);
@@ -48,6 +50,13 @@ function dateLabel(text) {
 }
 
 function rangeText(stats, days) {
+  // The chart's own first and last day, so the heading and the chart name the same dates.
+  const daily = Array.isArray(stats.daily) ? stats.daily.filter((item) => item && typeof item.date === 'string') : [];
+  if (daily.length > 0) {
+    const first = dateLabel(daily[0].date);
+    const last = dateLabel(daily[daily.length - 1].date);
+    return L(`The last ${days} days, ${first} to ${last}`, `최근 ${days}일 (${first} ~ ${last})`);
+  }
   const since = Date.parse(stats.since);
   const until = Date.parse(stats.until);
   if (Number.isNaN(since) || Number.isNaN(until)) return L(`The last ${days} days`, `최근 ${days}일`);
@@ -141,9 +150,9 @@ function hookCard(stats, days) {
   return card(title, period(days),
     hook.perRun != null && figure(tokens(hook.perRun), hook.printed != null ? L('per run that printed something', '출력이 있었던 실행 한 번에') : L('per run', '실행 한 번에')),
     h('div', { class: 'usage-facts' },
-      fact(L('Hook runs', '훅 실행'), L(`${count(hook.runs)} runs`, `${count(hook.runs)}회`),
-        hook.sources.length > 0 ? hook.sources.map((item) => `${sourceName(item.name)} ${count(item.count)}`).join(', ') : null),
-      hook.silent != null && fact(L('Printed nothing', '아무것도 출력하지 않음'), L(`${count(hook.silent)} runs`, `${count(hook.silent)}회`),
+      fact(L('Hook runs', '훅 실행'), L(n(hook.runs, 'run'), `${count(hook.runs)}회`),
+        hook.sources.length > 0 ? hook.sources.map((item) => `${sourceName(item.name)}\u00a0${count(item.count)}`).join(', ') : null),
+      hook.silent != null && fact(L('Printed nothing', '아무것도 출력하지 않음'), L(n(hook.silent, 'run'), `${count(hook.silent)}회`),
         L('a folder with no project costs nothing', '프로젝트가 없는 폴더에서는 비용이 없습니다')),
       hook.tokens != null && fact(L('All runs together', '모든 실행 합계'), tokens(hook.tokens))),
     why);
@@ -182,7 +191,7 @@ function callsCard(stats, days) {
           h('td', { class: 'is-number' }, `~${count(total.resultTokens)}`),
           h('td', { class: 'is-number' }, `~${count(total.argumentTokens)}`),
           h('td', null))))),
-    protocolErrors > 0 && h('p', { class: 'usage-note' }, L(`${count(protocolErrors)} more calls reached no tool: an unknown name, or arguments that could not be read.`,
+    protocolErrors > 0 && h('p', { class: 'usage-note' }, L(`${protocolErrors === 1 ? '1 more call' : `${count(protocolErrors)} more calls`} reached no tool: an unknown name, or arguments that could not be read.`,
       `이 밖에 ${count(protocolErrors)}번의 호출은 어떤 도구에도 닿지 못했습니다. 이름이 틀렸거나 인자를 읽을 수 없었습니다.`)),
     why);
 }
@@ -270,11 +279,11 @@ function sessionsCard(stats, days) {
     sessions.clients.length > 0 && h('div', { class: 'usage-shares' }, sessions.clients.map((client) => h('div', { class: 'usage-share', key: client.name },
       h('span', { class: 'usage-share-name' }, client.name),
       bar(client.ratio),
-      h('span', { class: 'usage-share-value' }, L(`${count(client.count)} sessions`, `${count(client.count)}개`), h('span', { class: 'usage-exact' }, percent(client.ratio)))))),
+      h('span', { class: 'usage-share-value' }, L(n(client.count, 'session'), `세션 ${count(client.count)}개`), h('span', { class: 'usage-exact' }, percent(client.ratio)))))),
     sessions.withCall != null && sessions.starts > 0 && h('div', { class: 'usage-facts' },
       fact(L('Made at least one tool call', '도구를 한 번 이상 호출'), [L(`${count(sessions.withCall)} of ${count(sessions.starts)} sessions`, `세션 ${count(sessions.starts)}개 중 ${count(sessions.withCall)}개`),
         h('span', { class: 'usage-exact' }, percent(sessions.withCallRatio))])),
-    sessions.runningBefore > 0 && h('p', { class: 'usage-note' }, L(`${count(sessions.runningBefore)} more started before this period and made calls in it.`,
+    sessions.runningBefore > 0 && h('p', { class: 'usage-note' }, L(`${count(sessions.runningBefore)} more ${sessions.runningBefore === 1 ? 'session' : 'sessions'} started before this period and made calls in it.`,
       `이 밖에 ${count(sessions.runningBefore)}개는 기간 전에 시작해 기간 중에 호출했습니다.`)),
     say(L('A session that calls nothing still carries the instructions and definitions.', '아무것도 호출하지 않은 세션에도 안내문과 정의는 실립니다.')));
 }
@@ -284,14 +293,14 @@ function coordinationCard(stats, days) {
   const kindName = (name) => ({
     pathOverlap: L('same files', '같은 파일'), unfinishedDependency: L('waits on unfinished work', '끝나지 않은 작업 대기'), conflict: L('conflicting records', '충돌하는 기록'),
   }[name] ?? name);
-  const times = (value) => L(`${count(value)} times`, `${count(value)}회`);
+  const times = (value) => L(value === 1 ? 'once' : n(value, 'time'), `${count(value)}회`);
   return card(L('Coordination', '협업 조율'), period(days),
     h('div', { class: 'usage-facts' },
       fact(L('Claims', '작업 맡기'), times(c.claims), L('an agent marked a record as in progress', '에이전트가 기록을 진행 중으로 표시')),
       fact(L('Refused claims', '거절된 맡기'), times(c.refused), L('the record was held by another session', '다른 세션이 맡고 있던 기록')),
       fact(L('Takeovers', '넘겨받기'), times(c.takeovers), L('a claim taken from a session that was gone', '끝난 세션의 담당을 넘겨받음')),
       fact(L('Warnings on save or update', '저장이나 수정 때 경고'), times(c.warned),
-        c.kinds.length > 0 ? c.kinds.map((item) => `${kindName(item.name)} ${count(item.count)}`).join(', ') : null),
+        c.kinds.length > 0 ? c.kinds.map((item) => `${kindName(item.name)}\u00a0${count(item.count)}`).join(', ') : null),
       fact(L('Similar records pointed out', '비슷한 기록 안내'), times(c.similar), L('on a save, before a duplicate is made', '저장할 때, 중복이 생기기 전에')),
       fact(L('Exact repeats not stored twice', '같은 기록 다시 저장 방지'), times(c.duplicates))),
     say(L('Where several agents work on one project, this is Troy keeping them out of each other\'s way.', '여러 에이전트가 한 프로젝트에서 일할 때 Troy가 서로 겹치지 않게 조율한 횟수입니다.')));
@@ -308,8 +317,8 @@ function growthCard(stats, days) {
     growth.kinds.length > 0 && h('div', { class: 'usage-kinds' }, growth.kinds.map((item) => h('span', { class: 'usage-kind', key: item.kind },
       kindIcon(item.kind), L(`${count(item.count)} ${(item.count === 1 ? kindName(item.kind) : kindPlural(item.kind)).toLowerCase()}`, `${kindPlural(item.kind)} ${count(item.count)}`)))),
     h('div', { class: 'usage-facts' },
-      fact(L('Links created', '새 연결'), L(`${count(growth.links)} links`, `${count(growth.links)}개`)),
-      fact(L('Projects created', '새 프로젝트'), L(`${count(growth.projects)} projects`, `${count(growth.projects)}개`))),
+      fact(L('Links created', '새 연결'), L(n(growth.links, 'link'), `${count(growth.links)}개`)),
+      fact(L('Projects created', '새 프로젝트'), L(n(growth.projects, 'project'), `${count(growth.projects)}개`))),
     say(L('Memory that grows is only worth its cost if it is read: see the second measure above.', '쌓인 기억은 다시 읽힐 때만 값을 합니다. 위의 두 번째 지표를 함께 보세요.')));
 }
 

@@ -949,6 +949,11 @@
   pointer-events: none;
 }
 
+.toasts.is-top {
+  top: 10px;
+  bottom: auto;
+}
+
 .toast {
   display: flex;
   align-items: flex-start;

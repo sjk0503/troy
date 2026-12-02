@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   blockedIds, displayState, groupLinks, linkGroupKey, linkRequest, historyEntries, waitingOn, collisionsOf,
-  overviewIndex, recordMarkdown, isFinished, LINK_GROUPS, titleParts,
+  overviewIndex, recordMarkdown, isFinished, LINK_GROUPS, titleParts, holderOf, hasEnded, isLive, byHolder, packColumns,
 } from '../assets/js/model.js';
 
 function record(id, fields = {}) {
@@ -212,4 +212,39 @@ test('a title is its core and the rest', async () => {
   assert.deepEqual(titleParts({ title: 'Some long title here', headline: 'Different\u2026' }), { head: 'Some long title here', tail: '', rest: '', clause: false });
   assert.deepEqual(titleParts({ title: 'No headline' }), { head: 'No headline', tail: '', rest: '', clause: false });
   assert.deepEqual(titleParts({ title: 'Same', headline: 'Same' }), { head: 'Same', tail: '', rest: '', clause: false });
+});
+
+test('who is behind a record in progress', () => {
+  const live = record(1, { status: 'doing', assignee: 'claude-code/a3f', holder: 'live' });
+  const ended = record(2, { status: 'doing', assignee: 'codex/7c1', holder: 'ended' });
+  const unknown = record(3, { status: 'doing', assignee: 'app', holder: 'unknown' });
+  const older = record(4, { status: 'doing', assignee: 'codex/7c1' });
+  const open = record(5, { holder: 'ended' });
+  assert.deepEqual([live, ended, unknown, older, open].map(holderOf), ['live', 'ended', 'unknown', 'unknown', null],
+    'a server from before the field is unknown, and only work in progress has a holder');
+  assert.deepEqual([live, ended, unknown, older, open].map(isLive), [true, false, true, true, false]);
+  assert.deepEqual([live, ended, unknown, older, open].map(hasEnded), [false, true, false, false, false]);
+  assert.equal(holderOf(record(6, { status: 'doing', holder: 'sideways' })), 'unknown');
+  const split = byHolder([live, ended, open, unknown, older]);
+  assert.deepEqual(split.live.map((item) => item.id), [1, 3, 4]);
+  assert.deepEqual(split.ended.map((item) => item.id), [2]);
+  assert.deepEqual(byHolder(null), { live: [], ended: [] });
+  assert.equal(displayState(ended), 'ended');
+  assert.equal(displayState(ended, new Set([2])), 'ended');
+  assert.equal(displayState(live), 'doing');
+  assert.equal(displayState(older), 'doing');
+});
+
+test('cards of different heights are packed into columns', () => {
+  const cards = [{ id: 1, h: 300 }, { id: 2, h: 100 }, { id: 3, h: 100 }, { id: 4, h: 100 }, { id: 5, h: 100 }];
+  const columns = packColumns(cards, 3, (card) => card.h, 12);
+  assert.deepEqual(columns.map((column) => column.map((card) => card.id)), [[1], [2, 4], [3, 5]],
+    'the first cards stay on the top row, the rest go to the shortest column');
+  assert.deepEqual(packColumns(cards, 1, (card) => card.h).map((column) => column.length), [5]);
+  assert.deepEqual(packColumns(cards, 0, (card) => card.h).length, 1, 'never fewer than one column');
+  assert.deepEqual(packColumns([], 3, () => 0), [[], [], []]);
+  // Equal heights fill from the left, row by row.
+  assert.deepEqual(packColumns([1, 2, 3, 4], 2, () => 50).map((column) => column.join()), ['1,3', '2,4']);
+  // A missing height counts as nothing, rather than breaking the placing.
+  assert.deepEqual(packColumns([1, 2, 3], 2, (item) => (item === 1 ? undefined : 40)).map((column) => column.join()), ['1,2', '3']);
 });

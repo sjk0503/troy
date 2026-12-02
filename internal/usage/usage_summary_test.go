@@ -1,24 +1,48 @@
 package usage
 
 import (
+	"math"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestTokenEstimate(t *testing.T) {
-	if got := Tokens(400, 400); got != 100 {
-		t.Errorf("Tokens(400, 400) = %v", got)
+	near := func(name string, got, want float64) {
+		t.Helper()
+		if math.Abs(got-want) > 1e-9 {
+			t.Errorf("%s = %v, want %v", name, got, want)
+		}
 	}
-	// 30 Korean characters (90 bytes): about one token per 1.5 characters.
-	if got := Tokens(30, 90); got != 20 {
-		t.Errorf("Tokens(30, 90) = %v", got)
+	// ASCII at 2.8 characters per token.
+	near("Tokens(280, 280)", Tokens(280, 280), 100)
+	near("Tokens(400, 400)", Tokens(400, 400), 400/2.8)
+	// 30 Korean characters (90 bytes): 0.8 token each.
+	near("Tokens(30, 90)", Tokens(30, 90), 24)
+	// 10 Korean characters and 14 ASCII ones (44 bytes).
+	near("Tokens(24, 44)", Tokens(24, 44), 8+5)
+	near("Tokens(0, 0)", Tokens(0, 0), 0)
+	// Sizes that cannot come from UTF-8 never give less than nothing.
+	near("Tokens(5, 1)", Tokens(5, 1), 5/2.8)
+
+	near(`EstimateTokens("")`, EstimateTokens(""), 0)
+	near("EstimateTokens(ascii)", EstimateTokens(strings.Repeat("a", 2800)), 1000)
+	near("EstimateTokens(korean)", EstimateTokens(strings.Repeat("가", 3000)), 2400)
+	near("EstimateTokens(mixed)", EstimateTokens("결제 웹훅 중복"), 6*0.8+2/2.8)
+	// Every code point counts, also a two-byte one and the parts of an emoji sequence.
+	near(`EstimateTokens("é")`, EstimateTokens("é"), 0.8)
+	near("EstimateTokens(emoji)", EstimateTokens("\U0001F469\u200d\U0001F4BB"), 3*0.8)
+	// The two agree where the byte surplus tells the characters exactly (three-byte characters).
+	for _, text := range []string{"plain text", "결제 webhook 중복 처리", "가나다"} {
+		near("agree "+text, Tokens(utf8.RuneCountInString(text), len(text)), EstimateTokens(text))
 	}
-	if got := Tokens(0, 0); got != 0 {
-		t.Errorf("Tokens(0, 0) = %v", got)
+	if !strings.Contains(TokensNote, "2.8 characters per token") || strings.ContainsAny(TokensNote, "\u2014\u00b7") {
+		t.Errorf("TokensNote = %q", TokensNote)
 	}
 }
 
@@ -166,7 +190,13 @@ func TestNumbersFromASeededLog(t *testing.T) {
 	save := tool("troy_save")
 	check("save.calls", save.Calls, 3)
 	check("save.resultChars", save.ResultChars, 340)
-	check("save.resultTokens", save.ResultTokens, 85.0)
+	near := func(name string, got, want float64) {
+		t.Helper()
+		if math.Abs(got-want) > 1e-6 {
+			t.Errorf("%s = %v, want %v", name, got, want)
+		}
+	}
+	near("save.resultTokens", save.ResultTokens, 340/2.8)
 	check("save.medianMicros", save.MedianMicros, 2000)
 	check("save.p95Micros", save.P95Micros, 3000)
 	update := tool("troy_update")
@@ -180,11 +210,11 @@ func TestNumbersFromASeededLog(t *testing.T) {
 	}
 	check("first tools", names, []string{"troy_save", "troy_search", "troy_update"})
 
-	check("handshakeTokens", s.HandshakeTokens, 3000.0)
-	check("fixedTokensPerStart", s.FixedTokensPerStart(), 1000.0)
-	check("hookTokens", s.HookTokens, 125.0)
-	check("resultTokens", s.ResultTokens, float64(800+200+100+80+120+90+300+60+900+50+40+100)/4)
-	check("argumentTokens", s.ArgumentTokens, float64(8+120+80+40+30+50+20+20+12+10+30+2)/4)
+	near("handshakeTokens", s.HandshakeTokens, 12000/2.8)
+	near("fixedTokensPerStart", s.FixedTokensPerStart(), 4000/2.8)
+	near("hookTokens", s.HookTokens, 500/2.8)
+	near("resultTokens", s.ResultTokens, float64(800+200+100+80+120+90+300+60+900+50+40+100)/2.8)
+	near("argumentTokens", s.ArgumentTokens, float64(8+120+80+40+30+50+20+20+12+10+30+2)/2.8)
 	check("totalTokens", s.TotalTokens(), s.HandshakeTokens+s.HookTokens+s.ResultTokens+s.ArgumentTokens)
 
 	check("claims", s.Claims, 3)
@@ -206,6 +236,15 @@ func TestNumbersFromASeededLog(t *testing.T) {
 	check("searchesWithHits", s.SearchesWithHits, 1)
 	check("recordsRead", s.RecordsRead, 2)
 	check("foreignRecordsRead", s.ForeignRecordsRead, 1)
+
+	// Rows of this log note ids only on saves, updates and the read: saved #6 and #8; #6 was
+	// then updated and read by session B (reused), #8 by nobody. Nothing was listed.
+	check("shown", s.Shown, 0)
+	check("followedUp", s.FollowedUp, 0)
+	check("saved", s.Saved, 2)
+	check("reused", s.Reused, 1)
+	check("hookBySource", counts(s.HookBySource), []string{"unknown 2"})
+	check("hookSilent", s.HookSilent, 0)
 
 	check("projectsCreatedOnSave", s.ProjectsCreatedOnSave, 1)
 	busiest := []string{}

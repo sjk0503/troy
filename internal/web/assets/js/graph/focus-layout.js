@@ -417,11 +417,13 @@ export function layoutFocus(model, focusId, options = {}) {
           route = elbowCurve(from, { x: entryX, y: c.y });
         } else {
           // Two parents side by side reach past the record's corners and leave no way in from
-          // above: the line comes down between them and the box, into the record's side.
+          // above. The gap between the box and the parents can be narrow, so the line leaves the
+          // box at its lower edge, by the corner beyond the caption of the column under it, and
+          // turns into the record's side below the parents. Drawn from the record's side, since
+          // it has no arrowhead: level there, upright at the box.
           const edgeX = left ? c.x : c.x + c.w;
-          const gapX = left ? (parents.x + from.x) / 2 : (parents.x + parents.w + from.x) / 2;
-          const at = left ? Math.max(from.x + 8, Math.min(edgeX - 8, gapX)) : Math.min(from.x - 8, Math.max(edgeX + 8, gapX));
-          route = curveBetween(from, { x: edgeX, y: c.y + M.zoneEntry }, { at });
+          const below = { x: left ? zone.x + zone.w - 6 : zone.x + 6, y: zone.y + zone.h };
+          route = elbowCurve({ x: edgeX, y: c.y + M.zoneEntry }, below);
         }
         route.toZone = true;
       }
