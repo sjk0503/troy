@@ -52,6 +52,10 @@ Status codes: 400 `invalid`, 401 `unauthorized`, 403 `forbidden`, 404 `notFound`
       assignee: string | null   // set only while status is "doing"
       claimedAt: Millis | null
       stale: boolean            // doing, and claimed more than 24 hours ago
+      holder: "live" | "ended" | "unknown" | null
+          // null unless status is "doing". "live": the session that claimed it is still running.
+          // "ended": that session is gone, so nobody is working on it right now.
+          // "unknown": claimed by the app, the command line or a session Troy cannot see.
       isSuperseded: boolean
       linkCount: number
       createdAt, updatedAt: Millis
@@ -167,8 +171,40 @@ Relations read "source <relation> target":
 
 ### Usage and cost
 
-    GET    /api/stats?days=7
-      -> the object `troy stats --json` prints (see internal/usage), or { "exists": false } when there is no usage log
+    GET    /api/stats?days=7                   (days 1 to 90)
+      -> { exists: false, log: string }        when there is no usage log yet
+      -> the object `troy stats --json` prints. Keys are snake_case, as on the command line:
+         {
+           exists: true, log: string, days: number, since, until: string (ISO 8601), rows: number,
+           tokens_note: string,          // how tokens are estimated, to show next to every token number
+           surface: {                    // what this build adds to a session, measured from the build itself
+             instructions:  { chars, tokens: number },
+             always_loaded: { chars, tokens: number, tools: string[] },   // definitions sent up front where the client defers the rest
+             all_tools:     { chars, tokens: number, tools: number }      // every definition, for clients that load them all
+           },
+           sessions: { server_starts, with_tool_call, running_from_before, hook_runs, hook_silent,
+                       client_processes, hook_processes, hook_processes_with_tool_call: number,
+                       by_client, hook_by_state, hook_by_source: { [name: string]: number } },
+           tools: [{ name: string, calls, errors, result_chars, result_tokens, argument_tokens,
+                     median_micros, p95_micros: number }],
+           protocol_errors: number,
+           tokens: { instructions_and_tools, hook, tool_results, tool_arguments, total, fixed_per_server_start: number },
+           use: {                        // is what Troy shows and stores actually used?
+             shown: number,              // records listed to agents (session start, troy_context, troy_search)
+             followed_up: number,        // of those, records the same session then read, updated or linked
+             saved: number,              // records saved in the period
+             reused: number              // of those, records a later session was shown, read, updated or linked
+           },
+           coordination: { claims, refused_claims, takeovers, saves, updates, saves_with_advisories,
+                           updates_with_advisories, saves_with_similar, duplicate_saves: number,
+                           advisories_by_kind: { [kind: string]: number } },
+           memory: { context_reads, context_with_records, context_pending, searches, searches_with_hits,
+                     searches_without_hits, records_read, records_read_foreign: number },
+           projects: { created_on_save, created_with_tool: number,
+                       busiest: [{ id: number, name: string, calls, saves, tokens: number }] },
+           growth: { records, links, projects: number, records_by_kind: { [kind: string]: number } } | null,
+           daily: [{ date: string, server_starts, tool_calls, tokens: number }]
+         }
 
 ### Setup
 
