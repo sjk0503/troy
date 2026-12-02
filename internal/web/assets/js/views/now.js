@@ -5,16 +5,17 @@
 import { h, cx } from '../dom.js';
 import { icon } from '../icons.js';
 import { L } from '../i18n.js';
-import { ago, homeRelative, count as formatCount } from '../format.js';
+import { ago, displayWidth, homeRelative, count as formatCount } from '../format.js';
 import { query, queryFrom, retry } from '../state.js';
 import { invalidate } from '../render.js';
-import { overviewIndex, waitingOn, collisionsOf, titleParts } from '../model.js';
+import { byHolder, hasEnded, overviewIndex, packColumns, waitingOn, collisionsOf, titleParts } from '../model.js';
 import {
-  agent, agentName, ageLabel, button, claimAge, counted, emptyState, kindIcon, kindName, kindPlural, loadError, pathList, recordId, skeleton,
-  staleMark, stateGlyph, stateName, titleLine,
+  agent, agentName, ageLabel, button, claimAge, counted, emptyState, holderNote, kindIcon, kindName, kindPlural, loadError, pathList, recordGlyph, recordId,
+  releaseButton, skeleton, staleMark, stateGlyph, stateHint, stateName, titleLine,
 } from '../components.js';
-import { copyBrief, recordHref, recordsHref, releaseClaim, projectHref } from '../actions.js';
-import { totals } from '../shell.js';
+import { copyBrief, recordHref, recordsHref, projectHref } from '../actions.js';
+import { currentRoute } from '../router.js';
+import { claimedWork, totals } from '../shell.js';
 import { newRecord } from '../editors/record.js';
 import { editProject, newProject } from '../editors/project.js';
 import { showAgentView } from '../brief.js';
@@ -109,9 +110,11 @@ function cardWarnings(record, overview, route) {
         L('Waits on ', '먼저 끝나야 함: '),
         h('a', { class: 'inline-record', href: recordHref(needed, route), title: needed.title }, needed.headline),
         ' ',
-        h('span', { class: 'note-state' }, needed.status === 'doing'
-          ? L(`(in progress${needed.assignee ? ', ' + agentName(needed.assignee) : ''})`, `(진행 중${needed.assignee ? ', ' + agentName(needed.assignee) : ''})`)
-          : L('(not started)', '(시작 전)')))));
+        h('span', { class: 'note-state' }, hasEnded(needed)
+          ? L(`(session ended${needed.assignee ? ', ' + agentName(needed.assignee) : ''})`, `(세션 종료${needed.assignee ? ', ' + agentName(needed.assignee) : ''})`)
+          : needed.status === 'doing'
+            ? L(`(in progress${needed.assignee ? ', ' + agentName(needed.assignee) : ''})`, `(진행 중${needed.assignee ? ', ' + agentName(needed.assignee) : ''})`)
+            : L('(not started)', '(시작 전)')))));
   }
   for (const collision of collisionsOf(overview, record.id)) {
     const other = collision.other;
@@ -119,9 +122,9 @@ function cardWarnings(record, overview, route) {
       notes.push(h('div', { class: 'card-note note-collide', key: `c${other.id}` },
         icon('warning', { size: 14 }),
         h('span', null,
-          L('Same files as ', '같은 파일 작업 중: '),
+          L('Same files as ', hasEnded(other) ? '같은 파일을 건드리던 작업: ' : '같은 파일 작업 중: '),
           h('a', { class: 'inline-record', href: recordHref(other, route), title: other.title }, other.headline),
-          other.assignee ? ` (${agentName(other.assignee)})` : '',
+          other.assignee ? ` (${agentName(other.assignee)}${holderNote(other)})` : '',
           collision.detail && [': ', h('code', { class: 'path' }, collision.detail)])));
     } else if (collision.kind === 'conflict') {
       notes.push(h('div', { class: 'card-note note-collide', key: `c${other.id}` },
@@ -144,7 +147,9 @@ export function doingCard(record, overview, index, route, { compact = false } = 
   const parents = (overview?.parents?.[record.id] ?? []).map((id) => index?.get(id) ?? { id, headline: `#${id}`, title: `#${id}`, projectId: record.projectId });
   // The core of the title large, and what follows it below: together they are the whole title.
   const parts = titleParts(record);
-  return h('article', { class: cx('doing-card', compact && 'is-compact', record.stale && 'is-stale', route.record === record.id && 'is-selected'), key: `r${record.id}` },
+  return h('article', {
+    class: cx('doing-card', compact && 'is-compact', record.stale && 'is-stale', route.record === record.id && 'is-selected'), key: `r${record.id}`, 'data-record': record.id,
+  },
     h('div', { class: 'doing-head' },
       stateGlyph('doing', { stale: record.stale }),
       h('a', { class: 'doing-title', href: recordHref(record, route), title: record.title }, parts.clause ? parts.head : record.headline),
@@ -154,11 +159,7 @@ export function doingCard(record, overview, index, route, { compact = false } = 
       agent(record.assignee),
       record.claimedAt != null && claimAge(record.claimedAt),
       record.stale && staleMark(),
-      record.stale && h('button', {
-        class: 'btn small release', type: 'button',
-        title: L('Set it back to open, so another agent can take it', '열림 상태로 되돌려 다른 에이전트가 맡을 수 있게 합니다'),
-        onClick: () => releaseClaim(record),
-      }, icon('release', { size: 14 }), h('span', { class: 'btn-label' }, L('Release', '담당 해제')))),
+      record.stale && releaseButton(record)),
     !compact && (parents.length > 0 || record.paths.length > 0) && h('div', { class: 'doing-facts' },
       parents.length > 0 && h('div', { class: 'doing-fact' },
         h('span', { class: 'fact-label' }, L('Part of', '상위 작업')),
@@ -170,24 +171,113 @@ export function doingCard(record, overview, index, route, { compact = false } = 
     overview && (compact ? cardMarks(record, overview, route) : cardWarnings(record, overview, route)));
 }
 
+// MARK: Packing the cards
+//
+// Cards differ in height: one has two warnings, the next has none. In a grid every card of a
+// row is stretched to the tallest, which leaves large empty areas inside the short ones. So
+// the cards are packed into columns by their height instead. The first draw goes by an
+// estimate; once drawn, the real heights are known and the cards move only if that changes
+// where they belong.
+
+const CARD_MIN = 340;
+const CARD_GAP = 12;
+/** What the last draw of the cards measured: how many columns fit, and each card's height. */
+let measured = { columns: 0, withInspector: false, heights: new Map() };
+/** What the last draw placed, to tell whether the real heights ask for another placing. */
+let placed = { ids: [], signature: '' };
+
+const columnsFor = (width) => Math.max(1, Math.min(4, Math.floor((width + CARD_GAP) / (CARD_MIN + CARD_GAP))));
+const signatureOf = (columns) => columns.map((column) => column.map((record) => record.id).join(',')).join('|');
+
+/** A card's height before it was ever drawn, from what it will show. Rough is enough. */
+function estimateHeight(record, overview) {
+  const parts = titleParts(record);
+  const titleLines = Math.max(1, Math.ceil(displayWidth(parts.clause ? parts.head : record.headline) / 30));
+  const restLines = parts.rest === '' ? 0 : Math.min(2, Math.ceil(displayWidth(parts.rest) / 44));
+  const facts = ((overview?.parents?.[record.id] ?? []).length > 0 ? 1 : 0) + (record.paths.length > 0 ? 1 : 0);
+  const notes = waitingOn(overview, record.id).length + collisionsOf(overview, record.id).length;
+  return 30 + titleLines * 24 + restLines * 21 + 28 + (facts > 0 ? facts * 21 + 8 : 0) + notes * 62;
+}
+
+function measureCards(node) {
+  const columns = columnsFor(node.clientWidth);
+  const heights = new Map();
+  for (const card of node.querySelectorAll('.doing-card')) heights.set(Number(card.dataset.record), card.offsetHeight);
+  measured = { columns, withInspector: currentRoute().record != null, heights };
+  const records = placed.ids.map((id) => ({ id }));
+  const signature = signatureOf(packColumns(records, columns, (record) => heights.get(record.id) ?? 0, CARD_GAP));
+  if (signature !== placed.signature) invalidate();
+}
+
+function packedCards(records, overview, index, route) {
+  // Until the page was measured, and when the inspector has just opened or closed, a guess.
+  let count = measured.columns;
+  const withInspector = route.record != null;
+  if (count === 0 || measured.withInspector !== withInspector) {
+    const inspector = withInspector ? 430 : 0;
+    count = columnsFor(Math.max(CARD_MIN, (globalThis.innerWidth ?? 1440) - 236 - 48 - inspector));
+  }
+  const columns = packColumns(records, count, (record) => measured.heights.get(record.id) ?? estimateHeight(record, overview), CARD_GAP);
+  placed = { ids: records.map((record) => record.id), signature: signatureOf(columns) };
+  return h('div', { class: 'doing-columns', mounted: measureCards, updated: measureCards },
+    columns.map((column, at) => h('div', { class: 'doing-column', key: `column-${at}` },
+      column.map((record) => doingCard(record, overview, index, route)))));
+}
+
+// MARK: Work whose session has ended
+
+/** One record that is claimed by a session that is gone: who held it, since when, and a way out. */
+function endedRow(record, route, project = null) {
+  return h('div', { class: cx('ended-row', route.record === record.id && 'is-selected'), key: `r${record.id}` },
+    stateGlyph('ended', { label: false }),
+    h('a', { class: 'ended-link', href: recordHref(record, route), title: record.title },
+      titleLine(record, { class: 'row-title' })),
+    project && h('span', { class: 'ended-project' }, project),
+    h('span', { class: 'ended-who' },
+      agent(record.assignee, { glyph: false }),
+      record.claimedAt != null && h('span', { class: 'ended-since' }, L(`claimed ${ago(record.claimedAt)}`, `${ago(record.claimedAt)} 맡음`))),
+    recordId(record.id),
+    releaseButton(record));
+}
+
+/**
+ * Records that are still marked in progress although their session is gone. They are kept
+ * apart from the work in progress, calm and without a pulse: nobody is working on them.
+ * `items` are `{ record, projectName }`; the project is named when `showProject` is set.
+ */
+function endedSection(items, route, { showProject = false } = {}) {
+  if (items.length === 0) return null;
+  return h('section', { class: 'now-section now-ended', 'aria-label': stateName('ended') },
+    h('div', { class: 'ended-head' },
+      sectionHead(stateName('ended'), items.length, { glyph: stateGlyph('ended', { label: false }), hint: stateHint('ended') }),
+      h('p', { class: 'ended-lead' }, L(
+        'Claimed by a session that is gone, so nobody is working on these right now. Release one to put it back with the tasks that can start, or leave it: an agent can take it over as it is.',
+        '맡았던 세션이 끝나 지금은 아무도 작업하지 않습니다. 담당을 해제하면 바로 시작할 수 있는 할 일로 돌아가고, 그대로 두어도 에이전트가 이어받을 수 있습니다.'))),
+    h('div', { class: 'ended-list' }, items.map((item) => endedRow(item.record, route, showProject ? item.projectName : null))));
+}
+
 function doingSection(overview, index, route) {
-  const doing = overview.doing;
-  const more = overview.stats.doing - doing.length;
-  return h('section', { class: 'now-section now-doing', 'aria-label': L('In progress', '진행 중') },
-    sectionHead(L('In progress', '진행 중'), overview.stats.doing, {
-      tone: doing.length > 0 ? 'doing' : '', glyph: doing.length > 0 ? stateGlyph('doing', { label: false }) : null,
-      hint: L('Work being done now, and by whom. Oldest claim first.', '지금 누가 무엇을 하고 있는지 보여 줍니다. 먼저 맡은 순서입니다.'),
-    }),
-    doing.length === 0
-      ? h('div', { class: 'quiet-box' },
-        h('span', { class: 'st st-idle' }, h('span', { class: 'st-ring' })),
-        h('div', null,
-          h('strong', null, L('Nothing is in progress.', '진행 중인 작업이 없습니다.')),
-          h('p', null, overview.ready.length > 0
-            ? L('An agent claims a task when it starts one. The tasks below can start now.', '에이전트가 작업을 시작하면 여기에 나타납니다. 아래 할 일은 바로 시작할 수 있습니다.')
-            : L('An agent claims a task when it starts one. Work shows up here by itself.', '에이전트가 작업을 시작하면 여기에 저절로 나타납니다.'))))
-      : h('div', { class: 'doing-grid' }, doing.map((record) => doingCard(record, overview, index, route))),
-    more > 0 && h('p', { class: 'list-note' }, L(`Showing ${doing.length} of ${overview.stats.doing}.`, `${overview.stats.doing}개 중 ${doing.length}개 표시.`)));
+  // In progress is what has a session behind it. What lost its session is listed after it.
+  const { live: doing, ended } = byHolder(overview.doing);
+  const hidden = overview.stats.doing - overview.doing.length;
+  return [
+    h('section', { class: 'now-section now-doing', 'aria-label': L('In progress', '진행 중') },
+      sectionHead(L('In progress', '진행 중'), doing.length, {
+        tone: doing.length > 0 ? 'doing' : '', glyph: doing.length > 0 ? stateGlyph('doing', { label: false }) : null,
+        hint: L('Work being done now, and by whom. Oldest claim first.', '지금 누가 무엇을 하고 있는지 보여 줍니다. 먼저 맡은 순서입니다.'),
+      }),
+      doing.length === 0
+        ? h('div', { class: 'quiet-box' },
+          h('span', { class: 'st st-idle' }, h('span', { class: 'st-ring' })),
+          h('div', null,
+            h('strong', null, L('Nothing is in progress.', '진행 중인 작업이 없습니다.')),
+            h('p', null, overview.ready.length > 0
+              ? L('An agent claims a task when it starts one. The tasks below can start now.', '에이전트가 작업을 시작하면 여기에 나타납니다. 아래 할 일은 바로 시작할 수 있습니다.')
+              : L('An agent claims a task when it starts one. Work shows up here by itself.', '에이전트가 작업을 시작하면 여기에 저절로 나타납니다.'))))
+        : packedCards(doing, overview, index, route),
+      hidden > 0 && h('p', { class: 'list-note' }, L(`${hidden} more claimed records are not listed here. Records shows them all.`, `맡은 기록 ${hidden}개가 더 있습니다. 기록 화면에서 모두 볼 수 있습니다.`))),
+    endedSection(ended.map((record) => ({ record, projectName: overview.project.name })), route),
+  ];
 }
 
 // MARK: Next: can start, blocked, watch out
@@ -209,9 +299,11 @@ function readyColumn(overview, route) {
 function waitingLine(needed, route) {
   return h('a', { class: 'wait-on', href: recordHref(needed, route), title: needed.title, key: `w${needed.id}` },
     h('span', { class: 'wait-label' }, L('waits on', '선행:')),
-    stateGlyph(needed.status === 'doing' ? 'doing' : 'open', { label: false }),
+    recordGlyph(needed, { label: false }),
     titleLine(needed, { class: 'wait-title' }),
-    h('span', { class: 'wait-state' }, needed.status === 'doing' ? (needed.assignee ? agentName(needed.assignee) : stateName('doing')) : L('not started', '시작 전')));
+    h('span', { class: 'wait-state' }, hasEnded(needed)
+      ? `${needed.assignee ? agentName(needed.assignee) : ''}${holderNote(needed)}`.replace(/^, /, '')
+      : needed.status === 'doing' ? (needed.assignee ? agentName(needed.assignee) : stateName('doing')) : L('not started', '시작 전')));
 }
 
 function blockedColumn(overview, route) {
@@ -238,6 +330,16 @@ function collisionSentence(collision) {
   if (kind === 'pathOverlap') {
     const a = first.assignee ? agentName(first.assignee) : L('one agent', '한 에이전트');
     const b = second.assignee ? agentName(second.assignee) : L('another agent', '다른 에이전트');
+    // Work whose session ended is not being changed by anyone, but it is still unfinished.
+    if (hasEnded(first) && hasEnded(second)) {
+      return L('Two unfinished pieces of work touch the same files. Both sessions have ended.', '끝나지 않은 두 작업이 같은 파일을 건드립니다. 두 세션 모두 끝났습니다.');
+    }
+    if (hasEnded(first) || hasEnded(second)) {
+      const working = hasEnded(first) ? b : a;
+      const gone = hasEnded(first) ? a : b;
+      return L(`${working} is changing files that unfinished work of ${gone} also touches. That session has ended.`,
+        `${working}: ${gone}의 끝나지 않은 작업이 건드리던 파일을 고치고 있습니다. 그 세션은 끝났습니다.`);
+    }
     return L(`${a} and ${b} are both changing the same files.`, `${a}, ${b}: 같은 파일을 동시에 고치고 있습니다.`);
   }
   if (kind === 'conflict') {
@@ -250,7 +352,7 @@ function collisionSentence(collision) {
 
 function collisionItem(collision, route) {
   const side = (record) => h('a', { class: 'collision-record', href: recordHref(record, route), title: record.title },
-    record.status === 'doing' ? stateGlyph('doing', { stale: record.stale, label: false }) : kindIcon(record.kind),
+    record.status === 'doing' ? recordGlyph(record, { label: false }) : kindIcon(record.kind),
     titleLine(record, { class: 'row-title' }),
     recordId(record.id));
   return h('div', { class: cx('collision', `collision-${collision.kind}`), key: `c${collision.first.id}-${collision.second.id}-${collision.kind}` },
@@ -422,14 +524,16 @@ function projectNow(route) {
 
 // MARK: All projects
 
-function projectCard(summary, now, route) {
+function projectCard(summary, now, work, route) {
   const { project, stats } = summary;
   const overview = queryFrom(now, `/api/projects/${project.id}/overview`).data;
   const blocked = overview ? overview.blocked.filter((item) => item.record.status !== 'doing').length : null;
-  return h('a', { class: cx('project-card', stats.doing > 0 && 'is-live'), href: projectHref(project.id, route), key: `p${project.id}` },
+  const doing = work.liveIn(project.id);
+  const ended = work.endedIn(project.id);
+  return h('a', { class: cx('project-card', doing > 0 && 'is-live'), href: projectHref(project.id, route), key: `p${project.id}` },
     h('div', { class: 'project-card-head' },
       h('h3', { class: 'project-card-name' }, project.name),
-      stats.doing > 0 && h('span', { class: 'project-card-live' }, stateGlyph('doing', { label: false }), L(`${stats.doing} in progress`, `진행 중 ${stats.doing}`))),
+      doing > 0 && h('span', { class: 'project-card-live' }, stateGlyph('doing', { label: false }), L(`${doing} in progress`, `진행 중 ${doing}`))),
     project.summary.trim()
       ? h('p', { class: 'project-card-summary' }, project.summary.trim())
       : h('p', { class: 'project-card-summary is-missing' }, L('No summary yet.', '아직 요약이 없습니다.')),
@@ -437,6 +541,7 @@ function projectCard(summary, now, route) {
       overview && overview.ready.length > 0 && h('span', { class: 'stat stat-ready' }, stateGlyph('ready', { label: false }),
         L(`${overview.ready.length}${overview.ready.length >= 15 ? '+' : ''} can start`, `시작 가능 ${overview.ready.length}${overview.ready.length >= 15 ? '+' : ''}`)),
       blocked != null && blocked > 0 && h('span', { class: 'stat stat-blocked' }, stateGlyph('blocked', { label: false }), L(`${blocked} waiting`, `대기 ${blocked}`)),
+      ended > 0 && h('span', { class: 'stat stat-ended', title: stateHint('ended') }, stateGlyph('ended', { label: false }), `${stateName('ended')} ${ended}`),
       overview && overview.collisions.length > 0 && h('span', { class: 'stat stat-danger' }, icon('warning', { size: 14 }),
         L(`${overview.collisions.length} to watch`, `주의 ${overview.collisions.length}`)),
       h('span', { class: 'stat' }, counted(stats.records, 'record', '기록'))),
@@ -451,7 +556,9 @@ function allNow(route) {
     return h('div', { class: 'now', key: 'now-all' }, now.error ? loadError(now.error, () => retry(now.path)) : skeleton(6));
   }
   const projects = now.data.projects;
-  const doing = now.data.doing;
+  // In progress is what has a session behind it; what lost its session is listed after it.
+  const work = claimedWork(now.data);
+  const doing = work.live;
   const byProject = new Map();
   for (const item of doing) {
     if (!byProject.has(item.record.projectId)) byProject.set(item.record.projectId, { name: item.projectName, records: [] });
@@ -479,9 +586,10 @@ function allNow(route) {
               h('span', { class: 'section-count' }, String(group.records.length)), icon('chevronRight', { size: 12 })),
             h('div', { class: 'doing-grid' }, group.records.map((record) => doingCard(record, overview, index, route, { compact: true }))));
         })),
+    endedSection(work.ended, route, { showProject: projects.length > 1 }),
     h('section', { class: 'now-section', 'aria-label': L('Projects', '프로젝트') },
       sectionHead(L('Projects', '프로젝트'), projects.length),
-      h('div', { class: 'project-grid' }, projects.map((summary) => projectCard(summary, now, route)))));
+      h('div', { class: 'project-grid' }, projects.map((summary) => projectCard(summary, now, work, route)))));
 }
 
 export function NowView(route) {

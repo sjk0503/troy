@@ -30,6 +30,8 @@
 //   &theme=light|dark  &lang=en|ko
 //   &finished=1  &unlinked=1  &hide=relates_to,part_of     (what the person would have chosen before)
 //   &stale=<id>        pretend this record was claimed three days ago
+//   &holder=6:unknown,11:ended   who is behind a claim (live, ended, unknown, none for an older
+//                      server); a record that is not in progress is claimed for it, 40 minutes ago
 //   &foreign=<id>      add a record of another project that this one depends on
 //   &json=1            read dev/fixtures/graph-<name>.json instead of generating
 //   &pane=840x560      a pane of this size instead of the whole window
@@ -64,13 +66,26 @@ if (staleId != null) {
     record.stale = true;
   }
 }
+for (const item of (query.get('holder') || '').split(',')) {
+  const match = /^(\d+):(live|ended|unknown|none)$/.exec(item.trim());
+  const record = match ? fixture.records.find((r) => r.id === Number(match[1])) : null;
+  if (!record) continue;
+  if (record.status !== 'doing') {
+    record.status = 'doing';
+    record.assignee = record.source === 'app' ? 'codex/e04' : record.source;
+    record.claimedAt = fixture.now - 40 * 60 * 1000;
+    record.stale = false;
+  }
+  if (match[2] === 'none') delete record.holder;
+  else record.holder = match[2];
+}
 const foreignTo = numberOf('foreign');
 if (foreignTo != null && fixture.records.some((r) => r.id === foreignTo)) {
   const id = Math.max(...fixture.records.map((r) => r.id)) + 1;
   const title = lang === 'ko' ? '결제 API의 동기화 엔드포인트 공개' : 'Expose the sync endpoint in the billing API';
   fixture.records.push({
     id, projectId: 77, kind: 'task', status: 'open', title, headline: makeHeadline(title), preview: '', tags: [], paths: [],
-    source: 'codex/e04', assignee: null, claimedAt: null, stale: false, isSuperseded: false, linkCount: 1,
+    source: 'codex/e04', assignee: null, claimedAt: null, stale: false, holder: null, isSuperseded: false, linkCount: 1,
     createdAt: fixture.now - 3600_000, updatedAt: fixture.now - 3600_000,
   });
   fixture.links.push({ id: Math.max(0, ...fixture.links.map((l) => l.id)) + 1, sourceId: foreignTo, targetId: id, relation: 'depends_on', note: '', createdBy: 'app', createdAt: fixture.now - 3600_000 });

@@ -43,7 +43,7 @@ class Builder {
   }
 
   add(kind, title, options = {}) {
-    const { body = '', tags = [], paths = [], status = 'open', by = 'claude-code/a3f', parent = null, links = [], claimedAgo = null, projectId = this.projectId } = options;
+    const { body = '', tags = [], paths = [], status = 'open', by = 'claude-code/a3f', parent = null, links = [], claimedAgo = null, holder = 'live', projectId = this.projectId } = options;
     this.clock += this.step;
     const id = this.records.length + 1;
     const record = {
@@ -60,6 +60,7 @@ class Builder {
       assignee: status === 'doing' ? by : null,
       claimedAt: status === 'doing' ? FIXTURE_NOW - (claimedAgo ?? 30 * MINUTE) : null,
       stale: status === 'doing' && (claimedAgo ?? 0) > DAY,
+      holder: status === 'doing' ? holder : null,
       isSuperseded: false,
       linkCount: 0,
       createdAt: this.clock,
@@ -384,6 +385,18 @@ function generateProject({ name, seed, language = 'en', epics, streamsPerEpic, t
     c.paths = ['src/shared/session/store.ts'];
   }
 
+  // Who is behind each claim. The first and the last claim collide, so someone is at both;
+  // the stale one was claimed where Troy cannot see; the others take turns: one whose session
+  // ended, one nobody can check, one live. No random numbers are drawn here, so everything
+  // else stays as it was.
+  const holders = ['ended', 'unknown', 'live'];
+  doingTasks.forEach((id, i) => {
+    const r = b.records[id - 1];
+    if (i === 0 || i === doingTasks.length - 1) r.holder = 'live';
+    else if (r.stale) r.holder = 'unknown';
+    else r.holder = holders[(i - 1) % holders.length];
+  });
+
   // Records nobody linked.
   for (let i = 0; i < unlinked; i++) {
     const roll = rand();
@@ -441,7 +454,7 @@ export function sparseFixture() {
 
   const cleanup = b.add('task', 'Clean up the importer', { by: 'app' });
   const parse = b.add('task', 'Parse quoted fields in CSV files', { status: 'done', by: 'codex/7c1', parent: cleanup });
-  const stream = b.add('task', 'Stream large files instead of loading them', { status: 'doing', by: 'claude-code/a3f', claimedAgo: 50 * MINUTE, parent: cleanup, links: [{ to: parse, relation: 'depends_on' }], paths: ['importer/stream.go'] });
+  const stream = b.add('task', 'Stream large files instead of loading them', { status: 'doing', by: 'claude-code/a3f', claimedAgo: 50 * MINUTE, holder: 'unknown', parent: cleanup, links: [{ to: parse, relation: 'depends_on' }], paths: ['importer/stream.go'] });
   b.add('task', 'Report the line number of a bad row', { by: 'codex/7c1', parent: cleanup, links: [{ to: stream, relation: 'depends_on' }] });
   b.add('task', 'Progress bar for imports', { by: 'app', parent: cleanup });
 

@@ -85,6 +85,25 @@ export function codePoints(text) {
 }
 
 /**
+ * How wide a text is drawn, in the units the server's headline rule counts: an East Asian
+ * wide character (Hangul, kana, an ideograph, a fullwidth form) takes 2, anything else 1.
+ * For guessing how many lines a title will take.
+ */
+export function displayWidth(text) {
+  let width = 0;
+  for (const character of String(text ?? '')) {
+    const point = character.codePointAt(0);
+    const wide = (point >= 0x1100 && point <= 0x115f) || (point >= 0x2e80 && point <= 0x303e) || (point >= 0x3041 && point <= 0x33ff)
+      || (point >= 0x3400 && point <= 0x4dbf) || (point >= 0x4e00 && point <= 0x9fff) || (point >= 0xa000 && point <= 0xa4cf)
+      || (point >= 0xac00 && point <= 0xd7a3) || (point >= 0xf900 && point <= 0xfaff) || (point >= 0xfe30 && point <= 0xfe4f)
+      || (point >= 0xff00 && point <= 0xff60) || (point >= 0xffe0 && point <= 0xffe6) || (point >= 0x1f300 && point <= 0x1f64f)
+      || (point >= 0x1f900 && point <= 0x1f9ff) || (point >= 0x20000 && point <= 0x3fffd);
+    width += wide ? 2 : 1;
+  }
+  return width;
+}
+
+/**
  * A folder path with the home folder written as "~", whatever the system:
  * /Users/me/dev/shop, /home/me/dev/shop and C:\Users\me\dev\shop all start at the tilde.
  */

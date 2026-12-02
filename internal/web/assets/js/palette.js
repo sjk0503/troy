@@ -10,7 +10,8 @@ import { invalidateLayer } from './render.js';
 import { currentRoute, navigate, viewRoute, VIEWS } from './router.js';
 import { setTheme } from './theme.js';
 import { addLayerPart, closeMenu } from './layer.js';
-import { agent, kindIcon, recordId, stateGlyph, titleLine } from './components.js';
+import { agent, kindIcon, recordGlyph, recordId, stateGlyph, titleLine } from './components.js';
+import { isLive } from './model.js';
 import { copyBrief, projectRecordRoute, recordRoute } from './actions.js';
 import { newRecord } from './editors/record.js';
 import { newProject } from './editors/project.js';
@@ -105,7 +106,8 @@ function sections() {
 
   // Records: what is in progress while nothing is typed, search results after.
   if (wanted === '') {
-    const doing = (now?.doing ?? []).filter((item) => everywhere || project == null || item.record.projectId === project).slice(0, 6);
+    // Only what has a session behind it is in progress now.
+    const doing = (now?.doing ?? []).filter((item) => isLive(item.record) && (everywhere || project == null || item.record.projectId === project)).slice(0, 6);
     if (doing.length > 0) {
       result.push({
         title: L('In progress now', '지금 진행 중'),
@@ -128,10 +130,11 @@ function sections() {
   }
 
   const view = VIEWS.includes(route.view) ? route.view : 'now';
+  const liveIn = (projectId) => (now?.doing ?? []).filter((item) => item.record.projectId === projectId && isLive(item.record)).length;
   const projectItems = projects.filter((item) => matches(item.project.name, wanted)).slice(0, wanted === '' ? 5 : 8).map((item) => ({
     key: `p${item.project.id}`, glyph: 'folder', label: item.project.name,
-    hint: item.stats.doing > 0 ? L(`${item.stats.doing} in progress`, `진행 중 ${item.stats.doing}`) : '',
-    live: item.stats.doing > 0,
+    hint: liveIn(item.project.id) > 0 ? L(`${liveIn(item.project.id)} in progress`, `진행 중 ${liveIn(item.project.id)}`) : '',
+    live: liveIn(item.project.id) > 0,
     run: () => navigate(viewRoute(route, view, item.project.id)),
   }));
   if (projectItems.length > 0) result.push({ title: L('Projects', '프로젝트'), items: projectItems });
@@ -162,12 +165,12 @@ function sections() {
 function row(item, isActive, onRun, onHover) {
   const content = item.record
     ? [
-      stateGlyph(item.record.status === 'open' ? 'open' : item.record.status, { stale: item.record.stale }),
+      recordGlyph(item.record),
       kindIcon(item.record.kind),
       h('span', { class: 'palette-text' },
         titleLine(item.record, { class: 'palette-title' }),
         item.snippet && h('span', { class: 'palette-snippet' }, item.snippet)),
-      item.record.status === 'doing' && agent(item.record.assignee, { glyph: false }),
+      isLive(item.record) && agent(item.record.assignee, { glyph: false }),
       item.projectName && h('span', { class: 'palette-project' }, item.projectName),
       recordId(item.record.id),
     ]

@@ -11,6 +11,10 @@
 //   --auth          require the sign-in cookie as the real server does; prints the address to open
 //   --token <text>  the sign-in token to use with --auth (default: random)
 //   --slow <ms>     delay every API answer, to look at loading states
+//   --os <name>     the system the server says it runs on: darwin (default), windows or linux
+//   --usage <mode>  what /api/stats answers: full (default), old (a log from before the newer
+//                   counts), quiet (a log with nothing in the period) or none (no usage log)
+//   --old-server    answer as a server from before `holder` and the newer usage counts existed
 //
 // It serves internal/web/assets at / and implements docs/HTTP-API.md over the in-memory
 // store, writes included, plus /api/events, which fires on writes. Paths under /__dev/ are
@@ -23,6 +27,7 @@ import { randomBytes } from 'node:crypto';
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Store, TroyError, seedProject, KINDS, STATUSES } from './mock-store.mjs';
+import { mockStats } from './mock-stats.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const assetsRoot = resolve(here, '..', 'assets');
@@ -30,8 +35,16 @@ const repoRoot = resolve(here, '..', '..', '..');
 
 // MARK: Options
 
+const SYSTEMS = ['darwin', 'windows', 'linux'];
+const USAGE_MODES = ['full', 'old', 'quiet', 'none'];
+
+function oneOf(value, allowed, flag) {
+  if (!allowed.includes(value)) throw new Error(`${flag} is one of: ${allowed.join(', ')}.`);
+  return value;
+}
+
 function options(argv) {
-  const result = { port: 4780, lang: 'en', empty: false, large: false, auth: false, token: null, slow: 0 };
+  const result = { port: 4780, lang: 'en', empty: false, large: false, auth: false, token: null, slow: 0, os: 'darwin', usage: null, oldServer: false };
   for (let i = 0; i < argv.length; i += 1) {
     const flag = argv[i];
     const value = () => {
@@ -46,6 +59,9 @@ function options(argv) {
     else if (flag === '--auth') result.auth = true;
     else if (flag === '--token') result.token = value();
     else if (flag === '--slow') result.slow = Number(value());
+    else if (flag === '--os') result.os = oneOf(value(), SYSTEMS, '--os');
+    else if (flag === '--usage') result.usage = oneOf(value(), USAGE_MODES, '--usage');
+    else if (flag === '--old-server') result.oldServer = true;
     else if (flag === '--help' || flag === '-h') result.help = true;
     else throw new Error(`Unknown option ${flag}. Try --help.`);
   }
@@ -58,8 +74,9 @@ const fixtures = {
 };
 
 /** A store filled with the chosen fixtures. */
-export function buildStore({ lang = 'en', empty = false, large = false } = {}) {
+export function buildStore({ lang = 'en', empty = false, large = false, oldServer = false } = {}) {
   const store = new Store();
+  store.sendsHolder = !oldServer;
   if (empty) return store;
   // The example project first, so its records keep the numbers the README shows.
   seedProject(store, fixtures.demo, { lang });
@@ -79,58 +96,81 @@ function version() {
   }
 }
 
-const BINARY = '/Users/me/.local/bin/troy';
-const JSON_SNIPPET = `{\n  "mcpServers": {\n    "troy": {"command": "${BINARY}", "args": ["mcp"]}\n  }\n}`;
+/** Where things are on each system: made-up folders of a person called "me". */
+const PLACES = {
+  darwin: {
+    binary: '/Users/me/.local/bin/troy', database: '/Users/me/Library/Application Support/Troy/troy.db',
+    usage: '/Users/me/Library/Application Support/Troy/troy-usage.db',
+    files: { 'claude-code': '~/.claude/settings.json', codex: '~/.codex/hooks.json', cursor: '~/.cursor/mcp.json',
+      'claude-desktop': '~/Library/Application Support/Claude/claude_desktop_config.json' },
+  },
+  windows: {
+    binary: String.raw`C:\Users\me\AppData\Local\Programs\Troy\troy.exe`, database: String.raw`C:\Users\me\AppData\Local\Troy\troy.db`,
+    usage: String.raw`C:\Users\me\AppData\Local\Troy\troy-usage.db`,
+    files: { 'claude-code': String.raw`C:\Users\me\.claude\settings.json`, codex: String.raw`C:\Users\me\.codex\hooks.json`,
+      cursor: String.raw`C:\Users\me\.cursor\mcp.json`, 'claude-desktop': String.raw`C:\Users\me\AppData\Roaming\Claude\claude_desktop_config.json` },
+  },
+  linux: {
+    binary: '/home/me/.local/bin/troy', database: '/home/me/.local/share/troy/troy.db',
+    usage: '/home/me/.local/share/troy/troy-usage.db',
+    files: { 'claude-code': '~/.claude/settings.json', codex: '~/.codex/hooks.json', cursor: '~/.cursor/mcp.json',
+      'claude-desktop': '~/.config/Claude/claude_desktop_config.json' },
+  },
+};
 
-function makeClients() {
+/** A path as it is written inside JSON: a backslash twice. */
+const inJSON = (path) => path.replaceAll('\\', '\\\\');
+
+function makeClients(system = 'darwin') {
+  const binary = PLACES[system].binary;
+  const snippet = `{\n  "mcpServers": {\n    "troy": {"command": "${inJSON(binary)}", "args": ["mcp"]}\n  }\n}`;
   return [
     { id: 'claude-code', name: 'Claude Code', installed: true, connected: true, hasHooks: true, hook: true,
-      manual: `claude mcp add --transport stdio --scope user troy -- ${BINARY} mcp` },
+      manual: `claude mcp add --transport stdio --scope user troy -- ${binary} mcp` },
     { id: 'codex', name: 'Codex', installed: true, connected: false, hasHooks: true, hook: false,
-      manual: `codex mcp add troy -- ${BINARY} mcp` },
-    { id: 'claude-desktop', name: 'Claude Desktop', installed: true, connected: false, hasHooks: false, hook: null, manual: JSON_SNIPPET },
-    { id: 'cursor', name: 'Cursor', installed: true, connected: null, hasHooks: false, hook: null, manual: JSON_SNIPPET },
+      manual: `codex mcp add troy -- ${binary} mcp` },
+    { id: 'claude-desktop', name: 'Claude Desktop', installed: true, connected: false, hasHooks: false, hook: null, manual: snippet },
+    { id: 'cursor', name: 'Cursor', installed: true, connected: null, hasHooks: false, hook: null, manual: snippet },
     { id: 'vscode', name: 'VS Code', installed: false, connected: false, hasHooks: false, hook: null,
-      manual: `code --add-mcp '{"name":"troy","type":"stdio","command":"${BINARY}","args":["mcp"]}'` },
+      manual: `code --add-mcp '{"name":"troy","type":"stdio","command":"${inJSON(binary)}","args":["mcp"]}'` },
     { id: 'gemini', name: 'Gemini CLI', installed: false, connected: false, hasHooks: false, hook: null,
-      manual: `gemini mcp add --scope user troy ${BINARY} mcp` },
+      manual: `gemini mcp add --scope user troy ${binary} mcp` },
   ];
 }
 
-const HOOK_FILES = { 'claude-code': '~/.claude/settings.json', codex: '~/.codex/hooks.json' };
 const HOOK_NOTES = {
   'claude-code': 'Claude Code runs it when a session starts.',
   codex: 'Codex runs it only after you have reviewed and trusted it: /hooks in the CLI, Review hooks in the app.',
 };
 
-function connectClient(client) {
+function connectClient(client, system) {
+  const file = PLACES[system].files[client.id];
   if (!client.installed) {
     const tool = client.manual.split(' ')[0];
     throw new TroyError('invalid', `The command "${tool}" was not found. Install it, or run this yourself:\n${client.manual}`);
   }
-  if (client.manual === JSON_SNIPPET) {
+  if (client.manual.trim().startsWith('{')) {
     client.connected = true;
-    const file = client.id === 'cursor' ? '~/.cursor/mcp.json' : '~/Library/Application Support/Claude/claude_desktop_config.json';
     return `${client.name}: added "troy" to ${file}. Restart ${client.name} to load it.`;
   }
   let text = client.connected === true ? `${client.name}: the server "troy" is already registered.` : `${client.name}: registered the server "troy".`;
   client.connected = true;
   if (client.hasHooks) {
     text += client.hook
-      ? ` The session-start hook is already in ${HOOK_FILES[client.id]}. ${HOOK_NOTES[client.id]}`
-      : ` Added the session-start hook to ${HOOK_FILES[client.id]}. ${HOOK_NOTES[client.id]}`;
+      ? ` The session-start hook is already in ${file}. ${HOOK_NOTES[client.id]}`
+      : ` Added the session-start hook to ${file}. ${HOOK_NOTES[client.id]}`;
     client.hook = true;
   }
   return text;
 }
 
-function disconnectClient(client) {
+function disconnectClient(client, system) {
   if (client.connected !== true) throw new TroyError('notFound', `${client.name} has no server named "troy".`);
   client.connected = false;
   let text = `${client.name}: removed the server "troy".`;
   if (client.hasHooks && client.hook) {
     client.hook = false;
-    text += ` Removed the session-start hook from ${HOOK_FILES[client.id]}.`;
+    text += ` Removed the session-start hook from ${PLACES[system].files[client.id]}.`;
   }
   return text;
 }
@@ -146,10 +186,10 @@ This project keeps its tasks, decisions and findings in Troy, a local memory gra
 - Link what you save: \`parent\` for sub-tasks, \`links\` for depends_on, derived_from, supersedes, relates_to and conflicts_with.
 - Finish with \`troy_update {id, status: "done", append: "Outcome: ..."}\`.`;
 
-const GUIDE_HOOK = `{
+const guideHook = (system) => `{
   "hooks": {
     "SessionStart": [
-      { "hooks": [ { "type": "command", "command": "${BINARY} context --quiet", "timeout": 10 } ] }
+      { "hooks": [ { "type": "command", "command": "${inJSON(PLACES[system].binary)} context --quiet", "timeout": 10 } ] }
     ]
   }
 }`;
@@ -249,9 +289,11 @@ async function serveFile(response, root, relative, method, { policy = false } = 
  * directly, the command line below prints where it listens.
  */
 export async function startMock(given = {}) {
-  const config = { port: 4780, lang: 'en', empty: false, large: false, auth: false, token: null, slow: 0, ...given };
+  const config = { port: 4780, lang: 'en', empty: false, large: false, auth: false, token: null, slow: 0, os: 'darwin', usage: null, oldServer: false, ...given };
+  // Nothing was ever saved in an empty database, so no agent has started a usage log either.
+  config.usage ??= config.empty ? 'none' : config.oldServer ? 'old' : 'full';
   let store = buildStore(config);
-  let clients = makeClients();
+  let clients = makeClients(config.os);
   let token = config.token ?? randomBytes(16).toString('hex');
   const streams = new Set();
 
@@ -297,8 +339,8 @@ export async function startMock(given = {}) {
     // State
     if (route === 'GET meta' && parts.length === 1) {
       return ok({
-        version: version(), os: 'darwin', dbPath: '/Users/me/Library/Application Support/Troy/troy.db',
-        usageLogPath: '/Users/me/Library/Application Support/Troy/troy-usage.db', ftsAvailable: true, dataVersion: store.dataVersion,
+        version: version(), os: config.os, dbPath: PLACES[config.os].database, usageLogPath: PLACES[config.os].usage,
+        ftsAvailable: true, dataVersion: store.dataVersion,
       });
     }
     if (route === 'GET now' && parts.length === 1) return ok(store.now());
@@ -393,7 +435,11 @@ export async function startMock(given = {}) {
     if (route === 'GET graph' && parts.length === 1) return ok(store.graph(intParam(query.get('project'), 'project')));
 
     // Usage and cost: this mock has no usage log.
-    if (route === 'GET stats' && parts.length === 1) return ok({ exists: false });
+    if (route === 'GET stats' && parts.length === 1) {
+      const days = query.has('days') ? intParam(query.get('days'), 'days') : 7;
+      if (days == null || days < 1 || days > 90) throw new HttpError('invalid', 'days must be between 1 and 90 (the log keeps 90 days).');
+      return ok(mockStats({ days, store, mode: config.usage, log: PLACES[config.os].usage }));
+    }
 
     // Setup
     if (parts[0] === 'clients') {
@@ -401,12 +447,12 @@ export async function startMock(given = {}) {
       if (parts.length === 3 && method === 'POST') {
         const client = clients.find((item) => item.id === parts[1]);
         if (!client) throw new HttpError('notFound', `No client "${parts[1]}".`);
-        if (parts[2] === 'connect') return ok({ message: connectClient(client) });
-        if (parts[2] === 'disconnect') return ok({ message: disconnectClient(client) });
+        if (parts[2] === 'connect') return ok({ message: connectClient(client, config.os) });
+        if (parts[2] === 'disconnect') return ok({ message: disconnectClient(client, config.os) });
       }
     }
     if (route === 'GET guide' && parts.length === 1) {
-      return ok({ instructions: GUIDE_INSTRUCTIONS, hook: GUIDE_HOOK, allowRule: GUIDE_ALLOW_RULE });
+      return ok({ instructions: GUIDE_INSTRUCTIONS, hook: guideHook(config.os), allowRule: GUIDE_ALLOW_RULE });
     }
     if (route === 'POST demo' && parts.length === 1) {
       const body = await readBody(request);
@@ -446,14 +492,21 @@ export async function startMock(given = {}) {
       if (body.action === 'done') return sendJSON(response, 200, store.update(body.id, { status: 'done', append: body.append ?? undefined }, agent, { takeover: !!body.takeover }));
       if (body.action === 'update') return sendJSON(response, 200, store.update(body.id, body.patch ?? {}, agent, { takeover: !!body.takeover }));
       if (body.action === 'link') return sendJSON(response, 200, store.link(body.link, agent));
-      throw new HttpError('invalid', 'action is one of: save, claim, done, update, link.');
+      if (body.action === 'end') {
+        // The agent's session is over (the client was closed): what it claimed has nobody behind it.
+        store.endSession(agent);
+        return sendJSON(response, 200, { ended: agent });
+      }
+      throw new HttpError('invalid', 'action is one of: save, claim, done, update, link, end.');
     }
     if (url.pathname === '/__dev/reset' && request.method === 'POST') {
       // Start over with other fixtures: { fixture: "demo" | "large" | "empty", lang }.
       const previous = store.dataVersion;
-      store = buildStore({ lang: body.lang === 'ko' ? 'ko' : body.lang === 'en' ? 'en' : config.lang, empty: body.fixture === 'empty', large: body.fixture === 'large' });
+      store = buildStore({
+        lang: body.lang === 'ko' ? 'ko' : body.lang === 'en' ? 'en' : config.lang, empty: body.fixture === 'empty', large: body.fixture === 'large', oldServer: config.oldServer,
+      });
       store.dataVersion = previous + 1000;
-      clients = makeClients();
+      clients = makeClients(config.os);
       watch();
       changed();
       return sendJSON(response, 200, { dataVersion: store.dataVersion });
@@ -464,6 +517,13 @@ export async function startMock(given = {}) {
       token = randomBytes(16).toString('hex');
       for (const stream of streams) stream.end();
       return sendJSON(response, 200, { url: `${origin()}/?t=${token}` });
+    }
+    if (url.pathname === '/__dev/usage' && request.method === 'POST') {
+      // What /api/stats answers from now on: { mode: "full" | "old" | "quiet" | "none" }.
+      if (!USAGE_MODES.includes(body.mode)) throw new HttpError('invalid', `mode is one of: ${USAGE_MODES.join(', ')}.`);
+      config.usage = body.mode;
+      changed();
+      return sendJSON(response, 200, { usage: config.usage });
     }
     if (url.pathname === '/__dev/state') {
       return sendJSON(response, 200, {
@@ -556,7 +616,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     process.exit(2);
   }
   if (config.help) {
-    console.log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1, 17).map((line) => line.replace(/^\/\/ ?/, '')).join('\n'));
+    console.log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1, 21).map((line) => line.replace(/^\/\/ ?/, '')).join('\n'));
     process.exit(0);
   }
   const mock = await startMock(config);

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { buildModel, selectVisible, sharedPaths } from '../../assets/js/graph/model.js';
+import { buildModel, holderOf, selectVisible, sharedPaths } from '../../assets/js/graph/model.js';
 import { fixture, link, record } from './helpers.mjs';
 
 const stateOf = (model, id) => model.byId.get(id).state;
@@ -139,7 +139,7 @@ test('the demo project: who is in progress, who waits, what collides', () => {
   assert.equal(stateOf(model, 18), 'dropped');
   assert.deepEqual(model.byId.get(7).conflicts, [8]);
   assert.deepEqual(model.byId.get(6).collisions, [{ id: 10, paths: ['App/Sync/ConflictResolver.swift'] }]);
-  assert.deepEqual(model.byId.get(1).progress, { total: 5, done: 1, doing: 2, blocked: 1, ready: 1, other: 0, dropped: 0 });
+  assert.deepEqual(model.byId.get(1).progress, { total: 5, done: 1, doing: 2, stopped: 0, blocked: 1, ready: 1, other: 0, dropped: 0 });
   assert.equal(model.byId.get(15).top, 14);
 });
 
@@ -163,11 +163,49 @@ test('containment: the first parent link decides, progress counts every level, a
   assert.equal(model.byId.get(5).parent, 7);
   assert.deepEqual(model.byId.get(5).parents, [7, 1]);
   assert.equal(model.byId.get(5).top, 7);
-  assert.deepEqual(model.byId.get(1).progress, { total: 3, done: 1, doing: 1, blocked: 0, ready: 1, other: 0, dropped: 1 });
-  assert.deepEqual(model.byId.get(2).progress, { total: 2, done: 1, doing: 1, blocked: 0, ready: 0, other: 0, dropped: 0 });
+  assert.deepEqual(model.byId.get(1).progress, { total: 3, done: 1, doing: 1, stopped: 0, blocked: 0, ready: 1, other: 0, dropped: 1 });
+  assert.deepEqual(model.byId.get(2).progress, { total: 2, done: 1, doing: 1, stopped: 0, blocked: 0, ready: 0, other: 0, dropped: 0 });
   assert.equal(model.byId.get(3).progress, null);
   assert.equal(model.byId.get(8).parent, null, 'the loop is cut at its smallest id');
   assert.equal(model.byId.get(9).top, 8);
+});
+
+test('who holds a claim: live, ended, or unknown, which is also what an older server means', () => {
+  assert.equal(holderOf(record(1, { status: 'doing', holder: 'live' })), 'live');
+  assert.equal(holderOf(record(1, { status: 'doing', holder: 'ended' })), 'ended');
+  assert.equal(holderOf(record(1, { status: 'doing', holder: 'unknown' })), 'unknown');
+  assert.equal(holderOf(record(1, { status: 'doing' })), 'unknown', 'no field at all: a server from before it existed');
+  assert.equal(holderOf(record(1, { status: 'doing', holder: null })), 'unknown');
+  assert.equal(holderOf(record(1, { status: 'doing', holder: 'later' })), 'unknown', 'a value this module does not know');
+  assert.equal(holderOf(record(1, { status: 'open', holder: 'live' })), null, 'only a record in progress has a holder');
+  assert.equal(holderOf(record(1, { status: 'done' })), null);
+});
+
+test('a claim whose session ended has stopped: not in progress, not colliding, counted apart, still on the map', () => {
+  const records = [
+    record(1), // the parent
+    record(2, { status: 'doing', assignee: 'claude-code/a3f', holder: 'live', claimedAt: 5_000, paths: ['src/sync'] }),
+    record(3, { status: 'doing', assignee: 'codex/7c1', holder: 'ended', claimedAt: 1_000, paths: ['src/sync/merge.ts'] }),
+    record(4, { status: 'doing', assignee: 'app', claimedAt: 3_000, paths: ['src/sync/queue.ts'] }), // no holder: an older server
+    record(5, { status: 'doing', assignee: 'codex/e04', holder: 'ended', claimedAt: 2_000 }),
+    record(6), // waits on 3
+  ];
+  const links = [link(2, 'part_of', 1), link(3, 'part_of', 1), link(4, 'part_of', 1), link(5, 'part_of', 1), link(6, 'part_of', 1), link(6, 'depends_on', 3)];
+  const model = buildModel(records, links);
+  assert.deepEqual([2, 3, 4, 5].map((id) => stateOf(model, id)), ['doing', 'stopped', 'doing', 'stopped']);
+  assert.deepEqual([2, 3, 4, 5].map((id) => model.byId.get(id).holder), ['live', 'ended', 'unknown', 'ended']);
+  assert.equal(model.byId.get(1).holder, null);
+  assert.deepEqual(model.inProgress, [4, 2], 'only live and unknown claims, oldest first');
+  assert.deepEqual(model.stopped, [3, 5], 'the ended ones apart, oldest first');
+  // Nobody is at the ended claim, so its files collide with nothing; the live and the unknown one do.
+  assert.deepEqual(model.byId.get(3).collisions, []);
+  assert.deepEqual(model.byId.get(2).collisions, [{ id: 4, paths: ['src/sync/queue.ts'] }]);
+  assert.deepEqual(model.byId.get(1).progress, { total: 5, done: 0, doing: 2, stopped: 2, blocked: 1, ready: 0, other: 0, dropped: 0 });
+  // Stopped work is unfinished: what waits on it still waits, and it stays on the map like any claim.
+  assert.equal(stateOf(model, 6), 'blocked');
+  assert.ok(model.byId.get(3).active && !model.byId.get(3).finished);
+  const shown = selectVisible(model, {});
+  assert.ok(shown.visible.has(3) && shown.visible.has(5));
 });
 
 test('the home project is the one most records belong to', () => {

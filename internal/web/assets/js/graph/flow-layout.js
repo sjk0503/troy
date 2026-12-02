@@ -368,7 +368,7 @@ export function layoutFlow(model, selection, options = {}) {
 
   // Fill the cells, in id order to start with; a header comes first in its cell.
   const usedRanks = new Set();
-  const stateOrder = { doing: 0, blocked: 1, ready: 2, open: 3, done: 4, superseded: 5, dropped: 6 };
+  const stateOrder = { doing: 0, stopped: 1, blocked: 2, ready: 3, open: 4, done: 5, superseded: 6, dropped: 7 };
   for (const id of ids) {
     const item = items.get(id);
     const strip = item.strip;

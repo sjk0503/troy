@@ -11,7 +11,7 @@ import { onSignedOut } from './api.js';
 import { setDrawing, invalidate, invalidateLayer, drawNow } from './render.js';
 import { remember, remembered } from './storage.js';
 import { drawLayer, dialogIsOpen, menuIsOpen, toast } from './layer.js';
-import { Sidebar, Topbar, LiveStrip } from './shell.js';
+import { Sidebar, Topbar, LiveStrip, claimedWork } from './shell.js';
 import { NowView } from './views/now.js';
 import { RecordsView, focusRecordsSearch } from './views/records.js';
 import { SettingsView } from './views/settings.js';
@@ -54,7 +54,7 @@ function View(route, every) {
     return GraphView(route);
   }
   if (route.view === 'settings') return SettingsView(route);
-  if (route.view === 'insights') return InsightsView();
+  if (route.view === 'insights') return InsightsView(route);
   return h('div', { class: 'placeholder', key: 'home' });
 }
 
@@ -86,7 +86,8 @@ function Page() {
     }
   }
 
-  const doing = now.data?.doing.length ?? 0;
+  // The number in the tab is what is in progress now: work whose session ended does not count.
+  const doing = claimedWork(now.data).live.length;
   const place = route.view === 'settings' ? L('Settings', '설정')
     : route.view === 'insights' ? L('Insights', '인사이트')
       : route.project == null ? L('All projects', '모든 프로젝트')

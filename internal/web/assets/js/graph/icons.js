@@ -33,6 +33,11 @@ const SHAPES = {
     ['M8 2.2a5.8 5.8 0 1 0 0 11.6A5.8 5.8 0 0 0 8 2.2z', 'stroke'],
     ['M8 2.2a5.8 5.8 0 0 1 0 11.6z', 'fill'],
   ],
+  // Claimed, but the session behind the claim has ended: paused.
+  stopped: [
+    ['M8 2.2a5.8 5.8 0 1 0 0 11.6A5.8 5.8 0 0 0 8 2.2z', 'stroke'],
+    ['M6.4 5.7v4.6M9.6 5.7v4.6', 'stroke'],
+  ],
   ready: [
     ['M8 2.2a5.8 5.8 0 1 0 0 11.6A5.8 5.8 0 0 0 8 2.2z', 'stroke'],
     ['M6.7 5.4l4 2.6-4 2.6z', 'fill'],
@@ -92,6 +97,8 @@ const SHAPES = {
     ['M2.5 2.5l11 11', 'stroke'],
   ],
   check: [['M3.4 8.4l3 3 6.2-6.8', 'stroke']],
+  chevronDown: [['M3.6 6l4.4 4.4L12.4 6', 'stroke']],
+  chevronRight: [['M6 3.6l4.4 4.4L6 12.4', 'stroke']],
 };
 
 /** An icon element. `name` is a kind, a status or one of the control names above. */

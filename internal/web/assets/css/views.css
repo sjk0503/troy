@@ -178,6 +178,21 @@
   gap: 12px;
 }
 
+/* The same cards packed by height: columns of equal width, each card as tall as what it says. */
+.doing-columns {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.doing-column {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
 .doing-card {
   position: relative;
   display: flex;
@@ -431,6 +446,97 @@
   margin-top: 2px;
 }
 
+/* Work whose session has ended: apart from what is in progress, at rest, nothing blue. */
+
+.ended-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 14px;
+  margin-bottom: 8px;
+}
+
+.ended-head .section-head {
+  flex: none;
+  margin-bottom: 0;
+}
+
+.ended-lead {
+  flex: 1 1 420px;
+  max-width: 96ch;
+  color: var(--text-3);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+.ended-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.ended-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 42px;
+  padding: 6px 10px 6px 12px;
+}
+
+.ended-row + .ended-row {
+  border-top: 1px solid var(--border);
+}
+
+.ended-row.is-selected {
+  background: var(--accent-soft);
+}
+
+.ended-link {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+  color: var(--text-2);
+}
+
+.ended-link:hover .row-title {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.ended-project {
+  flex: none;
+  max-width: 18ch;
+  overflow: hidden;
+  color: var(--text-3);
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ended-who {
+  display: inline-flex;
+  align-items: baseline;
+  flex: none;
+  gap: 8px;
+  color: var(--text-3);
+  font-size: var(--text-sm);
+}
+
+/* Whoever held it is named, without the colour of someone at work. */
+.ended-who .agent,
+.ended-who .agent .agent-client {
+  color: var(--text-2);
+  font-weight: 500;
+}
+
+.ended-since {
+  white-space: nowrap;
+}
+
 .doing-group + .doing-group {
   margin-top: 18px;
 }
@@ -487,6 +593,11 @@
 
   .now-header {
     flex-direction: column;
+  }
+
+  .ended-project,
+  .ended-since {
+    display: none;
   }
 }
 
@@ -789,6 +900,10 @@
   white-space: nowrap;
 }
 
+.stat-ended {
+  color: var(--text-3);
+}
+
 .stat-danger {
   color: var(--danger);
   font-weight: 600;
@@ -1079,6 +1194,13 @@
   gap: 10px;
   max-width: 55%;
   min-width: 0;
+}
+
+/* Claimed by a session that is gone: named, without the colour of someone at work. */
+.record-row.is-ended .record-side .agent,
+.record-row.is-ended .record-side .agent .agent-client {
+  color: var(--text-3);
+  font-weight: 500;
 }
 
 .record-row.is-doing .record-side .agent {
@@ -1570,15 +1692,7 @@
   font-size: var(--text-lg);
 }
 
-.insights {
-  display: grid;
-  place-items: center;
-  min-height: 100%;
-}
-
-.insights .code-chip {
-  align-self: center;
-}
+/* Insights: see the MARK below. */
 
 .offline-bar {
   display: flex;
@@ -1592,4 +1706,710 @@
 
 .offline-bar .icon {
   color: var(--danger);
+}
+
+/* MARK: Insights */
+
+/*
+ * What Troy costs, and whether it is used. The chrome stays neutral: none of these numbers
+ * is a status, so nothing here takes a status colour. The two measures of use are the
+ * largest numbers on the page; the cost is plain cards and one table above them.
+ */
+
+.insights {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  max-width: 1200px;
+  padding: 22px 24px 56px;
+}
+
+.insights .empty .code-chip {
+  align-self: center;
+  max-width: 100%;
+}
+
+.insights .empty .code-chip code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.usage-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 24px;
+}
+
+.usage-head-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.usage-heading {
+  font-size: var(--text-2xl);
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+
+.usage-lead {
+  max-width: 82ch;
+  color: var(--text-2);
+  font-size: var(--text-md);
+  line-height: 1.6;
+  text-wrap: pretty;
+}
+
+.usage-lead strong {
+  color: var(--text);
+  font-weight: 650;
+}
+
+.usage-period {
+  flex: none;
+  margin-top: 2px;
+}
+
+.usage-tokens-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: 100%;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+.usage-tokens-note .icon {
+  flex: none;
+  margin-top: 1px;
+  color: var(--text-3);
+}
+
+/* Part headings: what it costs, whether it is used, around it. */
+.usage-part {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.usage-part-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  margin-top: 10px;
+}
+
+.usage-part-title {
+  font-size: var(--text-xl);
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.usage-part-lead {
+  color: var(--text-3);
+  font-size: var(--text-md);
+}
+
+.usage-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: stretch;
+  gap: 12px;
+}
+
+.usage-row.is-three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.usage-row.is-single {
+  grid-template-columns: minmax(0, 560px);
+}
+
+@container view (max-width: 1040px) {
+  .usage-row.is-three {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container view (max-width: 720px) {
+  .usage-row,
+  .usage-row.is-three {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .usage-head {
+    flex-direction: column;
+    gap: 12px;
+  }
+}
+
+/* A card: a title with its period, the main figure, facts, and one sentence on why. */
+.usage-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  padding: 16px 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.usage-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 12px;
+}
+
+.usage-title {
+  font-size: var(--text-lg);
+  font-weight: 650;
+}
+
+.usage-caption {
+  color: var(--text-3);
+  font-size: var(--text-sm);
+}
+
+.usage-figure {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+}
+
+.usage-number {
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.usage-unit {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  color: var(--text-2);
+  font-size: var(--text-md);
+}
+
+.usage-unit-note,
+.usage-exact {
+  color: var(--text-3);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-facts {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--border);
+}
+
+.usage-fact {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: var(--text-md);
+}
+
+.usage-fact-label {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  color: var(--text);
+}
+
+.usage-fact-hint {
+  color: var(--text-3);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.usage-fact-value {
+  display: inline-flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.usage-fact-value .usage-exact {
+  font-weight: 400;
+}
+
+.usage-say {
+  margin-top: auto;
+  color: var(--text-2);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+
+.usage-missing {
+  color: var(--text-3);
+  line-height: 1.55;
+}
+
+.usage-note {
+  color: var(--text-3);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+/* The calls, one tool to a row. */
+.usage-table-wrap {
+  overflow-x: auto;
+  margin: 0 -4px;
+}
+
+.usage-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-md);
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-table th,
+.usage-table td {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.usage-table thead th {
+  padding-top: 0;
+  color: var(--text-3);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  vertical-align: bottom;
+}
+
+.usage-table .is-number {
+  text-align: right;
+}
+
+.usage-th-unit {
+  display: block;
+  color: var(--text-3);
+  font-size: var(--text-xs);
+  font-weight: 500;
+}
+
+.usage-th-unit:empty {
+  display: none;
+}
+
+.usage-table tbody th {
+  font-weight: 500;
+}
+
+.usage-table tbody th code {
+  font-size: var(--text-sm);
+}
+
+.usage-table td.has-errors {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.usage-table tfoot th,
+.usage-table tfoot td {
+  border-bottom: none;
+  font-weight: 650;
+}
+
+/* Everything together, split by where it came from. */
+.usage-total {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.usage-total-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 16px;
+}
+
+.usage-total-label {
+  color: var(--text-2);
+  font-size: var(--text-md);
+  font-weight: 550;
+}
+
+.usage-total-number {
+  font-size: var(--text-xl);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-stack {
+  display: flex;
+  overflow: hidden;
+  height: 12px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+}
+
+.usage-stack-part + .usage-stack-part {
+  border-left: 2px solid var(--surface);
+}
+
+/* Four greys from dark to light: parts of one thing, none of them a status. */
+.part-fixed { background: var(--text); }
+.part-hook { background: var(--text-2); }
+.part-results { background: var(--text-3); }
+.part-arguments { background: var(--border-strong); }
+
+.usage-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+  font-size: var(--text-sm);
+}
+
+.usage-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.usage-swatch {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+
+.usage-legend-name {
+  color: var(--text);
+}
+
+.usage-legend-value {
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+/* A share as a thin bar. */
+.usage-bar {
+  display: block;
+  overflow: hidden;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-3);
+}
+
+.usage-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--text-2);
+}
+
+/* MARK: Is it used: the centre of the page */
+
+.use {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 10px;
+  padding: 22px 22px 24px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-1);
+}
+
+.use-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.use-title {
+  font-size: var(--text-xl);
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.use-lead {
+  color: var(--text-2);
+  font-size: var(--text-md);
+  line-height: 1.55;
+}
+
+.use-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+@container view (max-width: 760px) {
+  .use-cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.use-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 18px 20px;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+
+.use-label {
+  color: var(--text-2);
+  font-size: var(--text-md);
+  font-weight: 650;
+}
+
+.use-figure {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 14px;
+}
+
+.use-percent {
+  font-size: 48px;
+  font-weight: 750;
+  line-height: 1;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+
+.use-fraction {
+  color: var(--text);
+  font-size: var(--text-lg);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.use-card .usage-bar {
+  height: 8px;
+  background: var(--surface-3);
+}
+
+.use-card .usage-bar-fill {
+  background: var(--accent);
+}
+
+.use-sentence {
+  color: var(--text);
+  font-size: var(--text-md);
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+
+.use-low {
+  color: var(--text-3);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+.use-card.is-unknown {
+  border: 1px dashed var(--border-strong);
+  background: transparent;
+}
+
+.use-unknown {
+  color: var(--text-2);
+  line-height: 1.55;
+}
+
+/* MARK: Sessions, coordination, growth, days */
+
+.usage-shares {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.usage-share {
+  display: grid;
+  grid-template-columns: minmax(70px, 34%) minmax(40px, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  font-size: var(--text-md);
+}
+
+.usage-share-name {
+  overflow: hidden;
+  font-family: var(--mono);
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.usage-share-value {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.usage-share-value .usage-exact {
+  min-width: 3.2em;
+  font-weight: 400;
+  text-align: right;
+}
+
+.usage-kinds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.usage-kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px 0 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-chart {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: 120px auto;
+  column-gap: 10px;
+  row-gap: 6px;
+}
+
+.usage-chart-scale {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  color: var(--text-3);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.usage-chart-bars {
+  width: 100%;
+  height: 120px;
+  border-top: 1px dashed var(--border);
+  border-bottom: 1px solid var(--border-strong);
+}
+
+.usage-chart-bar {
+  fill: var(--text-2);
+}
+
+.usage-chart-bar:hover {
+  fill: var(--text);
+}
+
+.usage-chart-bar.is-empty {
+  fill: var(--border-strong);
+}
+
+.usage-chart-days {
+  display: flex;
+  grid-column: 2;
+  justify-content: space-between;
+  color: var(--text-3);
+  font-size: var(--text-xs);
+}
+
+/* How to read this, and the command line. */
+.usage-guide {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 18px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius);
+}
+
+.usage-guide-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-2);
+  font-size: var(--text-md);
+  font-weight: 650;
+}
+
+.usage-guide-list {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 20px;
+  list-style: none;
+}
+
+@container view (max-width: 900px) {
+  .usage-guide-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.usage-guide-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--text-2);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+}
+
+.usage-guide-item strong {
+  color: var(--text);
+  font-weight: 650;
+}
+
+.usage-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-3);
+  font-size: var(--text-sm);
+}
+
+.usage-foot .btn {
+  font-family: var(--mono);
 }

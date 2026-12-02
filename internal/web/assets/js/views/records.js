@@ -12,7 +12,7 @@ import { currentRoute, navigate, withRoute, KINDS, STATES, formatRoute } from '.
 import { blockedIds, displayState } from '../model.js';
 import { count as formatCount } from '../format.js';
 import {
-  agent, ageLabel, button, emptyState, kindIcon, kindPlural, loadError, recordId, skeleton, staleMark, stateGlyph, stateHint,
+  agent, endedMark, ageLabel, button, emptyState, kindIcon, kindPlural, loadError, recordId, skeleton, staleMark, stateGlyph, stateHint,
   stateName, tagChip, titleLine,
 } from '../components.js';
 import { openMenu } from '../layer.js';
@@ -71,7 +71,8 @@ function recordRow(record, state, route, { snippet = null, showProject = false }
   h('span', { class: 'record-side' },
     record.isSuperseded && h('span', { class: 'pill' }, stateName('superseded')),
     record.status === 'doing' && agent(record.assignee, { glyph: false }),
-    record.stale && staleMark(),
+    // A claim whose session is gone says so; only a claim that may still be held is called stale.
+    state === 'ended' ? endedMark() : record.stale && staleMark(),
     firstTag && h('span', { class: 'record-tags', title: record.tags.map((tag) => '#' + tag).join(' ') },
       tagChip(firstTag), record.tags.length > 1 && h('span', { class: 'record-tags-more' }, `+${record.tags.length - 1}`)),
     showProject && h('span', { class: 'record-project' }, projectName(record.projectId)),
@@ -230,7 +231,8 @@ export function RecordsView(route) {
           key: kind, label: kindPlural(kind), count: kindCounts[kind], on: route.kinds.includes(kind), glyph: kindIcon(kind),
           onClick: () => setRoute({ kinds: toggled(route.kinds, kind) }),
         }))),
-        h('div', { class: 'chip-group', role: 'group', 'aria-label': L('State', '상태') }, STATES.map((state) => chip({
+        // "Session ended" is offered only when there is such a record, or when it is chosen.
+        h('div', { class: 'chip-group', role: 'group', 'aria-label': L('State', '상태') }, STATES.filter((state) => state !== 'ended' || stateCounts.ended > 0 || route.states.includes('ended')).map((state) => chip({
           key: state, label: stateName(state), count: stateCounts[state], on: route.states.includes(state), glyph: stateGlyph(state, { label: false }),
           title: stateHint(state), onClick: () => setRoute({ states: toggled(route.states, state) }),
         }))),

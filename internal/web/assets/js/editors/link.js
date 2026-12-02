@@ -11,7 +11,7 @@ import { refresh } from '../state.js';
 import { invalidateLayer } from '../render.js';
 import { LINK_GROUPS, linkRequest } from '../model.js';
 import { closeDialog, openDialog, toast } from '../layer.js';
-import { button, kindIcon, recordId, stateGlyph, titleLine } from '../components.js';
+import { button, kindIcon, recordGlyph, recordId, titleLine } from '../components.js';
 import { linkMeaning, linkPhrase, linkSentence } from '../relations.js';
 import { projectName } from '../shell.js';
 
@@ -130,7 +130,7 @@ export function addLink(record) {
       invalidateLayer();
     },
   },
-  stateGlyph(item.status === 'open' ? 'open' : item.status, { stale: item.stale }),
+  recordGlyph(item),
   kindIcon(item.kind),
   titleLine(item, { class: 'pick-title' }),
   everywhere && item.projectId !== record.projectId && h('span', { class: 'pick-project' }, projectName(item.projectId)),
@@ -163,7 +163,7 @@ export function addLink(record) {
         h('label', { class: 'field-label', for: 'link-search' }, L('1. The other record', '1. 연결할 기록')),
         other
           ? h('div', { class: 'picked' },
-            stateGlyph(other.status === 'open' ? 'open' : other.status), kindIcon(other.kind),
+            recordGlyph(other), kindIcon(other.kind),
             titleLine(other, { class: 'picked-title' }), recordId(other.id),
             button(L('Change', '바꾸기'), {
               small: true, onClick: () => {

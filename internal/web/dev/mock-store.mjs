@@ -295,6 +295,10 @@ export class Store {
     this.dataVersion = 1;
     this.listeners = new Set();
     this.derived = null;
+    /** Agent labels whose session has ended: what they still hold is held by nobody now. */
+    this.endedSessions = new Set();
+    /** False answers as a server from before `holder` existed: the field is left out. */
+    this.sendsHolder = true;
   }
 
   /** Runs `work` with the clock set to `moment`: for seeding records that are days old. */
@@ -340,6 +344,27 @@ export class Store {
     return row;
   }
 
+  /**
+   * Whether the session that claimed a record is still there: "live", "ended" or "unknown"
+   * (claimed in the app or on the command line, where there is no session to watch). null
+   * unless the record is in progress.
+   */
+  holderOf(row) {
+    if (row.status !== 'doing') return null;
+    if (row.session) return row.session;
+    if (row.assignee == null || !row.assignee.includes('/')) return 'unknown';
+    return this.endedSessions.has(row.assignee) ? 'ended' : 'live';
+  }
+
+  /** The session of `agent` is over. What it claimed stays claimed, with nobody behind it. */
+  endSession(agent) {
+    this.endedSessions.add(agent);
+    for (const row of this.records) {
+      if (row.assignee === agent) row.session = null;
+    }
+    this.touch();
+  }
+
   summary(row) {
     const { superseded, linkCount } = this.facts();
     return {
@@ -356,6 +381,7 @@ export class Store {
       assignee: row.status === 'doing' ? row.assignee : null,
       claimedAt: row.status === 'doing' ? row.claimedAt : null,
       stale: row.status === 'doing' && row.claimedAt != null && this.clock() - row.claimedAt > Limits.staleClaimHours * 3_600_000,
+      ...(this.sendsHolder ? { holder: this.holderOf(row) } : {}),
       isSuperseded: superseded.has(row.id),
       linkCount: linkCount.get(row.id) ?? 0,
       createdAt: row.createdAt,
@@ -665,6 +691,7 @@ export class Store {
     // Validate the links before anything is stored, as one transaction would.
     for (const link of wanted) this.row(link.to);
     const claim = status === 'doing';
+    if (claim) this.endedSessions.delete(agent);
     const row = {
       id: this.nextId.record++, projectId: draft.projectId, kind: draft.kind, status, title, body, tags, paths,
       source: agent, assignee: claim ? agent : null, claimedAt: claim ? now : null, rev: 1,
@@ -759,10 +786,14 @@ export class Store {
         if (row.assignee !== agent) before.assignee = row.assignee ?? undefined;
         next.assignee = agent;
         next.claimedAt = now;
+        // Whoever claims is there: a label seen again is a session that runs.
+        this.endedSessions.delete(agent);
+        row.session = null;
       } else if (clears) {
         if (row.assignee != null) before.assignee = row.assignee;
         next.assignee = null;
         next.claimedAt = null;
+        row.session = null;
       }
     }
 
@@ -1136,8 +1167,10 @@ const pick = (value, lang) => (value != null && typeof value === 'object' && !Ar
  * come later, because links are made once every record exists.
  *
  * Record fields: key, kind, status, title, body, tags, paths, by, parent, links
- * ([{ to, relation, note }]), created / updated / claimed (how long ago, as "3d"), holder,
- * and steps ([{ ago, by, patch }]): changes replayed after creation, so the record has a history.
+ * ([{ to, relation, note }]), created / updated / claimed (how long ago, as "3d"), holder
+ * (who holds it, when not `by`), session ("live", "ended" or "unknown": whether the session
+ * that claimed it is still there), and steps ([{ ago, by, patch }]): changes replayed after
+ * creation, so the record has a history.
  */
 export function seedProject(store, fixture, { lang = 'en', now = store.clock() } = {}) {
   const name = pick(fixture.name, lang);
@@ -1199,6 +1232,7 @@ export function seedProject(store, fixture, { lang = 'en', now = store.clock() }
     const row = store.row(id);
     if (item.holder && row.status === 'doing') row.assignee = item.holder;
     if (item.claimed && row.status === 'doing') row.claimedAt = now - span(item.claimed);
+    if (item.session && row.status === 'doing') row.session = item.session;
     if (item.updated) row.updatedAt = now - span(item.updated);
     else if ((item.steps ?? []).length === 0) {
       // Finished work was touched again when it was closed; the rest sits where it was made.

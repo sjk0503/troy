@@ -141,6 +141,9 @@
 }
 
 .status-option.is-on.status-doing { color: var(--status-doing); }
+/* In progress by its status, with nobody behind it: chosen, in the colour of things at rest. */
+.status-option.is-on.status-doing.is-ended,
+.status-option.is-on.status-doing.is-ended .st { color: var(--text-2); }
 .status-option.is-on.status-done { color: var(--status-done); }
 .status-option.is-on.status-doing .st { color: var(--status-doing); }
 .status-option.is-on.status-done .st { color: var(--status-done); }
@@ -174,8 +177,41 @@
   font-weight: 600;
 }
 
-.holder.is-stale .agent {
+.holder.is-stale .agent,
+.holder.is-ended .agent,
+.holder.is-ended .agent .agent-client {
   color: var(--text-2);
+}
+
+.holder .release {
+  margin-left: auto;
+}
+
+/* A claim whose session is gone: who held it, and the ways on, in one calm box. */
+.holder-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: -4px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+
+.holder-box .holder {
+  margin-top: 0;
+}
+
+.holder-since {
+  color: var(--text-3);
+  font-size: var(--text-sm);
+}
+
+.holder-hint {
+  color: var(--text-2);
+  font-size: var(--text-sm);
+  line-height: 1.5;
 }
 
 .advisories {

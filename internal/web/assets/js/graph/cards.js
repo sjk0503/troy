@@ -3,7 +3,7 @@
 
 import { headlineOf } from './headline.js';
 import { icon } from './icons.js';
-import { doingCountText, kindName, progressShort, progressText, stateName, stateSentence, staleHint, staleText, waitsOnText } from './text.js';
+import { doingCountText, kindName, progressDetail, progressShort, stateName, stateSentence, staleHint, staleText, stoppedCountText, stoppedHint, waitsOnText } from './text.js';
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -26,7 +26,7 @@ export function cardSignature(node, placed, ctx) {
     r.status === 'doing' && r.claimedAt != null ? ctx.formatAge(r.claimedAt) : '',
     Boolean(r.stale),
     node.waiting ? node.waitsOn : [],
-    node.progress ? [node.progress.done, node.progress.total, node.progress.doing, node.progress.blocked, node.progress.ready] : null,
+    node.progress ? [node.progress.done, node.progress.total, node.progress.doing, node.progress.stopped, node.progress.blocked, node.progress.ready] : null,
     node.conflicts.length,
     node.collisions.map((c) => c.id),
     r.projectId !== ctx.homeProject ? ctx.projectLabel(r.projectId) : '',
@@ -38,6 +38,11 @@ export function cardSignature(node, placed, ctx) {
 
 function holdsWork(node) {
   return Boolean(node.progress && node.progress.total > 0);
+}
+
+/** Claimed: in progress, or stopped because the session that claimed it ended. The card names the holder. */
+function isClaimed(node) {
+  return node.state === 'doing' || node.state === 'stopped';
 }
 
 /** Class names that carry the status, the kind and the role of a card. */
@@ -75,6 +80,7 @@ export function fillCard(card, node, placed, ctx) {
     return;
   }
 
+  // Only work that someone is doing right now pulses.
   if (node.state === 'doing') card.appendChild(el('span', 'tg-node-halo'));
 
   const top = el('div', 'tg-node-top');
@@ -101,8 +107,10 @@ export function fillCard(card, node, placed, ctx) {
     const status = el('span', `tg-status tg-status--${ownState}`);
     status.appendChild(icon(ownState));
     let words;
-    if (ownState === 'doing') words = r.assignee || stateName(L, 'doing');
-    else if (ownState === 'blocked') {
+    if (ownState === 'doing' || ownState === 'stopped') {
+      words = r.assignee || stateName(L, ownState);
+      if (ownState === 'stopped') status.title = stoppedHint(L);
+    } else if (ownState === 'blocked') {
       // A parent also has to say how far its parts are: the short form leaves room for that.
       words = parent ? node.waitsOn.map((id) => `#${id}`).slice(0, 2).join(' ') + (node.waitsOn.length > 2 ? ` +${node.waitsOn.length - 2}` : '') : waitsOnText(L, node.waitsOn);
       status.title = waitsOnText(L, node.waitsOn);
@@ -115,31 +123,47 @@ export function fillCard(card, node, placed, ctx) {
     const status = el('span', 'tg-status tg-status--parts');
     status.appendChild(icon('parts'));
     status.appendChild(el('span', 'tg-status-text', progressShort(L, node.progress)));
-    status.title = progressText(L, node.progress);
+    status.title = progressDetail(L, node.progress);
     meta.appendChild(status);
   }
 
-  if (node.state === 'doing') {
+  const claimed = isClaimed(node);
+  if (claimed) {
     if (r.claimedAt != null) meta.appendChild(el('span', 'tg-meta-age', formatAge(r.claimedAt)));
-    if (r.stale) {
+    // A claim whose session ended says so; "stale" is only a guess for claims nobody can check.
+    if (node.state === 'doing' && r.stale) {
       const flag = el('span', 'tg-flag tg-flag--stale');
       flag.appendChild(icon('stale'));
       flag.appendChild(el('span', '', staleText(L)));
       flag.title = staleHint(L);
       meta.appendChild(flag);
     }
+    // The centre card has room for the words in its strip; a small card carries them on its upper edge.
+    if (node.state === 'stopped' && center) {
+      const flag = el('span', 'tg-flag tg-flag--ended', stateName(L, 'stopped'));
+      flag.title = stoppedHint(L);
+      meta.appendChild(flag);
+    }
   }
   if (parent) {
     if (ownState) {
       const progress = el('span', 'tg-meta-progress', `${node.progress.done}/${node.progress.total}`);
-      progress.title = progressText(L, node.progress);
+      progress.title = progressDetail(L, node.progress);
       meta.appendChild(progress);
     }
-    if (node.progress.doing > 0 && node.state !== 'doing') {
+    // What its parts are up to: in progress now, and stopped because a session ended, each on its own.
+    if (node.progress.doing > 0 && !claimed) {
       const doing = el('span', 'tg-meta-doing');
       doing.appendChild(el('span', 'tg-meta-doing-dot'));
       doing.appendChild(el('span', '', doingCountText(L, node.progress.doing)));
       meta.appendChild(doing);
+    }
+    if (node.progress.stopped > 0 && !claimed) {
+      const stopped = el('span', 'tg-meta-stopped');
+      stopped.appendChild(icon('stopped'));
+      stopped.appendChild(el('span', '', String(node.progress.stopped)));
+      stopped.title = stoppedCountText(L, node.progress.stopped);
+      meta.appendChild(stopped);
     }
   }
   if (r.projectId !== ctx.homeProject) {
@@ -163,7 +187,7 @@ export function fillCard(card, node, placed, ctx) {
 
   if (node.progress && node.progress.total > 0) {
     const bar = el('div', 'tg-node-bar');
-    for (const [key, count] of [['done', node.progress.done], ['doing', node.progress.doing], ['blocked', node.progress.blocked], ['ready', node.progress.ready]]) {
+    for (const [key, count] of [['done', node.progress.done], ['doing', node.progress.doing], ['stopped', node.progress.stopped], ['blocked', node.progress.blocked], ['ready', node.progress.ready]]) {
       if (!count) continue;
       const part = el('i', `tg-node-bar-${key}`);
       part.style.width = `${(count / node.progress.total) * 100}%`;
@@ -172,12 +196,19 @@ export function fillCard(card, node, placed, ctx) {
     card.appendChild(bar);
   }
 
-  // In progress, yet something it needs is not finished: an hourglass where the amber edge arrives.
-  if (node.state === 'doing' && node.waiting) {
+  // Claimed, yet something it needs is not finished: an hourglass where the amber edge arrives.
+  if (claimed && node.waiting) {
     const wait = el('span', 'tg-node-wait');
     wait.appendChild(icon('blocked'));
     wait.title = waitsOnText(L, node.waitsOn);
     card.appendChild(wait);
+  }
+
+  // Stopped because the session that claimed it ended: said in words, on the card's upper edge.
+  if (node.state === 'stopped' && !center) {
+    const ended = el('span', 'tg-node-ended', stateName(L, 'stopped'));
+    ended.title = stoppedHint(L);
+    card.appendChild(ended);
   }
 
   if (node.conflicts.length || node.collisions.length) {

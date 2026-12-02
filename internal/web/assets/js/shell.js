@@ -11,7 +11,8 @@ import { currentRoute, formatRoute, navigate, viewRoute, VIEWS } from './router.
 import { remember, remembered } from './storage.js';
 import { themePreference, setTheme } from './theme.js';
 import { openMenu } from './layer.js';
-import { agent, agentName, stateGlyph, staleMark, iconButton, counted } from './components.js';
+import { agent, agentName, stateGlyph, stateHint, stateName, staleMark, iconButton, counted } from './components.js';
+import { hasEnded } from './model.js';
 import { projectHref, projectRecordRoute, recordsHref } from './actions.js';
 import { openPalette } from './palette.js';
 import { newRecord } from './editors/record.js';
@@ -37,20 +38,39 @@ export function projectName(id) {
   return findProject(id)?.project.name ?? `#${id}`;
 }
 
+/**
+ * What is claimed across the active projects, told apart by who is behind the claim: `live`
+ * is in progress now, `ended` is work whose session is gone, so nobody is working on it.
+ * Each is a list of `{ record, projectName }`, oldest claim first. `liveIn` and `endedIn`
+ * count them for one project. Everything that says "in progress" counts `live` only.
+ */
+export function claimedWork(now = query('/api/now').data) {
+  const live = [];
+  const ended = [];
+  for (const item of now?.doing ?? []) (hasEnded(item.record) ? ended : live).push(item);
+  const countIn = (list) => (projectId) => list.reduce((sum, item) => sum + (item.record.projectId === projectId ? 1 : 0), 0);
+  return { known: now != null, live, ended, liveIn: countIn(live), endedIn: countIn(ended) };
+}
+
 // MARK: Sidebar
 
 let showArchived = remembered('archived') === '1';
 
-function projectRow(summary, route) {
+function projectRow(summary, route, work) {
   const { project, stats } = summary;
   const current = VIEWS.includes(route.view) && route.project === project.id;
   const archived = project.status === 'archived';
-  const quiet = stats.doing === 0 && stats.openTasks === 0;
+  // An archived project is not in the list of what is going on: its own count has to do.
+  const doing = work.known && !archived ? work.liveIn(project.id) : stats.doing;
+  const ended = work.known && !archived ? work.endedIn(project.id) : 0;
+  const quiet = doing === 0 && ended === 0 && stats.openTasks === 0;
   return h('div', { class: cx('project-row', current && 'is-current', archived && 'is-archived'), key: `p${project.id}` },
     h('a', { class: 'project-link', href: projectHref(project.id, route), 'aria-current': current ? 'page' : null, title: project.name },
       h('span', { class: 'project-name' }, archived && icon('archive', { size: 13 }), h('span', { class: 'project-name-text' }, project.name)),
       h('span', { class: 'project-meta' },
-        stats.doing > 0 && h('span', { class: 'project-doing' }, stateGlyph('doing', { label: false }), L(`${stats.doing} in progress`, `진행 중 ${stats.doing}`)),
+        doing > 0 && h('span', { class: 'project-doing' }, stateGlyph('doing', { label: false }), L(`${doing} in progress`, `진행 중 ${doing}`)),
+        // Only where nothing is in progress: otherwise the row says too much.
+        doing === 0 && ended > 0 && h('span', { class: 'project-ended', title: stateHint('ended') }, stateGlyph('ended', { label: false }), `${stateName('ended')} ${ended}`),
         stats.openTasks > 0 && h('span', { class: 'project-open', title: L('Tasks that are open', '아직 시작하지 않은 할 일') }, L(`${stats.openTasks} to do`, `할 일 ${stats.openTasks}`)),
         quiet && h('span', { class: 'project-quiet' }, stats.lastActivity != null ? L(`active ${ago(stats.lastActivity)}`, `${ago(stats.lastActivity)} 활동`) : L('no records yet', '기록 없음')))),
     h('button', {
@@ -68,7 +88,8 @@ export function Sidebar(route) {
   const active = activeProjects();
   const every = everyProject();
   const archived = (every ?? []).filter((item) => item.project.status === 'archived');
-  const doing = query('/api/now').data?.doing.length ?? 0;
+  const work = claimedWork();
+  const doing = work.live.length;
   const allCurrent = VIEWS.includes(route.view) && route.project == null;
   const view = VIEWS.includes(route.view) ? route.view : 'now';
 
@@ -92,7 +113,7 @@ export function Sidebar(route) {
         ? h('div', { class: 'nav-loading' })
         : active.length === 0
           ? h('p', { class: 'nav-empty' }, L('No projects yet. An agent creates one with its first save.', '아직 프로젝트가 없습니다. 에이전트가 처음 저장할 때 만들어집니다.'))
-          : active.map((summary) => projectRow(summary, route)),
+          : active.map((summary) => projectRow(summary, route, work)),
       archived.length > 0 && h('button', {
         class: 'nav-quiet', type: 'button', 'aria-expanded': String(showArchived),
         onClick: () => {
@@ -101,10 +122,10 @@ export function Sidebar(route) {
           invalidate();
         },
       }, icon(showArchived ? 'chevronDown' : 'chevronRight', { size: 12 }), L(`Archived (${archived.length})`, `보관된 프로젝트 (${archived.length})`)),
-      showArchived && archived.map((summary) => projectRow(summary, route))),
+      showArchived && archived.map((summary) => projectRow(summary, route, work))),
     h('nav', { class: 'sidebar-foot', 'aria-label': L('More', '기타') },
       h('a', { class: cx('nav-item', route.view === 'insights' && 'is-current'), href: '#/insights', 'aria-current': route.view === 'insights' ? 'page' : null },
-        icon('insights'), h('span', { class: 'nav-label' }, L('Insights', '인사이트')), h('span', { class: 'soon' }, L('soon', '준비 중'))),
+        icon('insights'), h('span', { class: 'nav-label' }, L('Insights', '인사이트'))),
       h('a', { class: cx('nav-item', route.view === 'settings' && 'is-current'), href: '#/settings', 'aria-current': route.view === 'settings' ? 'page' : null },
         icon('settings'), h('span', { class: 'nav-label' }, L('Settings', '설정')))));
 }
@@ -260,17 +281,49 @@ function readyHint(route, now) {
       L(`${overview.ready.length - shown.length} more`, `${overview.ready.length - shown.length}개 더`)));
 }
 
+/** A menu of records, under their project's name when they come from more than one. */
+function workMenu(items, heading = null) {
+  const menu = heading ? [{ heading }] : [];
+  const several = new Set(items.map((item) => item.record.projectId)).size > 1;
+  let last = null;
+  for (const item of [...items].sort((a, b) => a.projectName.localeCompare(b.projectName))) {
+    if (several && item.projectName !== last) {
+      menu.push({ heading: item.projectName });
+      last = item.projectName;
+    }
+    menu.push({
+      label: item.record.headline,
+      hint: `${agentName(item.record.assignee)} ${item.record.claimedAt != null ? age(item.record.claimedAt) : ''}`.trim(),
+      onSelect: () => navigate(projectRecordRoute(item.record, currentRoute())),
+    });
+  }
+  return menu;
+}
+
+/** Work whose session has ended: one calm button that lists it. Nothing here pulses. */
+function endedNote(ended) {
+  if (ended.length === 0) return null;
+  return h('button', {
+    class: 'strip-ended', type: 'button', 'aria-haspopup': 'menu', title: stateHint('ended'),
+    onClick: (event) => openMenu(event.currentTarget,
+      workMenu(ended, L('Claimed, but the session is gone: nobody is working on these now', '맡았던 세션이 끝나 지금은 아무도 작업하지 않습니다')),
+      { align: 'end', width: 380 }),
+  }, stateGlyph('ended', { label: false }), h('span', null, `${stateName('ended')} ${ended.length}`), icon('chevronDown', { size: 12 }));
+}
+
 export function LiveStrip(route) {
   const now = query('/api/now');
   if (now.data === undefined) return h('section', { class: 'strip is-loading', 'aria-label': L('In progress now', '지금 진행 중') });
-  const doing = now.data.doing;
   const projects = now.data.projects;
   if (projects.length === 0) return null;
+  // In progress now is what has a session behind it; work whose session ended is named apart.
+  const { live: doing, ended } = claimedWork(now.data);
 
   if (doing.length === 0) {
     return h('section', { class: 'strip is-idle', 'aria-label': L('In progress now', '지금 진행 중') },
       h('div', { class: 'strip-label' }, h('span', { class: 'st st-idle' }, h('span', { class: 'st-ring' })),
         h('span', null, L('Nothing is in progress right now.', '지금 진행 중인 작업이 없습니다.'))),
+      endedNote(ended),
       readyHint(route, now));
   }
 
@@ -287,23 +340,9 @@ export function LiveStrip(route) {
       hidden > 0 && h('button', {
         class: 'strip-more', type: 'button', 'aria-haspopup': 'menu',
         title: L(`Show all ${doing.length} records in progress`, `진행 중인 기록 ${doing.length}개 모두 보기`),
-        onClick: (event) => {
-          const items = [];
-          let last = null;
-          for (const item of [...doing].sort((a, b) => a.projectName.localeCompare(b.projectName))) {
-            if (item.projectName !== last) {
-              items.push({ heading: item.projectName });
-              last = item.projectName;
-            }
-            items.push({
-              label: item.record.headline,
-              hint: `${agentName(item.record.assignee)} ${item.record.claimedAt != null ? age(item.record.claimedAt) : ''}`.trim(),
-              onSelect: () => navigate(projectRecordRoute(item.record, currentRoute())),
-            });
-          }
-          openMenu(event.currentTarget, items, { align: 'end', width: 380 });
-        },
-      }, L(`+${hidden} more`, `+${hidden}개 더`), icon('chevronDown', { size: 12 }))));
+        onClick: (event) => openMenu(event.currentTarget, workMenu(doing), { align: 'end', width: 380 }),
+      }, L(`+${hidden} more`, `+${hidden}개 더`), icon('chevronDown', { size: 12 }))),
+    endedNote(ended));
 }
 
 /** For the summary line under "All projects". */

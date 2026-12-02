@@ -23,6 +23,8 @@ export function stateName(L, state) {
   switch (state) {
     case 'doing':
       return L('In progress', '진행 중');
+    case 'stopped':
+      return L('Session ended', '세션 종료');
     case 'ready':
       return L('Can start now', '바로 시작 가능');
     case 'blocked':
@@ -51,6 +53,14 @@ export function progressText(L, progress) {
   return L(`${progress.done} of ${progress.total} done`, `${progress.total}개 중 ${progress.done}개 완료`);
 }
 
+/** The same with what is in progress now and what stopped when its session ended, each counted apart. */
+export function progressDetail(L, progress) {
+  const parts = [progressText(L, progress)];
+  if (progress.doing > 0) parts.push(doingCountText(L, progress.doing));
+  if (progress.stopped > 0) parts.push(stoppedCountText(L, progress.stopped));
+  return parts.join(', ');
+}
+
 /** The same in the few characters a card has room for. */
 export function progressShort(L, progress) {
   return L(`${progress.done}/${progress.total} done`, `${progress.done}/${progress.total} 완료`);
@@ -58,6 +68,15 @@ export function progressShort(L, progress) {
 
 export function doingCountText(L, count) {
   return L(`${count} in progress`, `진행 중 ${count}`);
+}
+
+export function stoppedCountText(L, count) {
+  return L(`${count} stopped (session ended)`, `세션 종료로 멈춤 ${count}`);
+}
+
+/** What "session ended" means, for a tooltip. */
+export function stoppedHint(L) {
+  return L('The session that claimed this has ended. Nobody is working on it now.', '이 기록을 맡은 세션이 끝났습니다. 지금은 아무도 작업하지 않습니다.');
 }
 
 export function staleText(L) {
@@ -77,6 +96,12 @@ export function stateSentence(L, node, formatAge) {
       const since = record.claimedAt != null ? formatAge(record.claimedAt) : '';
       const text = since ? L(`In progress by ${who}, ${since}`, `${who} 진행 중, ${since}`) : L(`In progress by ${who}`, `${who} 진행 중`);
       return record.stale ? `${text} (${staleText(L)})` : text;
+    }
+    case 'stopped': {
+      const who = record.assignee || L('someone', '누군가');
+      const since = record.claimedAt != null ? formatAge(record.claimedAt) : '';
+      const claim = since ? L(`Claimed by ${who}, ${since}`, `${who} 담당, ${since}`) : L(`Claimed by ${who}`, `${who} 담당`);
+      return `${stateName(L, 'stopped')}. ${claim}. ${stoppedHint(L)}`;
     }
     case 'blocked':
       return waitsOnText(L, node.waitsOn);

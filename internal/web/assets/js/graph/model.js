@@ -19,6 +19,19 @@ function statusClosed(status) {
   return status === 'done' || status === 'dropped';
 }
 
+/**
+ * Who is behind a record that is in progress:
+ *   "live"    the session that claimed it is still running;
+ *   "ended"   that session is gone, so nobody is working on it right now;
+ *   "unknown" claimed by the app, the command line or a session Troy cannot see.
+ * Null unless the status is doing. A server from before the field existed sends nothing,
+ * which reads as "unknown".
+ */
+export function holderOf(record) {
+  if (!record || record.status !== 'doing') return null;
+  return record.holder === 'live' || record.holder === 'ended' ? record.holder : 'unknown';
+}
+
 /** Two record paths overlap when they are equal or one is a folder that contains the other. */
 export function pathsOverlap(a, b) {
   return a === b || b.startsWith(a + '/') || a.startsWith(b + '/');
@@ -53,9 +66,10 @@ export function buildModel(records, links) {
     const node = {
       id: record.id,
       record,
-      state: 'open', // doing | blocked | ready | open | done | dropped | superseded
+      state: 'open', // doing | stopped | blocked | ready | open | done | dropped | superseded
+      holder: null, // live | ended | unknown while the status is doing (see holderOf)
       finished: false, // done, dropped or replaced by another record
-      active: false, // work that is open or in progress
+      active: false, // work that is open or claimed: always on the map
       waiting: false, // has a prerequisite that is not finished
       waitsOn: [], // ids of prerequisites that are not finished
       unblocks: [], // ids of unfinished records that wait on this one while it is unfinished
@@ -131,7 +145,10 @@ export function buildModel(records, links) {
     const { status, kind } = node.record;
     const superseded = Boolean(node.record.isSuperseded) || replaced.has(node.id);
     node.waiting = node.waitsOn.length > 0 && !statusClosed(status);
-    if (status === 'doing') node.state = 'doing';
+    node.holder = holderOf(node.record);
+    // Claimed, but the session behind the claim is gone: the status still says doing, the
+    // work has stopped. Only a claim with someone behind it counts as in progress.
+    if (status === 'doing') node.state = node.holder === 'ended' ? 'stopped' : 'doing';
     else if (superseded) node.state = 'superseded';
     else if (status === 'dropped') node.state = 'dropped';
     else if (status === 'done') node.state = 'done';
@@ -154,7 +171,8 @@ export function buildModel(records, links) {
   }
 
   // Two agents in progress on overlapping files. Not a link: derived, like the overview does.
-  const doing = nodes.filter((node) => node.record.status === 'doing');
+  // Work whose session ended is in nobody's hands, so it collides with nothing right now.
+  const doing = nodes.filter((node) => node.state === 'doing');
   for (let i = 0; i < doing.length; i++) {
     for (let j = i + 1; j < doing.length; j++) {
       const a = doing[i];
@@ -235,7 +253,7 @@ export function buildModel(records, links) {
   // Progress of everything a record contains, however deep.
   const deepestFirst = [...nodes].sort((a, b) => b.depth - a.depth || a.id - b.id);
   const tally = new Map();
-  const empty = () => ({ total: 0, done: 0, doing: 0, blocked: 0, ready: 0, other: 0, dropped: 0 });
+  const empty = () => ({ total: 0, done: 0, doing: 0, stopped: 0, blocked: 0, ready: 0, other: 0, dropped: 0 });
   for (const node of deepestFirst) {
     if (node.children.length && !tally.has(node.id)) tally.set(node.id, empty());
     if (node.parent == null) continue;
@@ -246,6 +264,7 @@ export function buildModel(records, links) {
       into.total += 1;
       if (node.state === 'done') into.done += 1;
       else if (node.state === 'doing') into.doing += 1;
+      else if (node.state === 'stopped') into.stopped += 1;
       else if (node.state === 'blocked') into.blocked += 1;
       else if (node.state === 'ready') into.ready += 1;
       else into.other += 1;
@@ -267,13 +286,13 @@ export function buildModel(records, links) {
     }
   }
 
-  // In progress, oldest claim first: the order the rest of the app lists them in.
-  const inProgress = doing
-    .slice()
-    .sort((a, b) => (a.record.claimedAt ?? a.record.updatedAt ?? 0) - (b.record.claimedAt ?? b.record.updatedAt ?? 0) || a.id - b.id)
-    .map((node) => node.id);
+  // In progress, oldest claim first: the order the rest of the app lists them in. The records
+  // whose session ended are listed apart, in the same order.
+  const byClaim = (a, b) => (a.record.claimedAt ?? a.record.updatedAt ?? 0) - (b.record.claimedAt ?? b.record.updatedAt ?? 0) || a.id - b.id;
+  const inProgress = doing.slice().sort(byClaim).map((node) => node.id);
+  const stopped = nodes.filter((node) => node.state === 'stopped').sort(byClaim).map((node) => node.id);
 
-  return { nodes, byId, edges, inProgress, homeProject, linkCount: edges.filter((edge) => edge.linkId != null).length };
+  return { nodes, byId, edges, inProgress, stopped, homeProject, linkCount: edges.filter((edge) => edge.linkId != null).length };
 }
 
 /** The record at the other end of an edge. */

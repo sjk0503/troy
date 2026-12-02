@@ -5,7 +5,8 @@ import { h, cx } from './dom.js';
 import { icon } from './icons.js';
 import { L } from './i18n.js';
 import { age, ago, timestamp, agentParts, lasting } from './format.js';
-import { titleParts } from './model.js';
+import { hasEnded, titleParts } from './model.js';
+import { releaseClaim } from './actions.js';
 
 // MARK: Names
 
@@ -31,10 +32,11 @@ export function kindPlural(kind) {
   }
 }
 
-/** The name of a display state: the four statuses, plus 'ready', 'blocked' and 'superseded'. */
+/** The name of a display state: the four statuses, plus 'ended', 'ready', 'blocked' and 'superseded'. */
 export function stateName(state) {
   switch (state) {
     case 'doing': return L('In progress', '진행 중');
+    case 'ended': return L('Session ended', '세션 종료');
     case 'ready': return L('Can start now', '바로 시작 가능');
     case 'blocked': return L('Waiting', '대기');
     case 'open': return L('Open', '열림');
@@ -49,6 +51,7 @@ export function stateName(state) {
 export function stateHint(state) {
   switch (state) {
     case 'doing': return L('Someone is working on it now.', '지금 누군가 작업하고 있습니다.');
+    case 'ended': return L('Claimed, but the session that claimed it is gone. Nobody is working on it now.', '맡았던 세션이 끝났습니다. 지금은 아무도 작업하지 않습니다.');
     case 'ready': return L('An open task that waits on nothing.', '기다리는 것이 없는 할 일입니다.');
     case 'blocked': return L('Waits on work that is not finished.', '아직 끝나지 않은 작업을 기다립니다.');
     case 'open': return L('Current, and nobody is working on it.', '유효하지만 작업 중인 사람은 없습니다.');
@@ -62,9 +65,10 @@ export function stateHint(state) {
 // MARK: Glyphs
 
 /**
- * The status glyph: a pulsing blue point for work in progress, a teal point for a task that
- * can start, an amber hourglass for a blocked one, a grey ring for open, a green check for
- * done, a grey cross for dropped. The same everywhere.
+ * The status glyph: a pulsing blue point for work in progress, a grey pause for work whose
+ * session has ended, a teal point for a task that can start, an amber hourglass for a blocked
+ * one, a grey ring for open, a green check for done, a grey cross for dropped. The same
+ * everywhere.
  */
 export function stateGlyph(state, { stale = false, label = true } = {}) {
   const title = label ? stateName(state) : null;
@@ -72,6 +76,8 @@ export function stateGlyph(state, { stale = false, label = true } = {}) {
   switch (state) {
     case 'doing':
       return h('span', { class: cx('st st-doing', stale && 'is-stale'), ...common }, h('span', { class: 'st-dot' }));
+    case 'ended':
+      return h('span', { class: 'st st-ended', ...common }, icon('ended', { size: 14 }));
     case 'ready':
       return h('span', { class: 'st st-ready', ...common }, h('span', { class: 'st-dot' }));
     case 'blocked':
@@ -90,6 +96,21 @@ export function stateGlyph(state, { stale = false, label = true } = {}) {
 /** The status as glyph and word. */
 export function stateBadge(state, options = {}) {
   return h('span', { class: `state-badge state-${state}` }, stateGlyph(state, { ...options, label: false }), h('span', null, stateName(state)));
+}
+
+/**
+ * The state a record shows where its links are not known (search results, linked records):
+ * a status, 'ended' for work whose session is gone, 'superseded' for a replaced record.
+ */
+export function plainState(record) {
+  if (hasEnded(record)) return 'ended';
+  if (record.status === 'open') return record.isSuperseded ? 'superseded' : 'open';
+  return record.status;
+}
+
+/** The glyph of a record by what is known from the record alone. */
+export function recordGlyph(record, { label = true } = {}) {
+  return stateGlyph(plainState(record), { stale: record.stale, label });
 }
 
 /** The kind as its small icon, in the kind's quiet tint. `tile` puts it on a soft square. */
@@ -147,6 +168,33 @@ export function staleMark() {
     class: 'stale-mark',
     title: L('Claimed more than 24 hours ago. It may have been abandoned.', '맡은 지 24시간이 넘었습니다. 멈춰 있을 수 있습니다.'),
   }, icon('clock', { size: 12 }), L('stale', '멈춘 듯'));
+}
+
+/** The calm mark of a claim whose session is gone. */
+export function endedMark() {
+  return h('span', { class: 'ended-mark', title: stateHint('ended') }, icon('ended', { size: 12 }), L('session ended', '세션 종료'));
+}
+
+/** In a sentence, after the name of whoever holds a record: says so when their session is gone. */
+export function holderNote(record) {
+  return hasEnded(record) ? L(', session ended', ', 세션 종료') : '';
+}
+
+/**
+ * Ends a claim with one click: the record is open again and any agent can start it. Offered
+ * where a claim is stale or its session is gone.
+ */
+export function releaseButton(record) {
+  return h('button', {
+    class: 'btn small release', type: 'button',
+    title: L('Set it back to open, so it shows with the tasks that can start', '열림 상태로 되돌려 바로 시작할 수 있는 할 일로 보이게 합니다'),
+    onClick: (event) => {
+      // Inside a link or a row: releasing must not also open the record.
+      event.preventDefault();
+      event.stopPropagation();
+      releaseClaim(record);
+    },
+  }, icon('release', { size: 14 }), h('span', { class: 'btn-label' }, L('Release', '담당 해제')));
 }
 
 // MARK: Small parts

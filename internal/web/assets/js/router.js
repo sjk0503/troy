@@ -6,14 +6,19 @@
 //   #/p/3/graph?mode=focus&focus=42 the graph around record 42
 //   #/p/3/records?q=sync&kind=task,decision&status=doing,ready&tag=ui&sup=1&sort=created
 //   #/settings/clients              settings, scrolled to a section
-//   #/insights
+//   #/insights?days=30              what Troy costs and whether it is used, over 7, 30 or 90 days
 //
 // parseRoute and formatRoute are pure; the rest talks to the browser.
 
 export const VIEWS = ['now', 'graph', 'records'];
 export const KINDS = ['task', 'decision', 'note', 'result', 'prompt'];
-/** What a record's state looks like in lists: the four statuses, with open tasks told apart. */
-export const STATES = ['doing', 'ready', 'blocked', 'open', 'done', 'dropped'];
+/**
+ * What a record's state looks like in lists: the four statuses, with open tasks told apart,
+ * and work whose session has ended told apart from work in progress now.
+ */
+export const STATES = ['doing', 'ended', 'ready', 'blocked', 'open', 'done', 'dropped'];
+/** The periods the Insights page offers, in days. */
+export const PERIODS = [7, 30, 90];
 
 function positiveInt(text) {
   if (text == null || !/^[0-9]{1,15}$/.test(String(text))) return null;
@@ -49,6 +54,7 @@ function decode(part) {
  * @property {boolean} [superseded]
  * @property {'updated'|'created'} [sort]
  * @property {string|null} [section]   settings only
+ * @property {number} [days]           insights only: 7, 30 or 90
  */
 
 /** @returns {Route} */
@@ -66,7 +72,10 @@ export function parseRoute(hash) {
     const section = parts[1] && /^[a-z-]{1,24}$/.test(parts[1]) ? parts[1] : null;
     return { view: 'settings', project: null, record: null, section };
   }
-  if (parts[0] === 'insights') return { view: 'insights', project: null, record: null };
+  if (parts[0] === 'insights') {
+    const days = Number(query.get('days'));
+    return { view: 'insights', project: null, record: null, days: PERIODS.includes(days) ? days : PERIODS[0] };
+  }
 
   let project = null;
   let rest;
@@ -99,7 +108,7 @@ export function parseRoute(hash) {
 export function formatRoute(route) {
   if (!route || route.view === 'home') return '#/';
   if (route.view === 'settings') return route.section ? `#/settings/${route.section}` : '#/settings';
-  if (route.view === 'insights') return '#/insights';
+  if (route.view === 'insights') return route.days && route.days !== PERIODS[0] && PERIODS.includes(route.days) ? `#/insights?days=${route.days}` : '#/insights';
   const scope = route.project ? `p/${route.project}` : 'all';
   const query = new URLSearchParams();
   if (route.view === 'graph') {

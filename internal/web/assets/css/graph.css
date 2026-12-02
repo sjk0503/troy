@@ -832,6 +832,90 @@
   animation: none;
 }
 
+/*
+ * Claimed, but the session behind the claim has ended: nobody is at it. The card keeps the
+ * shape of a claim (the strip that names the holder) so it is found where the work was, but
+ * at rest: grey, no glow, no pulse, nothing blue and nothing red.
+ */
+.tg-node.is-stopped {
+  border: 1.5px solid var(--text-3);
+  background: var(--graph-node);
+  box-shadow: var(--shadow-1);
+}
+
+.tg-node.is-stopped .tg-node-meta {
+  height: 22px;
+  margin: 0 -10px -7px;
+  padding: 0 9px;
+  border-top: 1px solid var(--border);
+  border-radius: 0 0 calc(var(--radius) - 2px) calc(var(--radius) - 2px);
+  background: var(--surface-3);
+  color: var(--text-2);
+}
+
+.tg-node.is-stopped .tg-node-meta .tg-meta-age {
+  color: var(--text-2);
+}
+
+.tg-node--center.is-stopped .tg-node-meta {
+  height: 28px;
+  margin: auto -14px -10px;
+  padding: 0 13px;
+}
+
+.tg-status--stopped {
+  color: var(--text-2);
+  font-weight: 650;
+}
+
+/* "Session ended" in words, astride the card's upper edge where the eye meets it first. */
+.tg-node-ended {
+  position: absolute;
+  top: -8px;
+  left: 16px;
+  height: 16px;
+  padding: 0 7px;
+  border: 1px solid var(--text-3);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 10.5px;
+  font-weight: 650;
+  line-height: 14px;
+  white-space: nowrap;
+  box-shadow: 0 0 0 2px var(--graph-bg);
+}
+
+.tg-node.is-waiting .tg-node-ended {
+  left: 20px;
+}
+
+.tg-flag--ended {
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  color: var(--text-2);
+  font-weight: 650;
+}
+
+/* A parent's parts that stopped when their session ended: a count beside the ones in progress. */
+.tg-meta-stopped {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.tg-meta-stopped .tg-icon {
+  width: 11px;
+  height: 11px;
+}
+
+.tg-node-bar-stopped {
+  background: repeating-linear-gradient(90deg, var(--text-3) 0 3px, transparent 3px 5px);
+}
+
 .tg-node.is-ready {
   box-shadow: inset 3px 0 0 var(--status-ready), var(--shadow-1);
 }
@@ -1323,6 +1407,11 @@
 .tg-tiny .tg-node.is-blocked {
   background: var(--status-blocked-soft);
   border-color: var(--status-blocked);
+}
+
+.tg-tiny .tg-node.is-stopped {
+  background: var(--surface-3);
+  border-color: var(--text-3);
 }
 
 .tg-tiny .tg-node.is-doing {

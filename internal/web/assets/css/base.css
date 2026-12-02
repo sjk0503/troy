@@ -430,6 +430,8 @@ kbd {
 .st-open { color: var(--status-open); }
 .st-done { color: var(--status-done); }
 .st-dropped, .st-superseded { color: var(--status-dropped); }
+/* Work whose session is gone: the colour of things at rest, never the blue of work going on. */
+.st-ended { color: var(--text-3); }
 .st-idle { color: var(--text-3); }
 
 .state-badge {
@@ -447,6 +449,7 @@ kbd {
 .state-open { color: var(--status-open); }
 .state-done { color: var(--status-done); }
 .state-dropped, .state-superseded { color: var(--status-dropped); }
+.state-ended { color: var(--text-2); }
 
 /* MARK: Kinds: an icon each, with a quiet tint */
 
@@ -598,6 +601,21 @@ button.tag:hover {
   flex: none;
   color: var(--text-3);
   font-size: var(--text-sm);
+}
+
+.ended-mark {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 3px;
+  height: 18px;
+  padding: 0 7px 0 5px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-3);
+  color: var(--text-2);
+  font-size: var(--text-xs);
+  font-weight: 650;
+  white-space: nowrap;
 }
 
 .stale-mark {

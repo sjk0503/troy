@@ -189,6 +189,14 @@
   white-space: nowrap;
 }
 
+.project-ended {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: -3px;
+  color: var(--text-3);
+}
+
 .project-doing {
   display: inline-flex;
   align-items: center;
@@ -558,6 +566,30 @@
 .strip-more:hover {
   background: var(--surface-2);
   color: var(--text);
+}
+
+/* Work whose session ended: named at the end of the strip, quieter than anything in progress. */
+.strip-ended {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px 0 6px;
+  border-radius: var(--radius-pill);
+  color: var(--text-3);
+  font-size: var(--text-sm);
+  font-weight: 550;
+  white-space: nowrap;
+}
+
+.strip-ended:hover {
+  background: var(--surface-2);
+  color: var(--text-2);
+}
+
+.strip.is-idle .strip-ended {
+  margin-left: -4px;
 }
 
 .strip.is-idle .strip-label {

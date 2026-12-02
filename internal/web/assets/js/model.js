@@ -8,6 +8,40 @@ export function isFinished(status) {
   return status === 'done' || status === 'dropped';
 }
 
+// MARK: Who is behind a record in progress
+
+/**
+ * Whether the session that claimed a record is still there: 'live', 'ended' or 'unknown',
+ * and null for a record that is not in progress. A server from before the field existed
+ * sends nothing, which is 'unknown': the claim counts, and nothing says its session is gone.
+ */
+export function holderOf(record) {
+  if (!record || record.status !== 'doing') return null;
+  return record.holder === 'live' || record.holder === 'ended' ? record.holder : 'unknown';
+}
+
+/** In progress by a session that is gone: nobody is working on it right now. */
+export function hasEnded(record) {
+  return holderOf(record) === 'ended';
+}
+
+/** In progress now: claimed, and nothing says the session behind the claim is gone. */
+export function isLive(record) {
+  const holder = holderOf(record);
+  return holder === 'live' || holder === 'unknown';
+}
+
+/** Splits records in progress into those worked on now and those whose session has ended. */
+export function byHolder(records) {
+  const live = [];
+  const ended = [];
+  for (const record of records ?? []) {
+    if (hasEnded(record)) ended.push(record);
+    else if (isLive(record)) live.push(record);
+  }
+  return { live, ended };
+}
+
 // MARK: What a record's state looks like
 
 /**
@@ -29,11 +63,13 @@ export function blockedIds(records, links) {
 }
 
 /**
- * How a record is shown: 'doing', 'ready', 'blocked', 'open', 'done' or 'dropped'.
- * An open task is 'ready' or 'blocked' once the links are known (`blocked` is a Set of ids);
- * until then, and for anything that is not a task, open is just 'open'.
+ * How a record is shown: 'doing', 'ended', 'ready', 'blocked', 'open', 'done' or 'dropped'.
+ * 'ended' is a record in progress whose session is gone. An open task is 'ready' or 'blocked'
+ * once the links are known (`blocked` is a Set of ids); until then, and for anything that is
+ * not a task, open is just 'open'.
  */
 export function displayState(record, blocked = null) {
+  if (hasEnded(record)) return 'ended';
   if (record.status !== 'open') return record.status;
   if (record.kind !== 'task' || !blocked) return 'open';
   if (blocked.has(record.id)) return 'blocked';
@@ -68,6 +104,29 @@ export function titleParts(record) {
   const clause = CLAUSE_BREAK.test(tail);
   const rest = clause ? tail.replace(/^(?:: | - |; |\. |, | )/, '') : tail.trimStart();
   return { head, tail, rest, clause };
+}
+
+// MARK: Packing cards
+
+/**
+ * Puts cards of different heights into `count` columns of equal width: each card, in order,
+ * goes to the column that is shortest so far (the leftmost on a tie). The first cards stay
+ * in the top row from left to right, and no column ends much lower than the others.
+ * `heightOf(item)` is the card's height; `gap` is the space between two cards.
+ * @returns {Array<Array>} the items of each column, top to bottom
+ */
+export function packColumns(items, count, heightOf, gap = 0) {
+  const columns = Array.from({ length: Math.max(1, count) }, () => []);
+  const heights = columns.map(() => 0);
+  for (const item of items) {
+    let target = 0;
+    for (let index = 1; index < heights.length; index += 1) {
+      if (heights[index] < heights[target] - 0.5) target = index;
+    }
+    columns[target].push(item);
+    heights[target] += Math.max(0, Number(heightOf(item)) || 0) + gap;
+  }
+  return columns;
 }
 
 // MARK: Links seen from one record

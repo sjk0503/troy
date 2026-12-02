@@ -345,6 +345,10 @@ func TestHelper_AFragmentIsFoundWithoutCaseAndAccents(t *testing.T) {
 		{"\u0e01\u0e48\u0e32", "\u0e01\u0e48\u0e32", true, "Thai: with its tone mark"},
 		{"\ud55c\uae00 \ud504\ub85c\uc81d\ud2b8", "\uae00 \ud504", true, "Hangul syllables as they are"},
 		{"\ud55c\uae00", "\ud558", false, "a Hangul syllable is not found by the one without its final consonant"},
+		{"\u1112\u1161\u11ab\u1100\u1173\u11af", "\ud55c\uae00", true, "Hangul: the name as separate jamo, the fragment as syllables"},
+		{"\ud55c\uae00 \ud504\ub85c\uc81d\ud2b8", "\u1100\u1173\u11af", true, "Hangul: the name as syllables, the fragment as separate jamo"},
+		{"\ud558\u11ab\uae00", "\ud55c", true, "Hangul: a syllable followed by its final consonant as a jamo of its own"},
+		{"\u1112\u1161\u11ab\u1100\u1173\u11af", "\u1112\u1161", false, "Hangul as jamo: still not found by the syllable without its final consonant"},
 	} {
 		got := strings.Contains(foldForMatching(test.name), foldForMatching(test.fragment))
 		expect(t, got == test.found, "%s: %q in %q is %v, folded %q in %q", test.why, test.fragment, test.name, got,

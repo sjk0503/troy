@@ -12,8 +12,9 @@
 // as the project map. Above is what it belongs to, below is what it contains. The two corners
 // on top hold what is merely connected: no order, no arrows.
 
+import { displayWidth } from './headline.js';
 import { otherEnd } from './model.js';
-import { curveBetween, uprightCurve } from './routing.js';
+import { curveBetween, elbowCurve, uprightCurve } from './routing.js';
 
 export const FOCUS_METRICS = Object.freeze({
   centerW: 348,
@@ -21,6 +22,7 @@ export const FOCUS_METRICS = Object.freeze({
   nodeW: 228,
   nodeH: 68,
   noteH: 20, // a link's note, under the card it belongs to
+  noteLineH: 16, // what a second line of that note adds
   sideGap: 128,
   rowGap: 12,
   captionH: 30,
@@ -36,7 +38,14 @@ export const FOCUS_METRICS = Object.freeze({
   hopH: 28,
   hopGap: 56,
   hopCap: 2, // per neighbour; the rest is a count
+  zoneExit: 22, // a corner box is left this far above its lower edge, on the side that faces the record
+  zoneEntry: 24, // and its line arrives this far from the corner of the record
 });
+
+// The line under a neighbour is set small: about this many pixels for a Latin letter, twice
+// that for a Hangul syllable (the units of headline.js).
+const NOTE_UNIT = 5.7;
+const NOTE_LABEL = 15; // units kept for the words that name a further relation, with their sign
 
 /** Group keys in the order a neighbour with several relations is filed: the first one wins. */
 export const FOCUS_GROUPS = [
@@ -65,7 +74,7 @@ const SIDE = {
   related: 'topRight',
 };
 
-const STATE_ORDER = { doing: 0, blocked: 1, ready: 2, open: 3, done: 4, superseded: 5, dropped: 6 };
+const STATE_ORDER = { doing: 0, stopped: 1, blocked: 2, ready: 3, open: 4, done: 5, superseded: 6, dropped: 7 };
 
 /** The group a link puts the other record in, seen from `id`. */
 export function focusGroupOf(edge, id) {
@@ -118,12 +127,12 @@ export function layoutFocus(model, focusId, options = {}) {
     .sort((a, b) => FOCUS_GROUPS.indexOf(a.group) - FOCUS_GROUPS.indexOf(b.group) || (a.edge.key < b.edge.key ? -1 : 1));
   for (const { edge, group } of sortedEdges) {
     const other = otherEnd(edge, focusId);
+    // `note` is the note of the link that files the neighbour; a further link shows its own.
     if (!filed.has(other)) filed.set(other, { id: other, group, also: [], edges: [edge], note: edge.note });
     else {
       const entry = filed.get(other);
       if (!entry.also.includes(group) && group !== entry.group) entry.also.push(group);
       entry.edges.push(edge);
-      if (!entry.note) entry.note = edge.note;
     }
   }
   const members = new Map(FOCUS_GROUPS.map((key) => [key, []]));
@@ -157,8 +166,17 @@ export function layoutFocus(model, focusId, options = {}) {
     entry.edges
       .filter((edge) => focusGroupOf(edge, focusId) !== entry.group)
       .map((edge) => ({ relation: edge.relation, from: edge.from, to: edge.to, note: edge.note, paths: edge.paths, open: edge.open }));
-  const hasLine = (entry) => Boolean(entry.note) || entry.also.length > 0;
-  const itemHeight = (entry) => M.nodeH + (hasLine(entry) ? M.noteH : 0);
+  // How many lines the line under a neighbour takes: none, one, or two when what it says is
+  // too long for the width of a card. Whatever is longer still ends in an ellipsis.
+  const noteLines = (entry) => {
+    const ties = tiesOf(entry);
+    if (!entry.note && !ties.length) return 0;
+    let units = entry.note ? displayWidth(entry.note) : 0;
+    for (const tie of ties) units += NOTE_LABEL + displayWidth(tie.note || (tie.paths ?? []).join(', ')) + 2;
+    return units * NOTE_UNIT > M.nodeW - 18 ? 2 : 1;
+  };
+  const noteHeight = (lines) => (lines ? M.noteH + (lines - 1) * M.noteLineH : 0);
+  const itemHeight = (entry) => M.nodeH + noteHeight(noteLines(entry));
 
   // A column of cards under one caption. Returns its height.
   const columnHeight = (key) => {
@@ -177,7 +195,7 @@ export function layoutFocus(model, focusId, options = {}) {
     y += M.captionH;
     list.forEach((entry, i) => {
       if (i) y += M.rowGap;
-      nodes.push({ id: entry.id, x, y, w: M.nodeW, h: M.nodeH, role: 'node', group: key, also: entry.also, note: entry.note, ties: tiesOf(entry) });
+      nodes.push({ id: entry.id, x, y, w: M.nodeW, h: M.nodeH, role: 'node', group: key, also: entry.also, note: entry.note, ties: tiesOf(entry), noteLines: noteLines(entry) });
       y += itemHeight(entry);
     });
     if (rest) {
@@ -312,7 +330,7 @@ export function layoutFocus(model, focusId, options = {}) {
     x1 = Math.max(x1, r.x + r.w);
     y1 = Math.max(y1, r.y + r.h);
   };
-  nodes.forEach((node) => grow({ x: node.x, y: node.y, w: node.w, h: node.h + (node.note || node.ties.length ? M.noteH : 0) }));
+  nodes.forEach((node) => grow({ x: node.x, y: node.y, w: node.w, h: node.h + noteHeight(node.noteLines ?? 0) }));
   captions.forEach(grow);
   zones.forEach(grow);
   more.forEach(grow);
@@ -386,12 +404,25 @@ export function layoutFocus(model, focusId, options = {}) {
           route.toZone = true;
         }
       } else if (!zoneDrawn.has(group)) {
-        // One line to the box, whatever it holds.
+        // One line to the box, whatever it holds. It leaves the box on the side that faces the
+        // record and turns down into the record's upper edge near the corner. That way it stays
+        // out of the column under the box, whose caption it would otherwise run through.
         const zone = zoneOf.get(group);
         zoneDrawn.add(group);
-        const atCard = group === 'conflicts' ? c.x + c.w * 0.14 : c.x + c.w * 0.86;
-        const atZone = group === 'conflicts' ? zone.x + zone.w - 36 : zone.x + 36;
-        route = uprightCurve({ x: atZone, y: zone.y + zone.h }, { x: atCard, y: c.y });
+        const left = group === 'conflicts';
+        const from = { x: left ? zone.x + zone.w : zone.x, y: zone.y + zone.h - M.zoneExit };
+        const entryX = left ? c.x + M.zoneEntry : c.x + c.w - M.zoneEntry;
+        const parents = groups.find((item) => item.key === 'partOf');
+        if (!parents || entryX <= parents.x - 10 || entryX >= parents.x + parents.w + 10) {
+          route = elbowCurve(from, { x: entryX, y: c.y });
+        } else {
+          // Two parents side by side reach past the record's corners and leave no way in from
+          // above: the line comes down between them and the box, into the record's side.
+          const edgeX = left ? c.x : c.x + c.w;
+          const gapX = left ? (parents.x + from.x) / 2 : (parents.x + parents.w + from.x) / 2;
+          const at = left ? Math.max(from.x + 8, Math.min(edgeX - 8, gapX)) : Math.min(from.x - 8, Math.max(edgeX + 8, gapX));
+          route = curveBetween(from, { x: edgeX, y: c.y + M.zoneEntry }, { at });
+        }
         route.toZone = true;
       }
       if (route) Object.assign(base, route, { implied: false });

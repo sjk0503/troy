@@ -5,18 +5,18 @@
 import { h, cx } from './dom.js';
 import { icon, relationGlyph } from './icons.js';
 import { L, particle } from './i18n.js';
-import { agentParts, timestamp } from './format.js';
+import { ago, agentParts, timestamp } from './format.js';
 import { peek, query, retry } from './state.js';
 import { invalidate } from './render.js';
 import { currentRoute, formatRoute, VIEWS } from './router.js';
-import { groupLinks, historyEntries, isFinished, recordMarkdown, STATUSES } from './model.js';
+import { groupLinks, hasEnded, historyEntries, isFinished, recordMarkdown, STATUSES } from './model.js';
 import { renderMarkdown } from './markdown.js';
 import {
-  agent, ageLabel, button, claimAge, iconButton, kindIcon, kindName, loadError, recordId, skeleton, staleMark, stateBadge,
-  stateGlyph, stateName, tagChip, titleLine,
+  agent, ageLabel, button, claimAge, iconButton, kindIcon, kindName, loadError, plainState, recordId, releaseButton, skeleton, staleMark,
+  stateBadge, stateGlyph, stateName, tagChip, titleLine,
 } from './components.js';
 import { linkMeaning, linkPhrase } from './relations.js';
-import { closeInspector, copy, deleteRecord, graphHref, isLeaving, projectHref, recordHref, recordsHref, releaseClaim, removeLink, setStatus } from './actions.js';
+import { closeInspector, copy, deleteRecord, graphHref, isLeaving, projectHref, recordHref, recordsHref, removeLink, setStatus } from './actions.js';
 import { confirmDialog, openMenu } from './layer.js';
 import { editRecord } from './editors/record.js';
 import { addLink } from './editors/link.js';
@@ -37,10 +37,12 @@ function statusControl(record) {
     savingStatus = null;
     invalidate();
   };
+  // Still "in progress" by its status, but with nobody behind it: chosen, and at rest.
+  const ended = hasEnded(record);
   return h('div', { class: 'status-control', role: 'radiogroup', 'aria-label': L('Status', '상태') }, STATUSES.map((status) => {
     const on = record.status === status;
     return h('button', {
-      class: cx('status-option', `status-${status}`, on && 'is-on', savingStatus === status && 'is-saving'), type: 'button', role: 'radio',
+      class: cx('status-option', `status-${status}`, on && 'is-on', on && ended && 'is-ended', savingStatus === status && 'is-saving'), type: 'button', role: 'radio',
       'aria-checked': String(on), disabled: savingStatus != null && !on, key: status,
       title: status === 'doing' && !on
         ? L('Mark as in progress. This claims the record for you.', '진행 중으로 표시합니다. 이 기록을 내가 맡게 됩니다.')
@@ -48,21 +50,28 @@ function statusControl(record) {
           ? L('Set back to open. This ends the claim.', '열림으로 되돌립니다. 담당이 해제됩니다.')
           : null,
       onClick: () => change(status),
-    }, stateGlyph(status, { label: false }), h('span', null, stateName(status)));
+    }, stateGlyph(on && ended ? 'ended' : status, { label: false }), h('span', null, stateName(status)));
   }));
 }
 
 function holderLine(record) {
   if (record.status !== 'doing') return null;
+  if (hasEnded(record)) {
+    // Who held it and since when, and the two ways on: release it, or let an agent take it.
+    return h('div', { class: 'holder-box' },
+      h('div', { class: 'holder is-ended' },
+        agent(record.assignee),
+        record.claimedAt != null && h('span', { class: 'holder-since' }, L(`claimed ${ago(record.claimedAt)}`, `${ago(record.claimedAt)} 맡음`)),
+        releaseButton(record)),
+      h('p', { class: 'holder-hint' }, L(
+        'The session that claimed this is gone, so nobody is working on it right now. Release it to put it back with the tasks that can start, or leave it: an agent can take it over as it is.',
+        '맡았던 세션이 끝나 지금은 아무도 작업하지 않습니다. 담당을 해제하면 바로 시작할 수 있는 할 일로 돌아가고, 그대로 두어도 에이전트가 이어받을 수 있습니다.')));
+  }
   return h('div', { class: cx('holder', record.stale && 'is-stale') },
     agent(record.assignee),
     record.claimedAt != null && claimAge(record.claimedAt),
     record.stale && staleMark(),
-    record.stale && h('button', {
-      class: 'btn small', type: 'button',
-      title: L('Set it back to open, so another agent can take it', '열림 상태로 되돌려 다른 에이전트가 맡을 수 있게 합니다'),
-      onClick: () => releaseClaim(record),
-    }, icon('release', { size: 14 }), h('span', { class: 'btn-label' }, L('Release', '담당 해제'))));
+    record.stale && releaseButton(record));
 }
 
 // MARK: Advisories
@@ -75,6 +84,14 @@ function advisoryLine(advisory, route) {
   const other = advisory.other;
   const name = `#${other.id} ${other.headline}`;
   const link = recordLink(other, route);
+  if (advisory.kind === 'pathOverlap' && hasEnded(other)) {
+    // Nobody is changing those files now, but the work that touched them is not finished.
+    const who = other.assignee ?? L('another session', '다른 세션');
+    return h('div', { class: 'advisory advisory-danger' }, icon('warning', { size: 14 }), h('span', null,
+      L([link, `, unfinished work of ${who} whose session has ended, touches the same files: `],
+        [`세션이 끝난 ${who}의 끝나지 않은 작업 `, link, `${particle(name, '이', '가')} 같은 파일을 건드립니다: `]),
+      h('code', { class: 'path' }, advisory.detail)));
+  }
   if (advisory.kind === 'pathOverlap') {
     const who = other.assignee ?? L('another session', '다른 세션');
     const mine = agentParts(other.assignee).isPerson;
@@ -102,7 +119,7 @@ function linkRow(linked, group, record, route) {
   const waiting = group.key === 'needs' && !isFinished(other.status) && !isFinished(record.status);
   // What waits on this unfinished record is blocked by it, and is shown that way.
   const held = group.key === 'unblocks' && !isFinished(record.status) && other.status === 'open' && other.kind === 'task';
-  const state = other.status === 'open' ? (other.isSuperseded ? 'superseded' : held ? 'blocked' : 'open') : other.status;
+  const state = held && !other.isSuperseded ? 'blocked' : plainState(other);
   return h('div', { class: cx('link-row', quiet && 'is-quiet', other.status === 'dropped' && 'is-dropped'), key: `l${linked.link.id}` },
     h('a', { class: 'link-main', href: recordHref(other, route), title: other.title },
       stateGlyph(state, { stale: other.stale }),
@@ -256,6 +273,7 @@ function moreMenu(event, detail) {
 
 function derivedState(detail) {
   const record = detail.record;
+  if (hasEnded(record)) return 'ended';
   if (record.isSuperseded) return 'superseded';
   if (record.kind !== 'task' || record.status !== 'open') return null;
   return detail.advisories.some((advisory) => advisory.kind === 'unfinishedDependency') ? 'blocked' : 'ready';
@@ -287,7 +305,9 @@ function recordView(detail, versions, route) {
           ? L('It waits on nothing.', '기다리는 것이 없습니다.')
           : derived === 'blocked'
             ? L('It waits on work that is not finished.', '아직 끝나지 않은 작업을 기다립니다.')
-            : L('A newer record took its place.', '더 새로운 기록이 자리를 대신했습니다.')))),
+            : derived === 'ended'
+              ? L('Nobody is working on it right now.', '지금은 아무도 작업하지 않습니다.')
+              : L('A newer record took its place.', '더 새로운 기록이 자리를 대신했습니다.')))),
       holderLine(record),
       replacedBy.length > 0 && h('div', { class: 'advisories' }, replacedBy.map((linked) => h('div', { class: 'advisory advisory-quiet', key: `s${linked.link.id}` },
         icon('replaced', { size: 14 }),
