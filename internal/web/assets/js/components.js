@@ -122,6 +122,13 @@ export function agent(label, { glyph = true } = {}) {
     parts.session && h('span', { class: 'agent-session' }, '/' + parts.session));
 }
 
+/** An agent label as it reads inside a sentence: whoever works in this app is "you". */
+export function agentName(label) {
+  const parts = agentParts(label);
+  if (parts.client === '') return '';
+  return parts.isPerson ? L('you', '나') : String(label).trim();
+}
+
 /** A short age with the exact time on hover. */
 export function ageLabel(moment, { phrase = false } = {}) {
   return h('time', { class: 'age', datetime: new Date(moment).toISOString(), title: timestamp(moment) },

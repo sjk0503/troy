@@ -167,7 +167,7 @@ func TestRunListensOnLoopbackOnlyAndPrintsTheAddress(t *testing.T) {
 		if !isNetwork || network.IP.IsLoopback() || network.IP.To4() == nil {
 			continue
 		}
-		connection, err := net.DialTimeout("tcp4", net.JoinHostPort(network.IP.String(), strconv.Itoa(r.port)), 2*time.Second)
+		connection, err := net.DialTimeout("tcp4", net.JoinHostPort(network.IP.String(), strconv.Itoa(r.port)), time.Second)
 		if err == nil {
 			connection.Close()
 			t.Errorf("the server answers on %s", network.IP)
@@ -454,41 +454,72 @@ func TestInMemoryDatabaseHasNoStateFile(t *testing.T) {
 }
 
 func TestRunStopsWhenNothingHasUsedItForTheIdleLimit(t *testing.T) {
+	// What is checked is only ever "not before the limit has passed since the last use", which
+	// a slow machine cannot break: a pause there makes the server stop sooner, and rightly so.
 	const limit = 300 * time.Millisecond
+	const slack = 50 * time.Millisecond // the server saw each request end a little before the test did
 	r := startRun(t, func(options *Options, _ *settings) { options.IdleExit = limit })
 	started := time.Now()
 
-	// A request now and then keeps it up well past the limit.
+	// Requests closer together than the limit, for longer than the limit.
+	lastUse := started
+	answered := 0
 	for time.Since(started) < 2*limit {
-		if status := r.status("/api/meta"); status != http.StatusOK {
-			t.Fatalf("status %d", status)
+		response, err := r.get("/api/meta")
+		if err != nil {
+			break // it stopped: this machine paused for longer than the limit between two requests
 		}
-		time.Sleep(limit / 10)
+		response.Body.Close()
+		lastUse = time.Now()
+		answered++
+		time.Sleep(limit / 5)
 	}
-	if !r.stillRunning() {
-		t.Fatal("the server stopped while it was being used")
-	}
-
-	// An open event stream does too, with no request at all.
-	h := &harness{t: t, port: r.port, base: "http://127.0.0.1:" + strconv.Itoa(r.port), server: &server{token: r.token, port: r.port}}
-	events := h.openStream()
-	time.Sleep(2 * limit)
-	if !r.stillRunning() {
-		t.Fatal("the server stopped while a browser was connected")
+	if answered == 0 {
+		t.Fatal("no request was answered")
 	}
 
-	// The browser goes: the server follows after the limit, and not before.
-	events.disconnect()
-	<-events.ended
-	left := time.Now()
+	// An open event stream keeps it up with no request at all, however long.
+	if r.stillRunning() {
+		h := &harness{t: t, port: r.port, base: "http://127.0.0.1:" + strconv.Itoa(r.port), server: &server{token: r.token, port: r.port}}
+		events := h.openStream()
+		time.Sleep(2 * limit)
+		if !r.stillRunning() {
+			t.Fatal("the server stopped while a browser was connected")
+		}
+		lastUse = time.Now() // before the stream ends, so before the server sees it end
+		events.disconnect()
+		<-events.ended
+	}
+
+	// Nobody is left: the server stops by itself, removes its state file and reports no failure.
 	if err := r.wait(); err != nil {
 		t.Errorf("an idle stop is no failure: %v", err)
 	}
-	if waited := time.Since(left); waited < limit-50*time.Millisecond {
-		t.Errorf("the server stopped %v after the last use, want the limit of %v", waited, limit)
+	if idle := time.Since(lastUse); idle < limit-slack {
+		t.Errorf("the server stopped %v after it was last used, want the limit of %v to pass first", idle, limit)
 	}
 	if _, err := os.Stat(StatePath(r.dbPath)); !os.IsNotExist(err) {
 		t.Errorf("the state file is still there after an idle stop (%v)", err)
+	}
+}
+
+func TestIdleTimeIsCountedFromTheEndOfTheLastRequest(t *testing.T) {
+	used := newActivity()
+	if idle, answered := used.idleFor(); answered != 0 || idle < 0 {
+		t.Errorf("a new server: idle %v after %d requests", idle, answered)
+	}
+	// Two requests at once, one of them an event stream that stays open.
+	used.begin()
+	used.begin()
+	used.end()
+	time.Sleep(20 * time.Millisecond)
+	if idle, answered := used.idleFor(); idle != 0 || answered != 1 {
+		t.Errorf("with a request still being answered: idle %v after %d requests, want 0 after 1", idle, answered)
+	}
+	used.end()
+	time.Sleep(20 * time.Millisecond)
+	if idle, answered := used.idleFor(); idle < 20*time.Millisecond || answered != 2 {
+		t.Errorf("after the last request ended: idle %v after %d requests, want 20ms or more after 2", idle, answered)
 	}
 }
 

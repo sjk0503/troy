@@ -136,6 +136,7 @@
 .dialog-small { max-width: 440px; }
 .dialog-medium { max-width: 560px; }
 .dialog-large { max-width: 680px; }
+.dialog-wide { max-width: 790px; }
 
 .dialog-body {
   display: flex;
@@ -178,8 +179,8 @@
   font-size: var(--text-sm);
 }
 
-/* In a long form the buttons stay in reach while the fields scroll. */
-.editor > .dialog-actions,
+/* In a long form the buttons, and what went wrong with a save, stay in reach while the fields scroll. */
+.editor > .dialog-foot,
 .brief > .dialog-actions {
   position: sticky;
   bottom: -18px;
@@ -189,6 +190,14 @@
   border-top: 1px solid var(--border);
   border-radius: 0 0 var(--radius-lg) var(--radius-lg);
   background: var(--surface);
+}
+
+.dialog-foot > .form-error {
+  margin-bottom: 10px;
+}
+
+.dialog-foot > .dialog-actions {
+  padding-top: 0;
 }
 
 .confirm-message {

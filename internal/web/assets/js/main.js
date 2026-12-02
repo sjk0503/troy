@@ -95,7 +95,7 @@ function Page() {
   if (document.title !== title) document.title = title;
 
   const inspector = leaving ? null : Inspector(route);
-  return h('div', { class: 'app' },
+  return h('div', { class: cx('app', live.status === 'offline' && 'is-offline') },
     Sidebar(route),
     h('div', { class: 'main' },
       Topbar(route),

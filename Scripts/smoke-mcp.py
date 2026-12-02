@@ -9,11 +9,12 @@ Never touches the real database or any client settings.
 """
 import json
 import os
-import select
+import queue
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 
 TIMEOUT = 20
 MODERN = "2026-07-28"
@@ -42,23 +43,29 @@ class Server:
             [binary, "--db", db, "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, cwd=cwd, env=env)
         self.next_id = 1
-        self.buffer = b""
+        # A thread hands the lines over, so that waiting for one can time out on every system
+        # (select waits on pipes on Unix only).
+        self.lines = queue.Queue()
+        threading.Thread(target=self.pump, daemon=True).start()
+
+    def pump(self):
+        for line in iter(self.proc.stdout.readline, b""):
+            self.lines.put(line)
+        self.lines.put(None)
 
     def send_line(self, text):
         self.proc.stdin.write(text.encode() + b"\n")
         self.proc.stdin.flush()
 
     def read_line(self):
-        fd = self.proc.stdout.fileno()
-        while b"\n" not in self.buffer:
-            ready, _, _ = select.select([fd], [], [], TIMEOUT)
-            check(ready, "timed out waiting for a reply")
-            chunk = os.read(fd, 65536)
-            if not chunk:
-                fail("the server closed stdout; stderr: " + self.proc.stderr.read().decode(errors="replace"))
-            self.buffer += chunk
-        line, self.buffer = self.buffer.split(b"\n", 1)
-        text = line.decode()
+        try:
+            line = self.lines.get(timeout=TIMEOUT)
+        except queue.Empty:
+            fail("timed out waiting for a reply")
+        if line is None:
+            fail("the server closed stdout; stderr: " + self.proc.stderr.read().decode(errors="replace"))
+        check(line.endswith(b"\n") and not line.endswith(b"\r\n"), f"a reply does not end in a line feed alone: {line[-20:]!r}")
+        text = line[:-1].decode()
         try:
             return json.loads(text)
         except ValueError:
@@ -152,7 +159,7 @@ def run_generation(binary, workdir, modern):
     repo = os.path.basename(folder)
     text = call("troy_context", {})
     first = text.split("\n")[0]
-    check(first.startswith("No project yet for this repository: ") and first.endswith("/" + repo), f"pending context: {text!r}")
+    check(first.startswith("No project yet for this repository: ") and first.endswith(os.sep + repo), f"pending context: {text!r}")
     check("There are no projects yet." in text, f"pending context lists projects: {text!r}")
     root = first[len("No project yet for this repository: "):]
     text = call("troy_projects", {})
@@ -258,6 +265,8 @@ def run_hook(binary, workdir):
 
 def main():
     binary = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "build/troy")
+    if os.name == "nt" and not os.path.exists(binary):
+        binary += ".exe"
     check(os.access(binary, os.X_OK), f"{binary} is not an executable; build it first")
     workdir = tempfile.mkdtemp(prefix="troy-smoke-")
     try:

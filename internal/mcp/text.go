@@ -501,20 +501,20 @@ func SavedText(result core.SaveResult, project core.Project, now time.Time) stri
 }
 
 // ChangesText is what a patch changed, for example `status open → doing; tags changed`.
-func ChangesText(old, new core.Record, patch core.RecordPatch) string {
+func ChangesText(old, updated core.Record, patch core.RecordPatch) string {
 	var parts []string
-	if old.Status != new.Status {
-		parts = append(parts, fmt.Sprintf("status %s → %s", old.Status, new.Status))
+	if old.Status != updated.Status {
+		parts = append(parts, fmt.Sprintf("status %s → %s", old.Status, updated.Status))
 	}
-	if old.Kind != new.Kind {
-		parts = append(parts, fmt.Sprintf("kind %s → %s", old.Kind, new.Kind))
+	if old.Kind != updated.Kind {
+		parts = append(parts, fmt.Sprintf("kind %s → %s", old.Kind, updated.Kind))
 	}
-	if old.Title != new.Title {
+	if old.Title != updated.Title {
 		parts = append(parts, "title changed")
 	}
-	if patch.Append != nil && *patch.Append != "" && old.Body != new.Body {
+	if patch.Append != nil && *patch.Append != "" && old.Body != updated.Body {
 		parts = append(parts, "appended "+plural(characterCount(*patch.Append), "character"))
-	} else if old.Body != new.Body {
+	} else if old.Body != updated.Body {
 		parts = append(parts, "body replaced")
 	}
 	listed := func(items []string) string {
@@ -523,11 +523,11 @@ func ChangesText(old, new core.Record, patch core.RecordPatch) string {
 		}
 		return strings.Join(items, ", ")
 	}
-	if !sameStrings(old.Tags, new.Tags) {
-		parts = append(parts, "tags: "+listed(new.Tags))
+	if !sameStrings(old.Tags, updated.Tags) {
+		parts = append(parts, "tags: "+listed(updated.Tags))
 	}
-	if !sameStrings(old.Paths, new.Paths) {
-		parts = append(parts, "paths: "+listed(new.Paths))
+	if !sameStrings(old.Paths, updated.Paths) {
+		parts = append(parts, "paths: "+listed(updated.Paths))
 	}
 	return strings.Join(parts, "; ")
 }

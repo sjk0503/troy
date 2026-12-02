@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -126,6 +127,94 @@ func TestOpening_ClosedStoreThrows(t *testing.T) {
 	expect(t, message == "The store is closed.", "message: %s", message)
 	_, err = store.CreateProject("x", "", nil)
 	wantKind(t, err, ErrorDatabase)
+}
+
+// A store that is dropped without Close is closed when the garbage collector finds it (the
+// Swift class closed its connection in deinit), and never while one of its calls is running:
+// a call that is the last use of a store still gives its answer. The collector runs all the
+// time here. The stores are in memory: a file would stay open until the collector closes the
+// dropped connection, and on Windows an open file keeps the test's folder from being removed.
+func TestOpening_AStoreDroppedWithoutCloseFinishesItsLastCall(t *testing.T) {
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				runtime.GC()
+			}
+		}
+	}()
+	defer func() {
+		close(stop)
+		<-done
+	}()
+	const perRound = 20
+	for round := 1; round <= 3; round++ {
+		listed, err := lastListOfAStore(perRound)
+		check(t, err)
+		expect(t, len(listed) == perRound, "round %d: the last call of a dropped store listed %d records", round, len(listed))
+		hits, err := lastSearchOfAStore(perRound)
+		check(t, err)
+		expect(t, len(hits) == perRound, "round %d: the last call of a dropped store found %d records", round, len(hits))
+		updated, err := lastWriteOfAStore()
+		check(t, err)
+		expect(t, updated.Record.Status == StatusDone, "round %d: the last call of a dropped store left the record %s", round, updated.Record.Status)
+	}
+}
+
+// The functions below open a store and end with one call on it: nothing uses the store after
+// that call has begun, and nobody closes it.
+
+//go:noinline
+func lastListOfAStore(count int) ([]RecordSummary, error) {
+	store, project, err := droppedStore(count)
+	if err != nil {
+		return nil, err
+	}
+	return store.List(RecordQuery{ProjectID: &project.ID, Limit: LimitListLimit})
+}
+
+//go:noinline
+func lastSearchOfAStore(count int) ([]SearchHit, error) {
+	store, project, err := droppedStore(count)
+	if err != nil {
+		return nil, err
+	}
+	return store.Search(SearchQuery{Text: "dropped note", ProjectID: &project.ID, Limit: LimitSearchLimit})
+}
+
+//go:noinline
+func lastWriteOfAStore() (UpdateResult, error) {
+	store, _, err := droppedStore(1)
+	if err != nil {
+		return UpdateResult{}, err
+	}
+	records, err := store.List(RecordQuery{})
+	if err != nil || len(records) != 1 {
+		return UpdateResult{}, fmt.Errorf("%d records, error %v", len(records), err)
+	}
+	return store.Update(records[0].ID, RecordPatch{Status: Ptr(StatusDone)})
+}
+
+// droppedStore is a store in memory with count notes in one project.
+func droppedStore(count int) (*Store, Project, error) {
+	store, err := Open(":memory:", Options{Agent: "dropped"})
+	if err != nil {
+		return nil, Project{}, err
+	}
+	project, err := store.CreateProject("dropped", "", nil)
+	if err != nil {
+		return nil, Project{}, err
+	}
+	for index := 0; index < count; index++ {
+		if _, err := store.Create(RecordDraft{ProjectID: project.ID, Kind: KindNote, Title: fmt.Sprintf("dropped note %d", index)}); err != nil {
+			return nil, Project{}, err
+		}
+	}
+	return store, project, nil
 }
 
 func TestOpening_BuildsSearchIndexForExistingRecordsWhenEnabledLater(t *testing.T) {

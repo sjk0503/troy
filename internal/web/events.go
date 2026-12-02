@@ -111,6 +111,11 @@ func (h *hub) run() {
 // announce tells the browsers when the database has moved since the last announcement. When
 // the last one was too recent it returns how long to wait before asking again.
 func (h *hub) announce() (wait time.Duration) {
+	// With nobody to tell there is nothing to look up. What changes meanwhile is told to the
+	// next browser when it connects, because `announced` stays where it is.
+	if h.count() == 0 {
+		return 0
+	}
 	current, err := h.version()
 	if err != nil {
 		return 0
@@ -197,6 +202,12 @@ func (h *hub) close() {
 // stream answers GET /api/events: `change` events as they come, and a comment line every
 // keepAlive so the connection stays open. It ends when the browser goes away or the server stops.
 func (h *hub) stream(w http.ResponseWriter, r *http.Request, keepAlive time.Duration) {
+	if r.Method == http.MethodHead {
+		// The headers of a stream, and no stream: there is no body to keep open.
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	one, ok := h.join()
 	if !ok {
 		writeError(w, http.StatusServiceUnavailable, kindDatabase, "Troy is stopping.")

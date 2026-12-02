@@ -88,3 +88,14 @@ test('headlines never exceed 44 units plus the ellipsis', () => {
     if (displayWidth(title) > 44) assert.ok(short.endsWith('…'), `${short} should end in an ellipsis`);
   }
 });
+
+test('a hard cut keeps a joined emoji whole and never ends in a joiner', () => {
+  // Four people joined by zero width joiners: 11 units, drawn as one picture.
+  const family = '\u{1F469}‍\u{1F469}‍\u{1F467}‍\u{1F466}';
+  assert.equal(headline(family.repeat(12)), family.repeat(3) + '…');
+  // A skin tone stays with its hand, a Hangul syllable written as three parts stays together.
+  const hand = '\u{1F44D}\u{1F3FD}';
+  assert.equal(headline(hand.repeat(30)), hand.repeat(10) + '…');
+  const syllable = '각';
+  assert.equal(headline(syllable.repeat(30)), syllable.repeat(10) + '…');
+});

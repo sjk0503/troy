@@ -216,7 +216,12 @@ function listParam(text, allowed, name) {
   return items;
 }
 
-async function serveFile(response, root, relative, method) {
+// The policy the Go server sends with the app's files. The mock sends the same one, so that
+// something the policy forbids (an inline script, a file from elsewhere) fails here too.
+const APP_POLICY = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; "
+  + "connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+
+async function serveFile(response, root, relative, method, { policy = false } = {}) {
   const target = normalize(join(root, relative));
   if (target !== root && !target.startsWith(root + sep)) return sendError(response, 'forbidden', 'Outside the served folder.');
   try {
@@ -228,6 +233,7 @@ async function serveFile(response, root, relative, method) {
       'Content-Length': data.length,
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
+      ...(policy ? { 'Content-Security-Policy': APP_POLICY, 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY' } : {}),
     });
     response.end(method === 'HEAD' ? undefined : data);
   } catch {
@@ -510,7 +516,7 @@ export async function startMock(given = {}) {
       // The graph engineer's harness and fixtures, as files.
       if (url.pathname.startsWith('/dev/')) return await serveFile(response, here, decodeURIComponent(url.pathname.slice('/dev/'.length)), method);
       const relative = url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname.slice(1));
-      return await serveFile(response, assetsRoot, relative, method);
+      return await serveFile(response, assetsRoot, relative, method, { policy: true });
     } catch (error) {
       if (error instanceof TroyError || error instanceof HttpError) return sendError(response, error.kind, error.message);
       console.error(error);

@@ -10,7 +10,7 @@ import { query, queryFrom, retry } from '../state.js';
 import { invalidate } from '../render.js';
 import { overviewIndex, waitingOn, collisionsOf, titleParts } from '../model.js';
 import {
-  agent, ageLabel, button, claimAge, counted, emptyState, kindIcon, kindName, kindPlural, loadError, pathList, recordId, skeleton,
+  agent, agentName, ageLabel, button, claimAge, counted, emptyState, kindIcon, kindName, kindPlural, loadError, pathList, recordId, skeleton,
   staleMark, stateGlyph, stateName, titleLine,
 } from '../components.js';
 import { copyBrief, recordHref, recordsHref, releaseClaim, projectHref } from '../actions.js';
@@ -110,7 +110,7 @@ function cardWarnings(record, overview, route) {
         h('a', { class: 'inline-record', href: recordHref(needed, route), title: needed.title }, needed.headline),
         ' ',
         h('span', { class: 'note-state' }, needed.status === 'doing'
-          ? L(`(in progress${needed.assignee ? ', ' + needed.assignee : ''})`, `(진행 중${needed.assignee ? ', ' + needed.assignee : ''})`)
+          ? L(`(in progress${needed.assignee ? ', ' + agentName(needed.assignee) : ''})`, `(진행 중${needed.assignee ? ', ' + agentName(needed.assignee) : ''})`)
           : L('(not started)', '(시작 전)')))));
   }
   for (const collision of collisionsOf(overview, record.id)) {
@@ -121,7 +121,7 @@ function cardWarnings(record, overview, route) {
         h('span', null,
           L('Same files as ', '같은 파일 작업 중: '),
           h('a', { class: 'inline-record', href: recordHref(other, route), title: other.title }, other.headline),
-          other.assignee ? ` (${other.assignee})` : '',
+          other.assignee ? ` (${agentName(other.assignee)})` : '',
           collision.detail && [': ', h('code', { class: 'path' }, collision.detail)])));
     } else if (collision.kind === 'conflict') {
       notes.push(h('div', { class: 'card-note note-collide', key: `c${other.id}` },
@@ -211,7 +211,7 @@ function waitingLine(needed, route) {
     h('span', { class: 'wait-label' }, L('waits on', '선행:')),
     stateGlyph(needed.status === 'doing' ? 'doing' : 'open', { label: false }),
     titleLine(needed, { class: 'wait-title' }),
-    h('span', { class: 'wait-state' }, needed.status === 'doing' ? (needed.assignee ?? stateName('doing')) : L('not started', '시작 전')));
+    h('span', { class: 'wait-state' }, needed.status === 'doing' ? (needed.assignee ? agentName(needed.assignee) : stateName('doing')) : L('not started', '시작 전')));
 }
 
 function blockedColumn(overview, route) {
@@ -236,8 +236,8 @@ function blockedColumn(overview, route) {
 function collisionSentence(collision) {
   const { first, second, kind } = collision;
   if (kind === 'pathOverlap') {
-    const a = first.assignee ?? L('one agent', '한 에이전트');
-    const b = second.assignee ?? L('another agent', '다른 에이전트');
+    const a = first.assignee ? agentName(first.assignee) : L('one agent', '한 에이전트');
+    const b = second.assignee ? agentName(second.assignee) : L('another agent', '다른 에이전트');
     return L(`${a} and ${b} are both changing the same files.`, `${a}, ${b}: 같은 파일을 동시에 고치고 있습니다.`);
   }
   if (kind === 'conflict') {

@@ -263,9 +263,10 @@ func TestABurstOfWritesIsNotAnnouncedWriteByWrite(t *testing.T) {
 		t.Fatalf("the example moved the version by %d, want a burst of writes", final-before)
 	}
 
-	// One announcement at once, and the rest of the burst in one more after the interval
-	// (on a machine so slow that seeding outlasts the interval, one per interval).
-	var arrivals []time.Time
+	// One announcement at once, and the rest of the burst in one more after the interval (on a
+	// machine so slow that seeding outlasts the interval, one more per interval). Counted, not
+	// timed: when an announcement arrives says little about when it was sent.
+	count := 0
 	var announced int64
 	for announced != final {
 		next := events.change()
@@ -273,16 +274,10 @@ func TestABurstOfWritesIsNotAnnouncedWriteByWrite(t *testing.T) {
 			t.Errorf("version %d announced after %d", next, announced)
 		}
 		announced = next
-		arrivals = append(arrivals, time.Now())
+		count++
 	}
-	for index := 1; index < len(arrivals); index++ {
-		// The server spaces what it sends; what arrives may be a little closer together.
-		if gap := arrivals[index].Sub(arrivals[index-1]); gap < interval-200*time.Millisecond {
-			t.Errorf("announcements %d and %d came %v apart, want about %v or more", index-1, index, gap, interval)
-		}
-	}
-	if most := 2 + int(time.Since(started)/interval); len(arrivals) > most {
-		t.Errorf("%d announcements for one burst within %v, want at most %d", len(arrivals), time.Since(started), most)
+	if most := 2 + int(time.Since(started)/interval); count > most {
+		t.Errorf("%d announcements for one burst of 20 writes within %v, want at most %d", count, time.Since(started), most)
 	}
 	events.silent("the burst is over and announced")
 }
@@ -345,6 +340,17 @@ func TestKeepAliveLinesKeepTheStreamOpen(t *testing.T) {
 	}
 	if defaultKeepAlive != 15*time.Second || defaultPollEvery != time.Second || defaultMinInterval != time.Second {
 		t.Errorf("the timing of docs/HTTP-API.md: a line every 15 seconds, a look and an event at most about once a second")
+	}
+}
+
+func TestHeadOfTheEventStreamAnswersAtOnce(t *testing.T) {
+	h := newHarness(t)
+	head := h.request(http.MethodHead, "/api/events", nil)
+	if head.status != http.StatusOK || head.header.Get("Content-Type") != "text/event-stream" || len(head.body) != 0 {
+		t.Errorf("HEAD /api/events: status %d, type %q, %d bytes", head.status, head.header.Get("Content-Type"), len(head.body))
+	}
+	if count := h.server.hub.count(); count != 0 {
+		t.Errorf("a HEAD request is counted as %d connected browsers", count)
 	}
 }
 

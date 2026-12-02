@@ -3,6 +3,8 @@
 package web
 
 import (
+	"runtime"
+
 	"golang.org/x/sys/windows"
 )
 
@@ -15,6 +17,11 @@ func restrictToOwner(path string) error {
 	if err != nil {
 		return err
 	}
+	// The entry refers to the account by an address the garbage collector does not see, so
+	// the account's identifier is pinned for as long as the entry is in use.
+	var pinner runtime.Pinner
+	pinner.Pin(user.User.Sid)
+	defer pinner.Unpin()
 	list, err := windows.ACLFromEntries([]windows.EXPLICIT_ACCESS{{
 		AccessPermissions: windows.GENERIC_ALL,
 		AccessMode:        windows.GRANT_ACCESS,

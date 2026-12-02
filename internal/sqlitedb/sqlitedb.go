@@ -56,23 +56,41 @@ func IsBusy(err error) bool {
 }
 
 // DB is one SQLite connection. Not safe for concurrent use: the owner serializes access.
+//
+// A DB that is dropped without Close is closed when the garbage collector finds it, as the
+// Swift class closed in deinit. That never happens while a call on the DB is running, also
+// when that call is the last use of the DB.
 type DB struct {
 	state *connection
 	// Stops the clean-up that closes a connection whose DB was dropped without Close.
 	cleanup runtime.Cleanup
 }
 
+// Why every method that reads db.state starts with `defer runtime.KeepAlive(db)`: the clean-up
+// runs on a goroutine of its own as soon as the collector finds the DB unreachable, and a
+// method that has read db.state does not need its DB any more. When such a call is the last
+// use of a DB, the DB would be unreachable while the call is still inside SQLite, and the
+// connection would be closed under it. A Swift object is not deinitialized while one of its
+// methods runs; KeepAlive gives a DB the same.
+
 // connection is what a DB holds. It is a value of its own so that a DB that is garbage
 // collected without Close can still release the connection (the Swift class closes in deinit).
 type connection struct {
 	conn  driver.Conn
 	exec  driver.ExecerContext
-	cache map[string]driver.Stmt
+	cache map[string]prepared
 	depth int
 	// The primary result code of the most recent SQLite failure on this connection.
 	failure      int
 	changes      int
 	lastInsertID int64
+}
+
+// prepared is a statement in the cache.
+type prepared struct {
+	statement driver.Stmt
+	// How many values the statement takes, or -1 when that is not known (see placeholders).
+	placeholders int
 }
 
 // Statements kept prepared, as in the Swift wrapper. When the cache is full it is emptied.
@@ -98,7 +116,7 @@ func Open(path string, create bool) (*DB, error) {
 		conn.Close()
 		return nil, &Error{Message: "Cannot open " + path + ": the SQLite driver cannot execute statements."}
 	}
-	state := &connection{conn: conn, exec: exec, cache: map[string]driver.Stmt{}}
+	state := &connection{conn: conn, exec: exec, cache: map[string]prepared{}}
 	db := &DB{state: state}
 	db.cleanup = runtime.AddCleanup(db, func(state *connection) { state.close() }, state)
 	return db, nil
@@ -139,19 +157,23 @@ func dataSourceName(path string, create bool) string {
 }
 
 // IsOpen reports whether Close has not been called yet.
-func (db *DB) IsOpen() bool { return db.state.conn != nil }
+func (db *DB) IsOpen() bool {
+	defer runtime.KeepAlive(db)
+	return db.state.conn != nil
+}
 
 // Close finalizes the prepared statements and closes the connection. Closing twice is fine.
 func (db *DB) Close() error {
+	defer runtime.KeepAlive(db)
 	db.cleanup.Stop()
 	return db.state.close()
 }
 
 func (c *connection) close() error {
-	for _, statement := range c.cache {
-		statement.Close()
+	for _, cached := range c.cache {
+		cached.statement.Close()
 	}
-	c.cache = map[string]driver.Stmt{}
+	c.cache = map[string]prepared{}
 	if c.conn == nil {
 		return nil
 	}
@@ -170,12 +192,16 @@ func (c *connection) close() error {
 // SQLite giving up on a lock another connection holds (SQLITE_BUSY or SQLITE_LOCKED).
 // A statement that succeeds does not reset it.
 func (db *DB) LastFailureWasBusy() bool {
+	defer runtime.KeepAlive(db)
 	return db.state.failure == CodeBusy || db.state.failure == CodeLocked
 }
 
 // LastFailureCode is the primary result code of the most recent SQLite failure on this
 // connection, or 0 when nothing has failed yet.
-func (db *DB) LastFailureCode() int { return db.state.failure }
+func (db *DB) LastFailureCode() int {
+	defer runtime.KeepAlive(db)
+	return db.state.failure
+}
 
 const errClosed = "The database is closed."
 
@@ -255,25 +281,99 @@ func plainMessage(text string, code int) string {
 
 // MARK: Statements
 
-func (c *connection) statement(sql string) (driver.Stmt, error) {
-	if cached, ok := c.cache[sql]; ok {
-		return cached, nil
-	}
-	if c.conn == nil {
-		return nil, &Error{Message: errClosed}
-	}
-	prepared, err := c.conn.Prepare(sql)
-	if err != nil {
-		return nil, c.fail(err)
-	}
-	if len(c.cache) >= cacheLimit {
-		for _, statement := range c.cache {
-			statement.Close()
+// statement returns the prepared statement for sql, after checking that it is given as many
+// values as it has placeholders.
+func (c *connection) statement(sql string, values int) (driver.Stmt, error) {
+	cached, ok := c.cache[sql]
+	if !ok {
+		if c.conn == nil {
+			return nil, &Error{Message: errClosed}
 		}
-		c.cache = map[string]driver.Stmt{}
+		statement, err := c.conn.Prepare(sql)
+		if err != nil {
+			return nil, c.fail(err)
+		}
+		if len(c.cache) >= cacheLimit {
+			for _, old := range c.cache {
+				old.statement.Close()
+			}
+			c.cache = map[string]prepared{}
+		}
+		cached = prepared{statement: statement, placeholders: placeholders(sql)}
+		c.cache[sql] = cached
 	}
-	c.cache[sql] = prepared
-	return prepared, nil
+	if cached.placeholders >= 0 && cached.placeholders != values {
+		return nil, &Error{Message: fmt.Sprintf("Internal error: %d placeholders but %d values.", cached.placeholders, values)}
+	}
+	return cached.statement, nil
+}
+
+// placeholders counts the `?` of a statement, each of which takes one value. It returns -1
+// when the count is not for this function to say: the statement has numbered or named
+// parameters (`?1`, `:name`, `@name`, `$name`), whose number only SQLite knows and the driver
+// does not pass on; the text holds more than one statement; or a string or a quoted name in it
+// is never closed, which is for SQLite to refuse.
+//
+// A `?` inside a string, a quoted name or a comment is not a placeholder.
+func placeholders(sql string) int {
+	count, ended := 0, false
+	for index := 0; index < len(sql); index++ {
+		character := sql[index]
+		switch {
+		case character == ' ' || character == '\t' || character == '\n' || character == '\r' || character == '\f':
+			continue
+		case character == '-' && strings.HasPrefix(sql[index:], "--"):
+			end := strings.IndexByte(sql[index:], '\n')
+			if end < 0 {
+				return count
+			}
+			index += end
+			continue
+		case character == '/' && strings.HasPrefix(sql[index:], "/*"):
+			end := strings.Index(sql[index+2:], "*/")
+			if end < 0 {
+				return count
+			}
+			index += 2 + end + 1
+			continue
+		}
+		if ended {
+			return -1
+		}
+		switch character {
+		case ';':
+			ended = true
+		case '\'', '"', '`':
+			// Up to the closing quote. A doubled quote inside stands for the quote itself, and
+			// is passed over as the end of one piece and the start of the next.
+			closing := strings.IndexByte(sql[index+1:], character)
+			if closing < 0 {
+				return -1
+			}
+			index += 1 + closing
+		case '[':
+			closing := strings.IndexByte(sql[index+1:], ']')
+			if closing < 0 {
+				return -1
+			}
+			index += 1 + closing
+		case '?':
+			if index+1 < len(sql) && sql[index+1] >= '0' && sql[index+1] <= '9' {
+				return -1
+			}
+			count++
+		case ':', '@', '$':
+			if index+1 < len(sql) && isNameCharacter(sql[index+1]) {
+				return -1
+			}
+		}
+	}
+	return count
+}
+
+func isNameCharacter(character byte) bool {
+	return character == '_' || character >= 0x80 ||
+		(character >= '0' && character <= '9') || (character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z')
 }
 
 // bind turns the values of a call into what the driver takes.
@@ -358,6 +458,7 @@ func bindValue(value any) (driver.Value, error) {
 // Execute runs one or more statements without parameters, in order. It stops at the first
 // statement that fails; the ones before it have run.
 func (db *DB) Execute(sql string) error {
+	defer runtime.KeepAlive(db)
 	c := db.state
 	if c.conn == nil {
 		return &Error{Message: errClosed}
@@ -384,9 +485,14 @@ func (c *connection) remember(result driver.Result) {
 
 // Run runs one statement with its values bound to the `?` placeholders and returns the number
 // of rows it changed. The statement stays prepared for the next call with the same text.
+//
+// A call with another number of values than the statement has `?` is refused before anything
+// runs ("Internal error: 2 placeholders but 1 values."). The same holds for Query and what is
+// built on it.
 func (db *DB) Run(sql string, values ...any) (int, error) {
+	defer runtime.KeepAlive(db)
 	c := db.state
-	statement, err := c.statement(sql)
+	statement, err := c.statement(sql, len(values))
 	if err != nil {
 		return 0, err
 	}
@@ -408,17 +514,24 @@ func (db *DB) Run(sql string, values ...any) (int, error) {
 
 // Changes is the number of rows changed by the most recent INSERT, UPDATE or DELETE
 // (triggers excluded).
-func (db *DB) Changes() int { return db.state.changes }
+func (db *DB) Changes() int {
+	defer runtime.KeepAlive(db)
+	return db.state.changes
+}
 
 // LastInsertRowID is the rowid of the most recent successful INSERT on this connection.
-func (db *DB) LastInsertRowID() int64 { return db.state.lastInsertID }
+func (db *DB) LastInsertRowID() int64 {
+	defer runtime.KeepAlive(db)
+	return db.state.lastInsertID
+}
 
 // Query runs a query and calls each for every row, in order. values may be nil. each must not
 // run other statements on this DB and must not keep the Row: it is valid during the call only.
 // An error returned by each ends the query and is returned as it is.
 func (db *DB) Query(sql string, values []any, each func(row *Row) error) error {
+	defer runtime.KeepAlive(db)
 	c := db.state
-	statement, err := c.statement(sql)
+	statement, err := c.statement(sql, len(values))
 	if err != nil {
 		return err
 	}
@@ -520,7 +633,10 @@ func (db *DB) Exists(sql string, values ...any) (bool, error) {
 // MARK: Transactions
 
 // InTransaction reports whether a Snapshot or Transaction of this DB is running.
-func (db *DB) InTransaction() bool { return db.state.depth > 0 }
+func (db *DB) InTransaction() bool {
+	defer runtime.KeepAlive(db)
+	return db.state.depth > 0
+}
 
 // Snapshot runs body in one read transaction (BEGIN ... COMMIT), so every query in it sees the
 // same committed state even while another process writes. Readers never block writers in WAL
@@ -533,6 +649,7 @@ func (db *DB) Snapshot(body func() error) error { return db.within("BEGIN", body
 func (db *DB) Transaction(body func() error) error { return db.within("BEGIN IMMEDIATE", body) }
 
 func (db *DB) within(begin string, body func() error) error {
+	defer runtime.KeepAlive(db)
 	c := db.state
 	if c.depth > 0 {
 		return body()

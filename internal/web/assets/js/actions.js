@@ -6,6 +6,7 @@ import { api } from './api.js';
 import { copyText } from './dom.js';
 import { L } from './i18n.js';
 import { toast } from './layer.js';
+import { invalidate } from './render.js';
 import { currentRoute, formatRoute, navigate, viewRoute, VIEWS, withRoute } from './router.js';
 import { peek, prime, refresh } from './state.js';
 
@@ -114,6 +115,8 @@ export async function whileLeaving(what, id, work, after = () => {}) {
     after();
   } finally {
     leaving.delete(key);
+    // Refused by the server: the thing is still there and shows again.
+    invalidate();
   }
 }
 

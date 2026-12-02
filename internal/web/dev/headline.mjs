@@ -39,14 +39,19 @@ export function displayWidth(text) {
   return width;
 }
 
-/** A character that belongs to the one before it: never cut right in front of it. */
+const ZERO_WIDTH_JOINER = 0x200d;
+const MARK = /^\p{M}$/u;
+
+/** A code point that is drawn as part of the character before it: never cut right in front of it. */
 function joinsPrevious(codePoint) {
   return (
-    (codePoint >= 0x0300 && codePoint <= 0x036f) || // combining marks
-    (codePoint >= 0x1ab0 && codePoint <= 0x1aff) ||
-    (codePoint >= 0x20d0 && codePoint <= 0x20ff) ||
-    codePoint === 0x200d || // zero width joiner
-    (codePoint >= 0xfe00 && codePoint <= 0xfe0f) // variation selectors
+    codePoint === ZERO_WIDTH_JOINER ||
+    (codePoint >= 0xfe00 && codePoint <= 0xfe0f) || // variation selectors
+    (codePoint >= 0xe0100 && codePoint <= 0xe01ef) ||
+    (codePoint >= 0x1f3fb && codePoint <= 0x1f3ff) || // emoji skin tones
+    (codePoint >= 0x1160 && codePoint <= 0x11ff) || // Hangul vowels and final consonants
+    (codePoint >= 0xd7b0 && codePoint <= 0xd7ff) ||
+    MARK.test(String.fromCodePoint(codePoint)) // combining marks
   );
 }
 
@@ -89,12 +94,17 @@ export function headline(title, units = HEADLINE_UNITS) {
   }
   if (lastSpace > 0) return text.slice(0, lastSpace) + ELLIPSIS;
 
-  // One unbroken run. Cut it, backing off so a combining mark keeps its base character.
+  // One unbroken run. Cut it, backing off so that a combining mark keeps its base character
+  // and a joined emoji stays whole: never right before a joining code point, nor right after
+  // a zero width joiner.
   let cut = hardCut;
-  while (cut > 0 && cut < text.length && joinsPrevious(text.codePointAt(cut))) {
-    cut -= 1;
-    const unit = text.charCodeAt(cut);
-    if (cut > 0 && unit >= 0xdc00 && unit <= 0xdfff) cut -= 1;
+  while (cut > 0 && cut < text.length) {
+    // The code point in front of the cut: a low surrogate there means it takes two units.
+    const lower = text.charCodeAt(cut - 1);
+    const size = cut > 1 && lower >= 0xdc00 && lower <= 0xdfff ? 2 : 1;
+    const before = text.codePointAt(cut - size);
+    if (!joinsPrevious(text.codePointAt(cut)) && before !== ZERO_WIDTH_JOINER) break;
+    cut -= size;
   }
   return text.slice(0, cut) + ELLIPSIS;
 }

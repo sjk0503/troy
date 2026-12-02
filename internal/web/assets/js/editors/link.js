@@ -209,7 +209,7 @@ export function addLink(record) {
           const group = LINK_GROUPS.find((item) => item.key === key);
           return h('button', {
             class: cx('choice', choice === key && 'is-on', key === 'conflicts' && 'is-danger'), type: 'button', role: 'radio', key,
-            'aria-checked': String(choice === key),
+            'aria-checked': String(choice === key), title: `${linkPhrase(key)}: ${linkMeaning(key)}`,
             onClick: () => {
               choice = key;
               invalidateLayer();
@@ -234,11 +234,12 @@ export function addLink(record) {
           },
         })),
 
-    failure && h('p', { class: 'form-error', role: 'alert' }, icon('warning', { size: 14 }), h('span', null, failure)),
-    h('div', { class: 'dialog-actions' },
-      button(L('Cancel', '취소'), { onClick: close }),
-      button(L('Add link', '연결 추가'), { kind: 'primary', type: 'submit', disabled: !canAdd(), busy: saving })));
+    h('div', { class: 'dialog-foot' },
+      failure && h('p', { class: 'form-error', role: 'alert' }, icon('warning', { size: 14 }), h('span', null, failure)),
+      h('div', { class: 'dialog-actions' },
+        button(L('Cancel', '취소'), { onClick: close }),
+        button(L('Add link', '연결 추가'), { kind: 'primary', type: 'submit', disabled: !canAdd(), busy: saving }))));
   };
 
-  id = openDialog({ render, label: L('Add a link', '연결 추가'), size: 'large' });
+  id = openDialog({ render, label: L('Add a link', '연결 추가'), size: 'wide' });
 }

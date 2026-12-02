@@ -339,7 +339,7 @@ func TestHelper_AFragmentIsFoundWithoutCaseAndAccents(t *testing.T) {
 		{"D\u0131\u015f", "dis", false, "a dotless i is a letter of its own"},
 		{"\u0141\u00f3d\u017a", "lodz", false, "an l with a stroke is a letter of its own"},
 		{"\u0141\u00f3d\u017a", "\u0142odz", true, "the other letters of that name lose their marks"},
-		{"S\u00f8ren", "soren", false, "an o with a stroke is a letter of its own"},
+		{"K\u00f8kken", "kokken", false, "an o with a stroke is a letter of its own"},
 		{"\u304c\u304f", "\u304b\u304f", false, "Japanese: the voicing mark makes another syllable"},
 		{"\u0e01\u0e48\u0e32", "\u0e01\u0e32", false, "Thai: a tone mark stays"},
 		{"\u0e01\u0e48\u0e32", "\u0e01\u0e48\u0e32", true, "Thai: with its tone mark"},

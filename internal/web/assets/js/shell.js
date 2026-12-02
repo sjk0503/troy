@@ -11,7 +11,7 @@ import { currentRoute, formatRoute, navigate, viewRoute, VIEWS } from './router.
 import { remember, remembered } from './storage.js';
 import { themePreference, setTheme } from './theme.js';
 import { openMenu } from './layer.js';
-import { agent, stateGlyph, staleMark, iconButton, counted } from './components.js';
+import { agent, agentName, stateGlyph, staleMark, iconButton, counted } from './components.js';
 import { projectHref, projectRecordRoute, recordsHref } from './actions.js';
 import { openPalette } from './palette.js';
 import { newRecord } from './editors/record.js';
@@ -297,7 +297,7 @@ export function LiveStrip(route) {
             }
             items.push({
               label: item.record.headline,
-              hint: `${item.record.assignee ?? ''} ${item.record.claimedAt != null ? age(item.record.claimedAt) : ''}`.trim(),
+              hint: `${agentName(item.record.assignee)} ${item.record.claimedAt != null ? age(item.record.claimedAt) : ''}`.trim(),
               onSelect: () => navigate(projectRecordRoute(item.record, currentRoute())),
             });
           }

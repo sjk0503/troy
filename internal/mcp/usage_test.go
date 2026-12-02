@@ -84,7 +84,8 @@ var script = []string{
 func plainServer(t *testing.T, log *usage.Log) *Server {
 	t.Helper()
 	server := NewServer(ServerOptions{
-		Store: memoryStore(t, ""), Environment: map[string]string{}, WorkingDirectory: nowhere(), Tag: "abc", UsageLog: log,
+		Store: memoryStore(t, ""), Environment: map[string]string{}, WorkingDirectory: nowhere(), Home: elsewhere(t),
+		Tag: "abc", UsageLog: log,
 	})
 	t.Cleanup(server.Close)
 	return server
@@ -108,6 +109,8 @@ func TestUsageOneRowPerToolCallWithItsSizes(t *testing.T) {
 	unknown := h.rpc("tools/call", args{"name": "troy_nope", "arguments": args{}})
 	expect(t, has(unknown, "error"), "an unknown tool is a protocol error")
 
+	// Closing writes what a busy file made wait, so a slow machine sees every row too.
+	h.server.Close()
 	logged := rows(t, folder.log())
 	// The unknown tool is a protocol error row, without its name.
 	equal(t, events(logged), "initialize tools/list troy_projects troy_read tools/call")
@@ -156,6 +159,7 @@ func TestUsageACallThatReachesNoToolIsOneProtocolErrorRow(t *testing.T) {
 	expect(t, has(h.rpc("tools/call", args{"name": "troy_nope_zq7", "arguments": args{}}), "error"), "an unknown tool")
 	expect(t, has(h.rpc("tools/call", args{"name": "troy_projects", "arguments": list{1}}), "error"), "arguments that are a list")
 	expect(t, has(h.rpc("tools/call", args{"arguments": args{}}), "error"), "no tool name")
+	h.server.Close()
 	logged := rows(t, folder.log())
 	equal(t, events(logged), "tools/call tools/call tools/call")
 	for _, row := range logged {
@@ -180,6 +184,7 @@ func TestUsageStatelessDiscoveryIsLoggedToo(t *testing.T) {
 	discover := h.rpc("server/discover", args{"_meta": meta})
 	h.rpc("tools/list", args{"_meta": meta})
 	h.rpc("ping", nil)
+	h.server.Close()
 	logged := rows(t, folder.log())
 	equal(t, events(logged), "server/discover tools/list")
 	if len(logged) != 2 {
@@ -191,21 +196,25 @@ func TestUsageStatelessDiscoveryIsLoggedToo(t *testing.T) {
 
 func TestUsageTheHandshakeDoesNotCreateTheDatabase(t *testing.T) {
 	folder := newUsageFolder(t, "usage")
-	server := NewServer(ServerOptions{DBPath: folder.database(), Environment: map[string]string{}, WorkingDirectory: nowhere(), Tag: "abc"})
+	server := NewServer(ServerOptions{
+		DBPath: folder.database(), Environment: map[string]string{}, WorkingDirectory: nowhere(), Home: elsewhere(t), Tag: "abc",
+	})
 	defer server.Close()
 	drive(server, script[:2])
 	expect(t, !pathExists(folder.database()), "the handshake creates no database")
-	equal(t, events(rows(t, folder.log())), "initialize tools/list")
+	expect(t, pathExists(folder.path), "but the log's folder is there")
 	drive(server, script[2:3])
 	expect(t, pathExists(folder.database()), "the first tool call does")
+	// Read after closing, which writes what a busy file made wait.
 	server.Close()
-	expect(t, len(rows(t, folder.log())) == 3, "three rows in all")
+	equal(t, events(rows(t, folder.log())), "initialize tools/list troy_projects")
 }
 
 func TestUsageOffInTheEnvironmentWritesNothing(t *testing.T) {
 	folder := newUsageFolder(t, "usage")
 	server := NewServer(ServerOptions{
-		DBPath: folder.database(), Environment: map[string]string{"TROY_USAGE": "off"}, WorkingDirectory: nowhere(), Tag: "abc",
+		DBPath: folder.database(), Environment: map[string]string{"TROY_USAGE": "off"}, WorkingDirectory: nowhere(),
+		Home: elsewhere(t), Tag: "abc",
 	})
 	drive(server, script)
 	server.Close()

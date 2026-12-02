@@ -296,7 +296,7 @@ func TestProtocolDatabaseFailureIsAToolErrorNotAProtocolFailure(t *testing.T) {
 	check(t, os.WriteFile(file, []byte("x"), 0o644))
 	server := NewServer(ServerOptions{
 		DBPath: filepath.Join(file, "impossible", "troy.db"), Environment: map[string]string{},
-		WorkingDirectory: nowhere(), Tag: "abc",
+		WorkingDirectory: nowhere(), Home: elsewhere(t), Tag: "abc",
 	})
 	defer server.Close()
 	rpc := func(method, params string) JSON {
@@ -320,7 +320,9 @@ func TestProtocolDatabaseFailureIsAToolErrorNotAProtocolFailure(t *testing.T) {
 func TestProtocolServeReadsLongLinesAndWritesLineFeeds(t *testing.T) {
 	store := memoryStore(t, "")
 	project := must(store.CreateProject("Long", "", nil))(t)
-	server := NewServer(ServerOptions{Store: store, Environment: map[string]string{}, WorkingDirectory: nowhere(), Tag: "abc"})
+	server := NewServer(ServerOptions{
+		Store: store, Environment: map[string]string{}, WorkingDirectory: nowhere(), Home: elsewhere(t), Tag: "abc",
+	})
 	body := strings.Repeat("0123456789", 30_000) // far beyond the 64 KiB a line scanner takes
 	save := JSONFrom(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{
 		"name": "troy_save", "arguments": map[string]any{"project": project.ID, "kind": "note", "title": "Long", "body": body[:90_000]},

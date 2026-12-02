@@ -452,13 +452,15 @@ func runProgram(executable string, arguments []string, timeout time.Duration, en
 	command.Stdout = &printed
 	// At the time limit the program is asked to stop, and killed half a second later if it
 	// is still there.
-	command.Cancel = func() error {
+	stop := func() error {
 		if runtime.GOOS == "windows" {
 			return command.Process.Kill()
 		}
 		return command.Process.Signal(syscall.SIGTERM)
 	}
+	command.Cancel = stop
 	command.WaitDelay = 500 * time.Millisecond
+	withoutWindow(command)
 	if err := command.Start(); err != nil {
 		cancel()
 		return "", false
@@ -475,6 +477,9 @@ func runProgram(executable string, arguments []string, timeout time.Duration, en
 		}
 		return printed.String(), true
 	case <-limit.Done():
+		// Asked to stop before this returns, not whenever the watcher of the time limit gets
+		// to it: a hook that prints nothing and exits must not leave the program behind.
+		_ = stop()
 		return "", false
 	}
 }

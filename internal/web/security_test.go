@@ -463,14 +463,19 @@ func TestTheAppMayLoadOnlyItsOwnFiles(t *testing.T) {
 func TestRequestBodiesAreLimited(t *testing.T) {
 	h := newHarness(t)
 	project := h.project("Shop")
+	// Two megabytes, written out here: the test must not move with the number it checks.
+	const limit = 2 * 1024 * 1024
+	if maxBodyBytes != limit {
+		t.Fatalf("the limit is %d bytes, want %d", maxBodyBytes, limit)
+	}
 
 	// Over the limit: refused before anything is read into the store.
-	huge := `{"name": "Big", "summary": "` + strings.Repeat("a", maxBodyBytes) + `"}`
+	huge := `{"name": "Big", "summary": "` + strings.Repeat("a", limit) + `"}`
 	message := h.post("/api/projects", huge).wantError(http.StatusBadRequest, kindInvalid)
 	if !strings.Contains(message, "too large") {
 		t.Errorf("the message should say the request is too large, got %q", message)
 	}
-	padded := strings.Repeat(" ", maxBodyBytes) + `{"name": "Padded"}`
+	padded := strings.Repeat(" ", limit) + `{"name": "Padded"}`
 	h.post("/api/projects", padded).wantError(http.StatusBadRequest, kindInvalid)
 	if projects, _ := h.store.Projects(true); len(projects) != 1 {
 		t.Fatalf("a request that was too large created a project")
@@ -484,7 +489,7 @@ func TestRequestBodiesAreLimited(t *testing.T) {
 	}
 	// And exactly at the limit.
 	exact := `{"name": "Exact"}`
-	exact = strings.Repeat(" ", maxBodyBytes-len(exact)) + exact
+	exact = strings.Repeat(" ", limit-len(exact)) + exact
 	h.post("/api/projects", exact).ok()
 }
 

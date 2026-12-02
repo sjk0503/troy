@@ -451,12 +451,14 @@ function open({ editing, projects, projectId }) {
               }, kindIcon(record.kind), titleLine(record, { class: 'pick-title' }), recordId(record.id)))),
           ])),
 
-    failure && h('p', { class: 'form-error', role: 'alert' }, icon('warning', { size: 14 }), h('span', null, failure)),
-    h('div', { class: 'dialog-actions' },
-      h('span', { class: 'dialog-actions-note' }, creating
-        ? L('Saved by "app": agents see it at once.', '"app" 이름으로 저장되며 에이전트가 바로 볼 수 있습니다.') : null),
-      button(L('Cancel', '취소'), { onClick: askClose }),
-      button(creating ? L('Create', '만들기') : L('Save', '저장'), { kind: 'primary', type: 'submit', disabled: !canSave(), busy: saving })));
+    // What went wrong stays with the buttons, in view however far the form is scrolled.
+    h('div', { class: 'dialog-foot' },
+      failure && h('p', { class: 'form-error', role: 'alert' }, icon('warning', { size: 14 }), h('span', null, failure)),
+      h('div', { class: 'dialog-actions' },
+        h('span', { class: 'dialog-actions-note' }, creating
+          ? L('Saved by "app": agents see it at once.', '"app" 이름으로 저장되며 에이전트가 바로 볼 수 있습니다.') : null),
+        button(L('Cancel', '취소'), { onClick: askClose }),
+        button(creating ? L('Create', '만들기') : L('Save', '저장'), { kind: 'primary', type: 'submit', disabled: !canSave(), busy: saving }))));
   };
 
   id = openDialog({ render, label: creating ? L('New record', '새 기록') : L('Edit record', '기록 편집'), size: 'large', onRequestClose: askClose });

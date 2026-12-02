@@ -409,6 +409,11 @@ kbd {
   display: none;
 }
 
+/* While the server does not answer, nothing on screen is known to be going on right now. */
+.is-offline .st-doing .st-dot::after {
+  display: none;
+}
+
 @keyframes troy-pulse {
   0% {
     transform: scale(1);

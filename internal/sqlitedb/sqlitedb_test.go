@@ -1,12 +1,17 @@
 package sqlitedb
 
 import (
+	"database/sql/driver"
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"modernc.org/sqlite"
 )
 
 func open(t *testing.T, path string) *DB {
@@ -565,4 +570,249 @@ func TestFullTextSearchWithTheTrigramTokenizerIsAvailable(t *testing.T) {
 	if value, err := db.Int("SELECT json_array_length(?)", `["a","b"]`); err != nil || value != 2 {
 		t.Fatalf("json functions: %d %v", value, err)
 	}
+}
+
+// A statement is given exactly as many values as it has placeholders. The Swift wrapper asked
+// SQLite for the number; the driver here does not pass it on, so the wrapper counts.
+func TestTheNumberOfValuesMustMatchThePlaceholders(t *testing.T) {
+	db := open(t, ":memory:")
+	must(t, db.Execute("CREATE TABLE notes (id INTEGER PRIMARY KEY, title TEXT, body TEXT)"))
+	insert := "INSERT INTO notes (title, body) VALUES (?, ?)"
+	refused := func(err error, message string) {
+		t.Helper()
+		var failure *Error
+		if !errors.As(err, &failure) || failure.Message != message || failure.Code != 0 {
+			t.Errorf("expected %q, got %v", message, err)
+		}
+	}
+	_, err := db.Run(insert, "only one")
+	refused(err, "Internal error: 2 placeholders but 1 values.")
+	_, err = db.Run(insert, "a", "b", "c")
+	refused(err, "Internal error: 2 placeholders but 3 values.")
+	_, err = db.Run(insert)
+	refused(err, "Internal error: 2 placeholders but 0 values.")
+	if count, err := db.Int("SELECT count(*) FROM notes"); err != nil || count != 0 {
+		t.Fatalf("a refused statement wrote: %d rows, %v", count, err)
+	}
+	// The same text again, now with the right number: the refusal did not spoil the statement.
+	if changed, err := db.Run(insert, "a", "b"); err != nil || changed != 1 {
+		t.Fatalf("changed %d, %v", changed, err)
+	}
+	refused(db.Query("SELECT id FROM notes WHERE title = ?", nil, func(*Row) error { return nil }), "Internal error: 1 placeholders but 0 values.")
+	_, err = db.Int("SELECT count(*) FROM notes", 5)
+	refused(err, "Internal error: 0 placeholders but 1 values.")
+	_, err = db.Exists("SELECT 1 FROM notes WHERE title = ? AND body = ?", "a")
+	refused(err, "Internal error: 2 placeholders but 1 values.")
+	if db.LastFailureWasBusy() || db.LastFailureCode() != 0 {
+		t.Errorf("a refusal of the wrapper counts as a failure of SQLite: %d", db.LastFailureCode())
+	}
+	// A question mark in a string, in a quoted name or in a comment takes no value.
+	count, err := db.Int("SELECT count(*) FROM notes WHERE title <> 'what?' AND \"body\" <> ? /* why? */ -- really?\n", "x")
+	if err != nil || count != 1 {
+		t.Fatalf("count %d, %v", count, err)
+	}
+	// Numbered parameters are for SQLite to count: one value, used twice.
+	sum, err := db.Int("SELECT ?1 + ?1", 21)
+	if err != nil || sum != 42 {
+		t.Fatalf("sum %d, %v", sum, err)
+	}
+}
+
+func TestPlaceholders(t *testing.T) {
+	for sql, want := range map[string]int{
+		"":                                 0,
+		"SELECT 1":                         0,
+		"SELECT ?":                         1,
+		"SELECT ?, ?,?":                    3,
+		"SELECT ??":                        2,
+		"SELECT ? ;":                       1,
+		"SELECT ?;\n  -- done?\n":          1,
+		"SELECT '?', ?":                    1,
+		"SELECT 'it''s ?', ?":              1,
+		"SELECT '''?''', ?":                1,
+		"SELECT \"a?\", ?":                 1,
+		"SELECT \"a\"\"?\", ?":             1,
+		"SELECT `a?`, [b?], ?":             1,
+		"SELECT ? -- and ? more":           1,
+		"SELECT ? -- and ?\n, ?":           2,
+		"SELECT ? /* and ? */, ?":          2,
+		"SELECT ? /* never closed ?":       1,
+		"SELECT a - -?":                    1,
+		"SELECT a / ?":                     1,
+		"SELECT a->>'$.x?' FROM t WHERE ?": 1,
+		"SELECT x'3F', ?":                  1,
+		// Not for the wrapper to count.
+		"SELECT ?1":                   -1,
+		"SELECT ?, ?2":                -1,
+		"SELECT :name":                -1,
+		"SELECT @name":                -1,
+		"SELECT $name":                -1,
+		"SELECT ?; SELECT ?":          -1,
+		"SELECT ?; -- one\n SELECT 2": -1,
+		"SELECT 'never closed ?":      -1,
+		"SELECT \"never closed ?":     -1,
+		"SELECT [never closed ?":      -1,
+	} {
+		if got := placeholders(sql); got != want {
+			t.Errorf("placeholders(%q) = %d, want %d", sql, got, want)
+		}
+	}
+}
+
+// A DB that is dropped without Close is closed when the garbage collector finds it. That must
+// not happen while the last call on it is still inside SQLite: every method keeps its DB
+// reachable until it returns. Without that, the tests below end in "The database is closed.",
+// in "bad parameter or other API misuse" or in a crash inside the SQLite code.
+//
+// The databases are in memory: a file would stay open until the collector closes its dropped
+// connection, and on Windows an open file keeps the test's folder from being removed.
+
+// collect lets the collector find what is unreachable and the clean-up goroutine run.
+func collect() {
+	for round := 0; round < 3; round++ {
+		runtime.GC()
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// collect_garbage() is an SQL function of this test binary. SQLite calls it in the middle of a
+// statement, which is where the collector then runs.
+var registerCollectGarbage = sync.OnceValue(func() error {
+	return sqlite.RegisterScalarFunction("collect_garbage", 0, func(*sqlite.FunctionContext, []driver.Value) (driver.Value, error) {
+		collect()
+		return int64(1), nil
+	})
+})
+
+// Three rows, each of which calls collect_garbage().
+const collectingRows = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < 3) SELECT x * collect_garbage() AS x FROM c"
+
+func TestADroppedDatabaseIsNotClosedInTheMiddleOfItsLastCall(t *testing.T) {
+	must(t, registerCollectGarbage())
+	t.Run("between the rows of a query", func(t *testing.T) {
+		rows, sum, err := lastQueryOfADatabase(collect)
+		if err != nil || rows != 40 || sum != 820 {
+			t.Fatalf("%d rows with the sum %d, error %v", rows, sum, err)
+		}
+	})
+	t.Run("inside a query", func(t *testing.T) {
+		sum, err := lastSumOfADatabase()
+		if err != nil || sum != 6 {
+			t.Fatalf("the sum %d, error %v", sum, err)
+		}
+	})
+	t.Run("inside a statement with values", func(t *testing.T) {
+		changed, err := lastWriteOfADatabase()
+		if err != nil || changed != 3 {
+			t.Fatalf("%d rows changed, error %v", changed, err)
+		}
+	})
+	t.Run("inside several statements", func(t *testing.T) {
+		if err := lastScriptOfADatabase(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("inside a transaction", func(t *testing.T) {
+		if err := lastTransactionOfADatabase(collect); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// The functions below open a database and end with one call on it: nothing holds the DB once
+// that call has begun.
+
+//go:noinline
+func lastQueryOfADatabase(betweenRows func()) (rows int, sum int64, err error) {
+	db, err := Open(":memory:", true)
+	if err != nil {
+		return 0, 0, err
+	}
+	err = db.Query("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < 40) SELECT x FROM c", nil, func(row *Row) error {
+		rows++
+		sum += row.Int()
+		if rows <= 3 {
+			betweenRows()
+		}
+		return nil
+	})
+	return rows, sum, err
+}
+
+//go:noinline
+func lastSumOfADatabase() (int64, error) {
+	db, err := Open(":memory:", true)
+	if err != nil {
+		return 0, err
+	}
+	return db.Int("SELECT sum(x) FROM (" + collectingRows + ")")
+}
+
+//go:noinline
+func lastWriteOfADatabase() (int, error) {
+	db, err := Open(":memory:", true)
+	if err != nil {
+		return 0, err
+	}
+	if err := db.Execute("CREATE TABLE numbers (x INTEGER)"); err != nil {
+		return 0, err
+	}
+	return db.Run("INSERT INTO numbers SELECT x + ? FROM ("+collectingRows+")", 10)
+}
+
+//go:noinline
+func lastScriptOfADatabase() error {
+	db, err := Open(":memory:", true)
+	if err != nil {
+		return err
+	}
+	return db.Execute("CREATE TABLE numbers (x INTEGER); INSERT INTO numbers " + collectingRows + "; DELETE FROM numbers WHERE x = collect_garbage()")
+}
+
+//go:noinline
+func lastTransactionOfADatabase(inside func()) error {
+	db, err := Open(":memory:", true)
+	if err != nil {
+		return err
+	}
+	return db.Transaction(func() error {
+		inside()
+		return nil
+	})
+}
+
+// The same with the collector running all the time on another goroutine, while a statement
+// that takes a while is the last use of its DB.
+func TestADroppedDatabaseIsNotClosedWhileItsLastCallStillRuns(t *testing.T) {
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				runtime.GC()
+			}
+		}
+	}()
+	defer func() {
+		close(stop)
+		<-done
+	}()
+	for round := 0; round < 3; round++ {
+		count, err := lastCountOfADatabase()
+		if err != nil || count != 50_000 {
+			t.Fatalf("round %d: the statement that was running when its DB became unreachable counted %d rows, error %v", round, count, err)
+		}
+	}
+}
+
+//go:noinline
+func lastCountOfADatabase() (int64, error) {
+	db, err := Open(":memory:", true)
+	if err != nil {
+		return 0, err
+	}
+	return db.Int("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < ?) SELECT count(*) FROM c", 50_000)
 }

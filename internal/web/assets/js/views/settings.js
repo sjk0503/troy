@@ -108,10 +108,11 @@ function clientRow(client, guide) {
         }))),
     note && h('p', { class: cx('client-note', note.error && 'is-error'), role: 'status' },
       note.error ? icon('warning', { size: 14 }) : icon('check', { size: 14 }), h('span', null, note.text)),
-    client.id === 'codex' && client.hasHooks && h('p', { class: 'client-hint' }, icon('info', { size: 14 }),
+    // What is left for the person to do themselves, once the client is connected.
+    client.id === 'codex' && client.hasHooks && client.connected === true && h('p', { class: 'client-hint' }, icon('info', { size: 14 }),
       h('span', null, L('Codex runs a new hook only after you have reviewed and trusted it: /hooks in the CLI, Review hooks in the app.',
         'Codex는 새 훅을 직접 검토하고 신뢰한 뒤에만 실행합니다. CLI에서는 /hooks, 앱에서는 Review hooks에서 확인하세요.'))),
-    client.id === 'claude-code' && guide && h('div', { class: 'client-hint is-block' },
+    client.id === 'claude-code' && guide && client.connected !== false && client.installed && h('div', { class: 'client-hint is-block' },
       icon('info', { size: 14 }),
       h('div', null,
         h('strong', null, L('One more step, yours to take: allow Troy\'s tools.', '직접 해야 할 한 가지: Troy 도구를 허용하세요.')),
@@ -198,9 +199,12 @@ async function addExample() {
   working = 'demo';
   invalidate();
   try {
+    const known = new Set((everyProject() ?? []).map((item) => item.project.id));
     const result = await api.post('/api/demo', { language: L('en', 'ko') });
     refresh();
-    toast(L(`Added "${result.project.name}".`, `"${result.project.name}" 프로젝트를 추가했습니다.`), 'ok');
+    // The server adds the example once; asked again, it answers with the one that is there.
+    if (known.has(result.project.id)) toast(L(`"${result.project.name}" is already here. Opened it.`, `"${result.project.name}" 프로젝트가 이미 있어 그대로 열었습니다.`), 'info');
+    else toast(L(`Added "${result.project.name}".`, `"${result.project.name}" 프로젝트를 추가했습니다.`), 'ok');
     navigate({ view: 'now', project: result.project.id, record: null });
   } catch (error) {
     reportError(error);
@@ -279,12 +283,14 @@ function aboutSection() {
 }
 
 export function SettingsView(route) {
+  // The sections above the one asked for grow while their content loads.
+  const loading = [query('/api/clients'), query('/api/guide'), query('/api/meta')].some((entry) => entry.data === undefined && !entry.error);
   return h('div', {
     class: 'settings', key: 'settings',
-    updated: (node) => scrollToSection(node, route.section),
+    updated: (node) => scrollToSection(node, route.section, loading),
     mounted: (node) => {
       scrolledSection = null;
-      scrollToSection(node, route.section);
+      scrollToSection(node, route.section, loading);
     },
   },
   clientsSection(),
@@ -294,10 +300,14 @@ export function SettingsView(route) {
   aboutSection());
 }
 
-function scrollToSection(node, name) {
+/**
+ * Brings the section the address names to the top, once. While the page is still loading
+ * the section keeps moving down, so it is brought back until everything has arrived.
+ */
+function scrollToSection(node, name, loading) {
   if (!name || scrolledSection === name) return;
   const target = node.querySelector(`#settings-${name}`);
   if (!target) return;
-  scrolledSection = name;
   target.scrollIntoView({ block: 'start' });
+  if (!loading) scrolledSection = name;
 }

@@ -5,7 +5,7 @@
 import { h, cx } from './dom.js';
 import { icon, relationGlyph } from './icons.js';
 import { L, particle } from './i18n.js';
-import { timestamp } from './format.js';
+import { agentParts, timestamp } from './format.js';
 import { peek, query, retry } from './state.js';
 import { invalidate } from './render.js';
 import { currentRoute, formatRoute, VIEWS } from './router.js';
@@ -77,9 +77,10 @@ function advisoryLine(advisory, route) {
   const link = recordLink(other, route);
   if (advisory.kind === 'pathOverlap') {
     const who = other.assignee ?? L('another session', '다른 세션');
+    const mine = agentParts(other.assignee).isPerson;
     return h('div', { class: 'advisory advisory-danger' }, icon('warning', { size: 14 }), h('span', null,
-      L([`${who} is working on `, link, ', which touches the same files: '],
-        [`${who}${particle(who, '이', '가')} 작업 중인 `, link, `${particle(name, '이', '가')} 같은 파일을 건드립니다: `]),
+      L([mine ? 'You are working on ' : `${who} is working on `, link, ', which touches the same files: '],
+        [mine ? '내가 작업 중인 ' : `${who}${particle(who, '이', '가')} 작업 중인 `, link, `${particle(name, '이', '가')} 같은 파일을 건드립니다: `]),
       h('code', { class: 'path' }, advisory.detail)));
   }
   if (advisory.kind === 'unfinishedDependency') {

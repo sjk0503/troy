@@ -335,7 +335,11 @@ test('with --auth the API needs the sign-in cookie', async (t) => {
   const refused = await fetch(base + '/api/now');
   assert.equal(refused.status, 401);
   assert.equal((await refused.json()).error.kind, 'unauthorized');
-  assert.equal((await fetch(base + '/js/main.js')).status !== 401, true, 'static files hold no data and need no cookie');
+  const script = await fetch(base + '/js/main.js');
+  assert.equal(script.status, 200, 'static files hold no data and need no cookie');
+  // The app's files come with the policy the Go server sends, so what it forbids fails here too.
+  assert.match(script.headers.get('content-security-policy'), /default-src 'self'; script-src 'self';/);
+  assert.equal((await fetch(base + '/dev/headline.mjs')).headers.get('content-security-policy'), null, 'the development folder is not the app');
   const signIn = await fetch(mock.url, { redirect: 'manual' });
   assert.equal(signIn.status, 302);
   assert.match(signIn.headers.get('set-cookie'), /^troy_session=secret; HttpOnly; SameSite=Strict; Path=\/$/);

@@ -268,10 +268,11 @@ function open(editing) {
           onClick: () => askDeleteProject({ project: editing, stats: stats ?? { records: 0 } }, () => close()),
         }))),
 
-    failure && h('p', { class: 'form-error', role: 'alert' }, icon('warning', { size: 14 }), h('span', null, failure)),
-    h('div', { class: 'dialog-actions' },
-      button(L('Cancel', '취소'), { onClick: askClose }),
-      button(creating ? L('Create', '만들기') : L('Save', '저장'), { kind: 'primary', type: 'submit', disabled: !canSave(), busy: saving })));
+    h('div', { class: 'dialog-foot' },
+      failure && h('p', { class: 'form-error', role: 'alert' }, icon('warning', { size: 14 }), h('span', null, failure)),
+      h('div', { class: 'dialog-actions' },
+        button(L('Cancel', '취소'), { onClick: askClose }),
+        button(creating ? L('Create', '만들기') : L('Save', '저장'), { kind: 'primary', type: 'submit', disabled: !canSave(), busy: saving }))));
   };
 
   id = openDialog({ render, label: creating ? L('New project', '새 프로젝트') : L('Edit project', '프로젝트 편집'), size: 'medium', onRequestClose: askClose });
