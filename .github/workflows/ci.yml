@@ -4,29 +4,75 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
-  build:
-    runs-on: macos-26
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Toolchain
-        run: swift --version
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
 
-      - name: Build
-        run: swift build
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Toolchain
+        run: go version
+
+      - name: Vet
+        run: go vet ./...
 
       - name: Test
-        # Keep unrelated suites from competing with the SQLite lock timing checks on hosted runners.
-        run: swift test --no-parallel
+        run: go test ./...
 
-      - name: Assemble app
-        run: Scripts/build-app.sh
+      - name: Web app tests
+        run: node --test "internal/web/jstest/**/*.test.mjs"
 
-      - name: Zip app
-        run: ditto -c -k --keepParent build/Troy.app build/Troy.zip
+      - name: Build
+        run: go build -o build/ ./cmd/troy
+
+      # Drives the built server over real pipes in both protocol generations.
+      # The script waits on pipes with select, which Windows offers for sockets only.
+      - name: MCP smoke test
+        if: runner.os != 'Windows'
+        run: python3 Scripts/smoke-mcp.py build/troy
+
+      - name: Command line smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin=build/troy
+          [ "$RUNNER_OS" = "Windows" ] && bin=build/troy.exe
+          db="$RUNNER_TEMP/troy-smoke.db"
+          "$bin" version
+          "$bin" --db "$db" demo
+          "$bin" --db "$db" projects
+          "$bin" --db "$db" doctor
+
+  dist:
+    name: Cross-compile
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build every target
+        run: Scripts/dist.sh
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Troy.app
-          path: build/Troy.zip
+          name: troy-binaries
+          path: dist/

@@ -1,0 +1,181 @@
+# Troy local HTTP API
+
+`troy ui` starts a small HTTP server on the loopback interface and opens the web app it serves.
+The web app is the only intended client. This file is the contract between the Go server
+(`internal/web`) and the web app (`internal/web/assets`).
+
+Everything is JSON unless noted. Field names are camelCase. Times are integer milliseconds since
+1970 (`Millis`). Ids are integers.
+
+## Server rules
+
+- Listens on `127.0.0.1` only, on a free port (or `--port`). Never on another interface.
+- Every request must carry a `Host` header of `127.0.0.1:<port>` or `localhost:<port>`. Anything
+  else is answered with 403, which stops DNS rebinding.
+- **Sign-in.** The server makes a random token at start. `troy ui` opens
+  `http://127.0.0.1:<port>/?t=<token>`. A request to `/` with the right `t` sets the cookie
+  `troy_session` (`HttpOnly`, `SameSite=Strict`, `Path=/`) and redirects to `/`. Every `/api/`
+  request needs that cookie. Without it the answer is 401 with the error shape below, and the app
+  shows how to open Troy again.
+- **Writes** (`POST`, `PATCH`, `PUT`, `DELETE`) also need the header `X-Troy: 1`, and when the
+  browser sends `Origin` it must be the server's own origin. The app sends `X-Troy: 1` on every
+  request.
+- Static files of the app are served without the cookie (they hold no data).
+- Records written through this API carry the agent label `app`. A status change made here is the
+  person's decision and always takes over a claim.
+
+### Errors
+
+Any non-2xx answer has this body:
+
+    { "error": { "kind": "notFound" | "invalid" | "conflict" | "database" | "unauthorized" | "forbidden", "message": "text for the person" } }
+
+Status codes: 400 `invalid`, 401 `unauthorized`, 403 `forbidden`, 404 `notFound`, 409 `conflict`,
+500 `database`.
+
+## Shapes
+
+    RecordSummary {
+      id, projectId: number
+      kind: "task" | "decision" | "note" | "result" | "prompt"
+      status: "open" | "doing" | "done" | "dropped"
+      title: string
+      headline: string          // short label made from the title by the server; use it where space is tight
+      preview: string           // start of the body on one line
+      tags: string[]
+      paths: string[]
+      source: string            // who created it, for example "claude-code/a3f" or "app"
+      assignee: string | null   // set only while status is "doing"
+      claimedAt: Millis | null
+      stale: boolean            // doing, and claimed more than 24 hours ago
+      isSuperseded: boolean
+      linkCount: number
+      createdAt, updatedAt: Millis
+    }
+
+    Record = RecordSummary & { body: string, rev: number }
+
+    Project { id, name, summary: string, paths: string[], status: "active" | "archived", createdAt, updatedAt: Millis }
+    ProjectStats { records, openTasks, doing: number, lastActivity: Millis | null }
+    ProjectSummary { project: Project, stats: ProjectStats }
+
+    Relation = "part_of" | "depends_on" | "derived_from" | "supersedes" | "relates_to" | "conflicts_with"
+    RecordLink { id, sourceId, targetId: number, relation: Relation, note, createdBy: string, createdAt: Millis }
+    LinkedRecord { link: RecordLink, other: RecordSummary, isOutgoing: boolean, phrase: string }
+        // phrase: "part of", "contains", "depends on", "blocks", "derived from", "led to",
+        // "supersedes", "superseded by", "relates to", "conflicts with" (English; the app translates)
+
+    Advisory { kind: "pathOverlap" | "unfinishedDependency" | "conflict", other: RecordSummary, detail: string }
+    BlockedRecord { record: RecordSummary, waitingOn: RecordSummary[] }
+    Collision { first, second: RecordSummary, kind: "pathOverlap" | "conflict" | "unfinishedDependency", detail: string }
+
+    ProjectOverview {
+      project: Project, stats: ProjectStats
+      kindCounts: { task, decision, note, result, prompt: number }
+      doing: RecordSummary[]        // oldest claim first
+      ready: RecordSummary[]        // open tasks that wait on nothing
+      blocked: BlockedRecord[]
+      collisions: Collision[]
+      decisions: RecordSummary[]    // in effect, newest first
+      recent: RecordSummary[]       // most recently updated, not listed above
+      parents: { [recordId: string]: number[] }   // for the records above: the ids they are part_of
+    }
+
+    GraphSnapshot { records: RecordSummary[], links: RecordLink[], truncated: boolean }
+    RecordDetail { record: Record, project: { id, name }, links: LinkedRecord[], advisories: Advisory[] }
+    RecordVersion { id, recordId, rev: number, actor: string, changedAt: Millis,
+                    title?, body?: string, kind?, status?, tags?, paths?: string[], projectId?: number, assignee?: string }
+    SearchHit { record: RecordSummary, snippet: string }
+    SimilarRecord { record: RecordSummary, score: number }   // 0..1; 0.85 and above is probably the same item
+    TagCount { tag: string, count: number }
+
+Relations read "source <relation> target":
+
+| Relation | Source is | Flow of work (earlier to later) |
+|---|---|---|
+| `part_of` | the sub-task, target is the parent | none; containment |
+| `depends_on` | the dependent, target is the prerequisite | target to source |
+| `derived_from` | the product, target is the origin | target to source |
+| `supersedes` | the newer record, target is the replaced one | target to source |
+| `relates_to` | either (stored with the smaller id as source) | none; symmetric |
+| `conflicts_with` | either (stored with the smaller id as source) | none; symmetric |
+
+## Endpoints
+
+### State
+
+    GET /api/meta
+      -> { version, os: "windows" | "darwin" | "linux", dbPath, usageLogPath: string,
+           ftsAvailable: boolean, dataVersion: number }
+
+    GET /api/now
+      -> { dataVersion: number,
+           doing: [{ record: RecordSummary, projectName: string }],   // every active project, oldest claim first
+           projects: ProjectSummary[] }                               // active projects, most recently active first
+
+    GET /api/events                       (text/event-stream)
+      event: change   data: { "dataVersion": number }    sent when the database changed, at most about once a second
+      A comment line every 15 seconds keeps the connection open.
+
+### Projects
+
+    GET    /api/projects?archived=1            -> ProjectSummary[]
+    POST   /api/projects                       { name, summary?, paths?: string[] } -> Project
+    PATCH  /api/projects/{id}                  { name?, summary?, status?, paths? } -> Project     (paths replaces the list)
+    DELETE /api/projects/{id}                  -> 204
+    GET    /api/projects/{id}/overview         -> ProjectOverview
+    GET    /api/projects/{id}/brief?sessionStart=0|1
+      -> { text: string, chars: number, tokens: number }
+         // exactly what troy_context returns (or, with sessionStart=1, what the session-start hook
+         // prints) for this project, with its estimated token count
+    GET    /api/projects/{id}/export           -> text/markdown, as an attachment
+
+### Records
+
+    GET    /api/records?project=&kind=task,decision&status=open,doing&tag=&superseded=1&sort=updated|created&limit=&offset=
+      -> RecordSummary[]                        // project omitted means every project; limit default 200, at most 1000
+    GET    /api/records/{id}                   -> RecordDetail
+    GET    /api/records/{id}/versions          -> RecordVersion[]   (newest first)
+    POST   /api/records
+      { projectId, kind, title, body?, tags?, paths?, status?, parent?: number,
+        links?: [{ to: number, relation: Relation, note?: string }] }
+      -> { record: Record, links: RecordLink[], deduplicated: boolean, similar: SimilarRecord[], advisories: Advisory[] }
+    PATCH  /api/records/{id}
+      { title?, body?, append?, kind?, status?, tags?, paths?, projectId?, expectedRev?: number }
+      -> { record: Record, changed: boolean, advisories: Advisory[], movedFrom: number | null }
+    DELETE /api/records/{id}                   -> 204
+
+    GET    /api/search?q=&project=&kind=&status=&tag=&limit=      -> SearchHit[]     (limit default 20, at most 100)
+    GET    /api/similar?title=&tags=a,b&project=&exclude=1,2      -> SimilarRecord[]
+    GET    /api/tags?project=                  -> TagCount[]
+
+### Links
+
+    POST   /api/links                          { from, to: number, relation: Relation, note?: string } -> RecordLink
+    DELETE /api/links/{id}                     -> 204
+
+### Graph
+
+    GET    /api/graph?project=                 -> GraphSnapshot     (project omitted means every project)
+
+### Usage and cost
+
+    GET    /api/stats?days=7
+      -> the object `troy stats --json` prints (see internal/usage), or { "exists": false } when there is no usage log
+
+### Setup
+
+    GET    /api/clients
+      -> [{ id: string, name: string, installed: boolean,
+            connected: boolean | null,        // null: cannot tell
+            hasHooks: boolean,                // this client supports a session-start hook
+            hook: boolean | null,             // the hook is installed
+            manual: string }]                 // what to paste when connecting by hand
+    POST   /api/clients/{id}/connect           -> { message: string }
+    POST   /api/clients/{id}/disconnect        -> { message: string }
+    GET    /api/guide
+      -> { instructions: string,   // section for AGENTS.md or CLAUDE.md
+           hook: string,           // the session-start hook as JSON
+           allowRule: string }     // the Claude Code permission rule
+    POST   /api/demo                           { language: "en" | "ko" } -> { project: Project }
+    GET    /api/backup                         -> the database as one file, as an attachment (a consistent copy)
