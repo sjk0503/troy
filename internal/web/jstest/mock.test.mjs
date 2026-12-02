@@ -333,32 +333,61 @@ test('the mock answers as docs/HTTP-API.md says', async (t) => {
   assert.equal((await write('POST', '/api/demo', { language: 'ko' })).body.project.name, '망고 노트 (예시)');
 });
 
-test('with --auth the API needs the sign-in cookie', async (t) => {
-  const mock = await startMock({ port: 0, auth: true, token: 'secret' });
+test('with --auth the mock signs in as the real server does: a one-time code, the fragment, the Bearer header', async (t) => {
+  const mock = await startMock({ port: 0, auth: true, token: 'first-code-0123456789' });
   t.after(() => mock.close());
   const base = mock.url.split('/?')[0];
+  assert.equal(mock.url, `${base}/?t=first-code-0123456789`);
   const refused = await fetch(base + '/api/now');
   assert.equal(refused.status, 401);
   assert.equal((await refused.json()).error.kind, 'unauthorized');
   const script = await fetch(base + '/js/main.js');
-  assert.equal(script.status, 200, 'static files hold no data and need no cookie');
+  assert.equal(script.status, 200, 'static files hold no data and need no sign-in');
   // The app's files come with the policy the Go server sends, so what it forbids fails here too.
   assert.match(script.headers.get('content-security-policy'), /default-src 'self'; script-src 'self';/);
   assert.equal((await fetch(base + '/dev/headline.mjs')).headers.get('content-security-policy'), null, 'the development folder is not the app');
+
+  // The code is traded at / for a secret of the browser's own, in the fragment; no cookie.
+  assert.equal((await fetch(mock.url, { method: 'HEAD', redirect: 'manual' })).headers.get('location'), '/', 'HEAD does not use the code up');
   const signIn = await fetch(mock.url, { redirect: 'manual' });
   assert.equal(signIn.status, 302);
-  assert.match(signIn.headers.get('set-cookie'), /^troy_session=secret; HttpOnly; SameSite=Strict; Path=\/$/);
-  const allowed = await fetch(base + '/api/now', { headers: { Cookie: 'troy_session=secret' } });
+  assert.equal(signIn.headers.get('set-cookie'), null);
+  const secret = /^\/#s=([0-9a-f]{64})$/.exec(signIn.headers.get('location'))?.[1];
+  assert.ok(secret, `redirected to ${signIn.headers.get('location')}`);
+  const again = await fetch(mock.url, { redirect: 'manual' });
+  assert.equal(again.headers.get('location'), '/', 'the code works once');
+
+  const allowed = await fetch(base + '/api/now', { headers: { Authorization: `Bearer ${secret}` } });
   assert.equal(allowed.status, 200);
+  const asCookie = await fetch(base + '/api/now', { headers: { Cookie: `troy_session=${secret}` } });
+  assert.equal(asCookie.status, 401, 'a cookie signs nothing in');
+  const events = await fetch(base + '/api/events', { headers: { Authorization: `Bearer ${secret}` } });
+  assert.equal(events.status, 200);
+  await events.body.cancel();
+  assert.equal((await fetch(base + '/api/events')).status, 401);
+
+  // A fresh code for the command line only, with the secret of the run.
+  const forbidden = await fetch(base + '/api/sign-in-code', { method: 'POST', headers: { Authorization: `Bearer ${secret}`, 'X-Troy': '1' } });
+  assert.equal(forbidden.status, 403);
+  const issued = await fetch(base + '/api/sign-in-code', { method: 'POST', headers: { Authorization: `Bearer ${mock.runToken}`, 'X-Troy': '1' } });
+  const { code } = await issued.json();
+  const second = await fetch(`${base}/?t=${code}`, { redirect: 'manual' });
+  assert.match(second.headers.get('location'), /^\/#s=[0-9a-f]{64}$/);
+  assert.notEqual(second.headers.get('location'), signIn.headers.get('location'));
+
   // fetch does not let a caller set Host, so this request is made by hand.
   const wrongHost = await new Promise((resolve, reject) => {
     const port = Number(new URL(base).port);
-    request({ host: '127.0.0.1', port, path: '/api/now', headers: { Cookie: 'troy_session=secret', Host: 'evil.example' } }, (response) => {
+    request({ host: '127.0.0.1', port, path: '/api/now', headers: { Authorization: `Bearer ${secret}`, Host: 'evil.example' } }, (response) => {
       response.resume();
       resolve(response.statusCode);
     }).on('error', reject).end();
   });
   assert.equal(wrongHost, 403, 'another Host header is a rebinding attempt');
+
+  // A restart signs every page out.
+  await fetch(base + '/__dev/sign-out', { method: 'POST' });
+  assert.equal((await fetch(base + '/api/now', { headers: { Authorization: `Bearer ${secret}` } })).status, 401);
 });
 
 // MARK: Holders and usage

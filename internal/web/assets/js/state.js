@@ -8,6 +8,7 @@
 // the page is patched in place, scroll position, selection and half-typed input stay too.
 
 import { api } from './api.js';
+import { openEventStream } from './events.js';
 
 /**
  * @typedef {object} Entry
@@ -169,85 +170,77 @@ export function retry(path) {
 }
 
 // MARK: The event stream
+//
+// Read with fetch (events.js), because EventSource cannot send the sign-in header. A 401 is
+// the API layer's to report (api.js signs the page out); everything else is retried.
 
-let source = null;
-let retryTimer = null;
+let stream = null;
 let wasDown = false;
+let watchingPage = false;
+/** Set by disconnectLive: the page is signed out and listens no more. */
+let stopped = false;
 
-function closeSource() {
-  if (source) {
-    source.close();
-    source = null;
-  }
-}
-
-async function probe() {
-  // The stream gives no reason for a failure. Asking a plain question tells a signed-out
-  // page (401, handled by the API layer) from a server that is gone.
+function onChangeEvent(event) {
+  if (event.event !== 'change') return;
+  let version = null;
   try {
-    await api.get('/api/meta');
-    return true;
+    version = JSON.parse(event.data).dataVersion;
   } catch {
-    return false;
+    version = null;
   }
+  if (version != null && version === live.dataVersion) return;
+  live.dataVersion = version;
+  refresh();
 }
 
-function reconnectLater() {
-  if (retryTimer) return;
-  retryTimer = setTimeout(async () => {
-    retryTimer = null;
-    if (await probe()) connectLive();
-    else {
-      setLive('offline');
-      reconnectLater();
-    }
-  }, 3000);
+function watchPage() {
+  if (watchingPage || typeof globalThis.addEventListener !== 'function') return;
+  watchingPage = true;
+  // The page goes away: close the stream rather than leave it to the browser.
+  globalThis.addEventListener('pagehide', () => {
+    if (!stream) return;
+    stream.close();
+    stream = null;
+    wasDown = true;
+  });
+  // Back from the back-forward cache: open it again.
+  globalThis.addEventListener('pageshow', (event) => {
+    if (event.persisted && !stream && !stopped) connectLive();
+  });
 }
 
 /** Starts listening for changes. Reconnects by itself; `live.status` says how it is going. */
 export function connectLive() {
-  closeSource();
-  if (typeof EventSource === 'undefined') {
+  disconnectLive();
+  stopped = false;
+  watchPage();
+  if (typeof fetch !== 'function' || typeof TextDecoder === 'undefined') {
     setLive('offline');
     return;
   }
-  source = new EventSource('/api/events');
-  source.addEventListener('open', () => {
-    setLive('live');
-    // Changes made while the stream was down were missed.
-    if (wasDown) refresh();
-    wasDown = false;
-  });
-  source.addEventListener('change', (event) => {
-    let version = null;
-    try {
-      version = JSON.parse(event.data).dataVersion;
-    } catch {
-      version = null;
-    }
-    if (version != null && version === live.dataVersion) return;
-    live.dataVersion = version;
-    refresh();
-  });
-  source.addEventListener('error', () => {
-    wasDown = true;
-    if (source && source.readyState === EventSource.CLOSED) {
-      closeSource();
-      setLive('reconnecting');
-      reconnectLater();
-    } else {
-      setLive('reconnecting');
-      // The browser retries by itself; find out meanwhile whether the page was signed out.
-      probe().then((answering) => {
-        if (!answering && live.status === 'reconnecting') setLive('offline');
-      });
-    }
+  stream = openEventStream({
+    open: (signal) => api.stream('/api/events', { signal }),
+    onOpen: () => {
+      setLive('live');
+      // Changes made while the stream was down were missed.
+      if (wasDown) refresh();
+      wasDown = false;
+    },
+    onEvent: onChangeEvent,
+    onDown: (how) => {
+      wasDown = true;
+      setLive(how === 'dropped' ? 'reconnecting' : 'offline');
+    },
+    onSignedOut: () => {
+      stream = null;
+      stopped = true;
+    },
   });
 }
 
 /** Stops listening, for a page that has been signed out. */
 export function disconnectLive() {
-  closeSource();
-  if (retryTimer) clearTimeout(retryTimer);
-  retryTimer = null;
+  if (stream) stream.close();
+  stream = null;
+  stopped = true;
 }

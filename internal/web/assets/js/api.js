@@ -1,10 +1,13 @@
 // Talking to the local Troy server, as docs/HTTP-API.md describes it.
 //
-// Every request carries `X-Troy: 1` (the server requires it on writes). A failure becomes
+// Every request carries `Authorization: Bearer <secret>`, the secret this tab signed in with
+// (session.js), and `X-Troy: 1` (the server requires it on writes). No cookie is sent: the
+// server neither sets nor reads one. A failure becomes
 // an ApiError whose `kind` is the server's: notFound, invalid, conflict, database,
 // unauthorized or forbidden, or `network` when the server did not answer at all.
 
 import { L } from './i18n.js';
+import { forgetSecret, signInHeaders } from './session.js';
 
 export class ApiError extends Error {
   /**
@@ -29,7 +32,20 @@ export function onSignedOut(listener) {
   whenSignedOut = listener;
 }
 
-async function failure(response) {
+/** The server no longer knows this tab's secret: forget it and tell whoever listens. */
+export function signedOut(error) {
+  forgetSecret();
+  whenSignedOut(error);
+}
+
+/** The ApiError of a server that did not answer at all. */
+export function notAnswering() {
+  return new ApiError('network', L(
+    'Troy is not answering. It may have been closed: run "troy ui" to start it again.',
+    'Troy가 응답하지 않습니다. 종료되었을 수 있습니다. "troy ui"를 실행해 다시 시작하세요.'));
+}
+
+export async function failure(response) {
   let kind = KIND_OF_STATUS[response.status] ?? 'database';
   let message = '';
   try {
@@ -47,9 +63,9 @@ async function failure(response) {
   return new ApiError(kind, message, response.status);
 }
 
-async function send(method, path, body, signal) {
-  const headers = { 'X-Troy': '1', Accept: 'application/json' };
-  const init = { method, headers, signal, cache: 'no-store', credentials: 'same-origin' };
+async function send(method, path, body, signal, accept = 'application/json') {
+  const headers = { ...signInHeaders(), 'X-Troy': '1', Accept: accept };
+  const init = { method, headers, signal, cache: 'no-store', credentials: 'omit' };
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
     init.body = JSON.stringify(body);
@@ -59,13 +75,11 @@ async function send(method, path, body, signal) {
     response = await fetch(path, init);
   } catch (error) {
     if (error?.name === 'AbortError') throw error;
-    throw new ApiError('network', L(
-      'Troy is not answering. It may have been closed: run "troy ui" to start it again.',
-      'Troy가 응답하지 않습니다. 종료되었을 수 있습니다. "troy ui"를 실행해 다시 시작하세요.'));
+    throw notAnswering();
   }
   if (!response.ok) {
     const error = await failure(response);
-    if (response.status === 401) whenSignedOut(error);
+    if (response.status === 401) signedOut(error);
     throw error;
   }
   return response;
@@ -101,8 +115,15 @@ export const api = {
   delete: (path) => json('DELETE', path),
 
   /**
-   * A file the server sends as an attachment (a backup, an export). Resolves to its bytes
-   * and the name the server gave it, so a failure can be shown instead of saved as a file.
+   * The open answer of a stream (the event stream), signed in like every request. A 401
+   * signs the page out; any other failure is an ApiError.
+   */
+  stream: (path, { signal } = {}) => send('GET', path, undefined, signal, 'text/event-stream'),
+
+  /**
+   * A file the server sends as an attachment (a backup, an export). It is fetched with the
+   * sign-in header (navigating to it could not send one) and resolves to its bytes and the
+   * name the server gave it, so a failure can be shown instead of saved as a file.
    */
   async file(path) {
     const response = await send('GET', path);

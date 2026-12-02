@@ -235,6 +235,31 @@ func (s *Store) Stats(projectID int64) (ProjectStats, error) {
 	})
 }
 
+// ProjectChangedSince says whether the project's state may have changed at or after since,
+// read in one snapshot. It is true when any of these happened at that moment or later:
+//   - a record of the project was created or updated;
+//   - a link touching a record of the project was created;
+//   - the project itself was updated (renamed, its summary, paths or status changed);
+//   - a record was moved into the project or out of it. A move that changes nothing else
+//     keeps the record's updated_at, so moves are read from the history the version trigger
+//     writes: a version row holds the previous project and the time of the move. Moved out is
+//     a version row whose previous project is this one; moved in is a version row with a
+//     previous project on a record that is in this project now.
+//
+// Known limit: a deleted record and a removed link leave no trace in the file, so neither is
+// seen. Neither is a move whose version row was pruned (each record keeps LimitVersionKeep
+// versions) or that went with a record deleted since. Times are stored in milliseconds; a
+// since between two milliseconds counts from the next one. A project that does not exist is
+// ErrorNotFound.
+func (s *Store) ProjectChangedSince(projectID int64, since time.Time) (bool, error) {
+	return readValue(s, func(db *sqlitedb.DB) (bool, error) {
+		if _, err := s.fetchProject(db, projectID); err != nil {
+			return false, err
+		}
+		return s.projectChangedSince(db, projectID, millisAtOrAfter(since))
+	})
+}
+
 // ResolveProject finds the project a caller means.
 //   - reference given: digits are an id; otherwise an exact name (case-insensitive); otherwise
 //     the only project whose name contains it. Archived projects can be named explicitly.

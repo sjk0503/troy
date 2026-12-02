@@ -8,8 +8,8 @@
 //   --lang ko|en    language of the example project (default en)
 //   --empty         start with no projects: the first-run screen
 //   --large         add a made-up project of about 150 records, plus small ones
-//   --auth          require the sign-in cookie as the real server does; prints the address to open
-//   --token <text>  the sign-in token to use with --auth (default: random)
+//   --auth          sign in as the real server does; prints the address to open (works once)
+//   --token <text>  the sign-in code of that address, with --auth (default: random)
 //   --slow <ms>     delay every API answer, to look at loading states
 //   --os <name>     the system the server says it runs on: darwin (default), windows or linux
 //   --usage <mode>  what /api/stats answers: full (default), old (a log from before the newer
@@ -285,7 +285,7 @@ async function serveFile(response, root, relative, method, { policy = false } = 
 // MARK: The server
 
 /**
- * Starts the mock. Returns `{ server, store, url, token, close }`; tests and scripts use it
+ * Starts the mock. Returns `{ server, store, url, runToken, signInUrl, close }`; tests and scripts use it
  * directly, the command line below prints where it listens.
  */
 export async function startMock(given = {}) {
@@ -294,7 +294,34 @@ export async function startMock(given = {}) {
   config.usage ??= config.empty ? 'none' : config.oldServer ? 'old' : 'full';
   let store = buildStore(config);
   let clients = makeClients(config.os);
-  let token = config.token ?? randomBytes(16).toString('hex');
+  // Sign-in as the real server does it (docs/HTTP-API.md, "Server rules"): the address carries
+  // a code that works once and expires; it is traded at / for a secret of the browser's own,
+  // handed over in the fragment (/#s=<secret>); every API request then carries that secret
+  // as Authorization: Bearer. No cookie is set or read. `runToken` stands for the secret of
+  // the run the command line has: it alone may ask for a fresh code.
+  const CODE_LIFE = 10 * 60_000;
+  const codes = new Map();
+  const sessions = new Set();
+  const runToken = randomBytes(32).toString('hex');
+  const newCode = (given = null) => {
+    const code = given ?? randomBytes(32).toString('hex');
+    codes.set(code, Date.now() + CODE_LIFE);
+    return code;
+  };
+  const takeCode = (code) => {
+    const expires = codes.get(code);
+    codes.delete(code);
+    return expires != null && Date.now() < expires;
+  };
+  const bearer = (request) => {
+    const header = request.headers.authorization ?? '';
+    return header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+  };
+  const signedIn = (request) => {
+    const given = bearer(request);
+    return given !== '' && (given === runToken || sessions.has(given));
+  };
+  let firstUrl = null;
   const streams = new Set();
 
   // At most one change event a second, as the real server promises.
@@ -342,6 +369,10 @@ export async function startMock(given = {}) {
         version: version(), os: config.os, dbPath: PLACES[config.os].database, usageLogPath: PLACES[config.os].usage,
         ftsAvailable: true, dataVersion: store.dataVersion,
       });
+    }
+    if (route === 'POST sign-in-code' && parts.length === 1) {
+      if (bearer(request) !== runToken) throw new HttpError('forbidden', 'Only the troy command line may ask for a sign-in code.');
+      return ok({ code: newCode() });
     }
     if (route === 'GET now' && parts.length === 1) return ok(store.now());
     if (route === 'GET events' && parts.length === 1) {
@@ -511,12 +542,17 @@ export async function startMock(given = {}) {
       changed();
       return sendJSON(response, 200, { dataVersion: store.dataVersion });
     }
+    if (url.pathname === '/__dev/sign-in' && request.method === 'POST') {
+      // What a second `troy ui` prints: a fresh address that signs one more browser in, once.
+      return sendJSON(response, 200, { url: signInUrl() });
+    }
     if (url.pathname === '/__dev/sign-out' && request.method === 'POST') {
       // What a restart of `troy ui` does to an open page: its session is no longer valid.
       config.auth = true;
-      token = randomBytes(16).toString('hex');
+      sessions.clear();
+      codes.clear();
       for (const stream of streams) stream.end();
-      return sendJSON(response, 200, { url: `${origin()}/?t=${token}` });
+      return sendJSON(response, 200, { url: signInUrl() });
     }
     if (url.pathname === '/__dev/usage' && request.method === 'POST') {
       // What /api/stats answers from now on: { mode: "full" | "old" | "quiet" | "none" }.
@@ -528,7 +564,7 @@ export async function startMock(given = {}) {
     if (url.pathname === '/__dev/state') {
       return sendJSON(response, 200, {
         dataVersion: store.dataVersion, projects: store.projects.length, records: store.records.length, links: store.links.length,
-        streams: streams.size, auth: config.auth, url: config.auth ? `${origin()}/?t=${token}` : origin() + '/',
+        streams: streams.size, auth: config.auth, sessions: sessions.size, url: config.auth ? signInUrl() : origin() + '/',
       });
     }
     throw new HttpError('notFound', 'No such test control.');
@@ -547,11 +583,8 @@ export async function startMock(given = {}) {
       if (url.pathname.startsWith('/__dev/')) return await control(request, response, url);
 
       if (url.pathname.startsWith('/api/') || url.pathname === '/api') {
-        if (config.auth) {
-          const cookies = Object.fromEntries((request.headers.cookie ?? '').split(';').map((pair) => pair.trim().split('=')).filter((pair) => pair.length === 2));
-          if (cookies.troy_session !== token) {
-            return sendError(response, 'unauthorized', 'This page is no longer signed in. Run "troy ui" to open Troy again.');
-          }
+        if (config.auth && !signedIn(request)) {
+          return sendError(response, 'unauthorized', 'This page is not signed in. Run "troy ui" to open Troy again.');
         }
         if (method !== 'GET' && method !== 'HEAD') {
           if (request.headers['x-troy'] !== '1') return sendError(response, 'forbidden', 'Writes need the X-Troy header.');
@@ -564,13 +597,15 @@ export async function startMock(given = {}) {
 
       if (method !== 'GET' && method !== 'HEAD') return sendError(response, 'notFound', 'No such endpoint.');
 
-      // Sign-in: the address `troy ui` opens carries the token once.
+      // Sign-in: the address `troy ui` opens carries a code that works once. Only GET uses it.
       if (url.pathname === '/' && url.searchParams.has('t')) {
-        if (url.searchParams.get('t') === token) {
-          response.writeHead(302, { Location: '/', 'Set-Cookie': `troy_session=${token}; HttpOnly; SameSite=Strict; Path=/`, 'Cache-Control': 'no-store' });
-        } else {
-          response.writeHead(302, { Location: '/', 'Cache-Control': 'no-store' });
+        let location = '/';
+        if (method === 'GET' && takeCode(url.searchParams.get('t'))) {
+          const session = randomBytes(32).toString('hex');
+          sessions.add(session);
+          location = `/#s=${session}`;
         }
+        response.writeHead(302, { Location: location, 'Cache-Control': 'no-store' });
         return response.end();
       }
       // The graph engineer's harness and fixtures, as files.
@@ -589,12 +624,21 @@ export async function startMock(given = {}) {
     server.listen(config.port, '127.0.0.1', ready);
   });
   config.port = server.address().port;
+  // The address to print: it signs one browser in, once.
+  function signInUrl() {
+    return `${origin()}/?t=${newCode()}`;
+  }
+  if (config.auth) firstUrl = `${origin()}/?t=${newCode(config.token)}`;
 
   return {
     server,
     get store() { return store; },
-    get token() { return token; },
-    get url() { return config.auth ? `${origin()}/?t=${token}` : `${origin()}/`; },
+    /** The secret of the run, as the command line has it: Authorization: Bearer, and POST /api/sign-in-code. */
+    get runToken() { return runToken; },
+    /** The address printed at start. With --auth it signs one browser in, once. */
+    get url() { return config.auth ? (firstUrl ??= signInUrl()) : `${origin()}/`; },
+    /** A fresh address that signs one more browser in, once (what a second `troy ui` prints). */
+    signInUrl,
     close: () => new Promise((closed) => {
       clearInterval(keepAlive);
       if (pending) clearTimeout(pending);

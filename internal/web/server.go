@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -27,15 +26,14 @@ type server struct {
 	assets fs.FS
 	// The secret of this run. It is kept in the state file (readable by its owner only) and
 	// proves a request comes from the command line of the same account (Authorization:
-	// Bearer). It is never in an address, a command line or a cookie.
+	// Bearer). It is never in an address or a command line.
 	token string
 	// Sign-in codes (each signs one browser in, once, before it expires) and the sessions of
-	// the browsers signed in, each a secret of its own.
+	// the browsers signed in, each a secret of its own. A session secret lives in memory only:
+	// it is never written to the state file, a log line or an error message.
 	signIns  sync.Mutex
 	codes    map[string]time.Time
 	sessions map[string]bool
-	// The port the server listens on. Part of the cookie's name.
-	port int
 	// The database file as an absolute path, or ":memory:".
 	dbPath string
 	// The clock `stale` is measured with.
@@ -134,7 +132,7 @@ func isWrite(method string) bool {
 func (s *server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	// A browser says where a request comes from. One made by a page of another origin, be it
 	// another site or another port of this machine, is refused whatever it asks for. A browser
-	// that says nothing (and curl) is judged by the cookie alone.
+	// that says nothing (and curl) is judged by its Authorization header alone.
 	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
 		writeError(w, http.StatusForbidden, kindForbidden, "Troy takes requests from its own app only.")
 		return
@@ -196,11 +194,6 @@ func newToken() (string, error) {
 	return hex.EncodeToString(raw), nil
 }
 
-// cookieName is the session cookie of the server on port. The port is in the name because a
-// browser keeps one jar per host, not per port: two Troy servers on one machine would
-// otherwise overwrite each other's cookie.
-func cookieName(port int) string { return "troy_session_" + strconv.Itoa(port) }
-
 // sameToken compares in constant time. Both sides are hashed first, so the comparison takes
 // the same time whatever was sent, its length included.
 func sameToken(given, token string) bool {
@@ -254,7 +247,9 @@ func (s *server) takeSignInCode(code string) bool {
 	return true
 }
 
-// newSession makes the secret of one signed-in browser: the value of its cookie.
+// newSession makes the secret of one signed-in browser. The app keeps it in sessionStorage
+// and sends it as Authorization: Bearer; it is never a cookie, because a browser sends the
+// cookies of 127.0.0.1 to every server on that address, whatever its port.
 func (s *server) newSession() (string, error) {
 	session, err := newToken()
 	if err != nil {
@@ -299,44 +294,32 @@ func (s *server) fromCommandLine(r *http.Request) bool {
 	return given != "" && sameToken(given, s.token)
 }
 
-// signedIn reports whether the request comes from a signed-in browser (its session cookie, or
-// its session as Authorization: Bearer) or from the command line (the secret of the run as
-// Authorization: Bearer).
+// signedIn reports whether the request comes from a signed-in browser (its session secret as
+// Authorization: Bearer) or from the command line (the secret of the run as Authorization:
+// Bearer). Nothing else signs a request in: a cookie is not looked at.
 func (s *server) signedIn(r *http.Request) bool {
-	if s.fromCommandLine(r) {
-		return true
+	given := bearer(r)
+	if given == "" {
+		return false
 	}
-	if given := bearer(r); given != "" && s.knownSession(given) {
-		return true
-	}
-	name := cookieName(s.port)
-	signedIn := false
-	for _, cookie := range r.Cookies() {
-		// No early return: every cookie of that name is compared.
-		if cookie.Name == name && cookie.Value != "" && s.knownSession(cookie.Value) {
-			signedIn = true
-		}
-	}
-	return signedIn
+	return sameToken(given, s.token) || s.knownSession(given)
 }
 
-// signIn answers GET /?t=<code>: a sign-in code that is still good is used up and sets a
-// session cookie of its own. Either way the browser is sent on to `/`, so the code does not
-// stay in the address bar; with a wrong one the app loads, finds it is not signed in and says
-// how to open Troy again.
+// signIn answers GET /?t=<code>. A sign-in code that is still good is used up, and the
+// browser is sent on to /#s=<session>: a secret of its own, in the fragment, which a browser
+// never sends to any server. The app moves it into sessionStorage and takes it out of the
+// address before anything else reads the address. With a wrong, used or expired code (or
+// with HEAD, which must not use a code up) the browser is sent on to / without a secret: the
+// app loads, finds it is not signed in and says how to open Troy again. Either way the code
+// does not stay in the address bar.
 func (s *server) signIn(w http.ResponseWriter, r *http.Request) {
+	location := "/"
 	if r.Method == http.MethodGet && s.takeSignInCode(r.URL.Query().Get("t")) {
 		if session, err := s.newSession(); err == nil {
-			http.SetCookie(w, &http.Cookie{
-				Name:     cookieName(s.port),
-				Value:    session,
-				Path:     "/",
-				HttpOnly: true,
-				SameSite: http.SameSiteStrictMode,
-			})
+			location = "/#s=" + session
 		}
 	}
-	w.Header().Set("Location", "/")
+	w.Header().Set("Location", location)
 	w.WriteHeader(http.StatusFound)
 }
 

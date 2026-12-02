@@ -2,15 +2,19 @@ package web
 
 import (
 	"net/http"
+	"os"
 	"strconv"
+	"strings"
 	"testing"
 )
 
 // The address `troy ui` prints and opens signs a browser in once. What it carries is not the
-// secret of the run (the one in the state file), and neither is the cookie: a browser sends a
-// cookie of 127.0.0.1 to every port of the machine, and a browser's command line can be read
-// by other accounts, so neither may be worth more than one browser's session.
-func TestTheSignInAddressWorksOnceAndTheCookieIsNotTheRunSecret(t *testing.T) {
+// secret of the run (the one in the state file), and neither is the secret the browser gets:
+// a browser's command line can be read by other accounts, so the address may not be worth
+// more than one browser's session, once. The browser's secret comes back in the fragment of
+// the redirect and is never a cookie: a browser sends the cookies of 127.0.0.1 to every
+// server on that address, whatever its port.
+func TestTheSignInAddressWorksOnceAndTheBrowserSecretIsNotTheRunSecret(t *testing.T) {
 	r := startRun(t, nil)
 	state, found := readState(StatePath(r.dbPath))
 	if !found {
@@ -19,22 +23,34 @@ func TestTheSignInAddressWorksOnceAndTheCookieIsNotTheRunSecret(t *testing.T) {
 	client := &http.Client{Timeout: patience, Transport: &http.Transport{DisableKeepAlives: true},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	base := "http://127.0.0.1:" + strconv.Itoa(r.port)
-	signIn := func(address string) []*http.Cookie {
+	// signIn opens an address and returns the session secret it handed over, or "".
+	signIn := func(address string) string {
 		t.Helper()
 		response, err := client.Get(address)
 		if err != nil {
 			t.Fatal(err)
 		}
 		response.Body.Close()
-		if response.StatusCode != http.StatusFound || response.Header.Get("Location") != "/" {
-			t.Fatalf("sign-in: status %d to %q", response.StatusCode, response.Header.Get("Location"))
+		if response.StatusCode != http.StatusFound {
+			t.Fatalf("sign-in: status %d", response.StatusCode)
 		}
-		return response.Cookies()
+		if cookies := response.Cookies(); len(cookies) != 0 {
+			t.Errorf("sign-in set cookies: %v", cookies)
+		}
+		location := response.Header.Get("Location")
+		if location == "/" {
+			return ""
+		}
+		session, ok := sessionIn(location)
+		if !ok {
+			t.Fatalf("sign-in sent the browser to %q", location)
+		}
+		return session
 	}
-	status := func(cookie *http.Cookie) int {
+	status := func(edit func(*http.Request)) int {
 		t.Helper()
 		request, _ := http.NewRequest(http.MethodGet, base+"/api/meta", nil)
-		request.AddCookie(cookie)
+		edit(request)
 		response, err := client.Do(request)
 		if err != nil {
 			t.Fatal(err)
@@ -42,27 +58,36 @@ func TestTheSignInAddressWorksOnceAndTheCookieIsNotTheRunSecret(t *testing.T) {
 		response.Body.Close()
 		return response.StatusCode
 	}
+	bearer := func(secret string) func(*http.Request) {
+		return func(request *http.Request) { request.Header.Set("Authorization", "Bearer "+secret) }
+	}
+	cookie := func(secret string) func(*http.Request) {
+		return func(request *http.Request) {
+			request.AddCookie(&http.Cookie{Name: "troy_session_" + strconv.Itoa(r.port), Value: secret})
+		}
+	}
 
-	cookies := signIn(r.address)
-	if len(cookies) != 1 || cookies[0].Name != cookieName(r.port) {
-		t.Fatalf("the printed address set %v", cookies)
+	first := signIn(r.address)
+	if first == "" || first == state.Token || strings.Contains(r.address, state.Token) {
+		t.Fatal("the sign-in address or the browser's secret is the secret of the run")
 	}
-	if cookies[0].Value == state.Token || "/?t="+state.Token == r.address[len(base):] {
-		t.Error("the sign-in address or the cookie carries the secret of the run")
+	if got := status(bearer(first)); got != http.StatusOK {
+		t.Errorf("the browser's secret as the header: status %d", got)
 	}
-	if got := status(cookies[0]); got != http.StatusOK {
-		t.Errorf("the session cookie: status %d", got)
+	// The cookie of the old sign-in signs nothing in.
+	if got := status(cookie(first)); got != http.StatusUnauthorized {
+		t.Errorf("the browser's secret as a cookie: status %d, want 401", got)
+	}
+	if got := status(cookie(state.Token)); got != http.StatusUnauthorized {
+		t.Errorf("the run's secret as a cookie: status %d, want 401", got)
 	}
 	// Used once: the same address signs nobody in again.
-	if again := signIn(r.address); len(again) != 0 {
-		t.Errorf("the address signed in a second time: %v", again)
+	if again := signIn(r.address); again != "" {
+		t.Error("the address signed in a second time")
 	}
-	// The secret of the run neither signs in nor works as a cookie.
-	if cookies := signIn(base + "/?t=" + state.Token); len(cookies) != 0 {
-		t.Errorf("the run's secret signed a browser in: %v", cookies)
-	}
-	if got := status(&http.Cookie{Name: cookieName(r.port), Value: state.Token}); got != http.StatusUnauthorized {
-		t.Errorf("the run's secret as a cookie: status %d, want 401", got)
+	// The secret of the run does not sign a browser in.
+	if got := signIn(base + "/?t=" + state.Token); got != "" {
+		t.Error("the run's secret signed a browser in")
 	}
 	// A second `troy ui` gets an address of its own, which signs in another browser once.
 	address, ok := Running(r.dbPath)
@@ -70,14 +95,29 @@ func TestTheSignInAddressWorksOnceAndTheCookieIsNotTheRunSecret(t *testing.T) {
 		t.Fatalf("Running = %q, %v", address, ok)
 	}
 	second := signIn(address)
-	if len(second) != 1 || second[0].Value == cookies[0].Value || second[0].Value == state.Token {
-		t.Fatalf("the second address set %v", second)
+	if second == "" || second == first || second == state.Token {
+		t.Fatal("the second address did not hand over a secret of its own")
 	}
-	if again := signIn(address); len(again) != 0 {
-		t.Errorf("the second address signed in twice: %v", again)
+	if again := signIn(address); again != "" {
+		t.Error("the second address signed in twice")
 	}
 	// Both browsers stay signed in.
-	if status(cookies[0]) != http.StatusOK || status(second[0]) != http.StatusOK {
+	if status(bearer(first)) != http.StatusOK || status(bearer(second)) != http.StatusOK {
 		t.Error("a browser lost its session")
+	}
+
+	// No browser's secret is written anywhere: not in the state file, not in what was printed.
+	data, err := os.ReadFile(StatePath(r.dbPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	printed := strings.Join(r.out.lines(), "\n")
+	for _, secret := range []string{first, second} {
+		if strings.Contains(string(data), secret) {
+			t.Error("the state file holds a browser's secret")
+		}
+		if strings.Contains(printed, secret) {
+			t.Error("a printed line holds a browser's secret")
+		}
 	}
 }

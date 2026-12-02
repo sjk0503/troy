@@ -104,7 +104,7 @@ func newHarness(t *testing.T, configure ...harnessOption) *harness {
 
 	listening := httptest.NewUnstartedServer(nil)
 	h.port = listening.Listener.Addr().(*net.TCPAddr).Port
-	h.server = newServer(options, assets, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", h.port, set)
+	h.server = newServer(options, assets, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", set)
 	session, err := h.server.newSession()
 	if err != nil {
 		t.Fatal(err)
@@ -147,10 +147,8 @@ func (h *harness) outside(agent string) *core.Store {
 	return openStore(h.t, h.dbPath, agent, h.clock.now)
 }
 
-// cookie is the session cookie of a browser signed in to the harness's server.
-func (h *harness) cookie() *http.Cookie {
-	return &http.Cookie{Name: cookieName(h.port), Value: h.session}
-}
+// authorization is the header a browser signed in to the harness's server sends.
+func (h *harness) authorization() string { return "Bearer " + h.session }
 
 // code is a fresh sign-in code of the harness's server.
 func (h *harness) code() string {
@@ -170,7 +168,8 @@ type reply struct {
 	body   []byte
 }
 
-// request sends one request as the app would: signed in, and with X-Troy on a write. edit can
+// request sends one request as the app would: signed in (Authorization: Bearer with the
+// browser's session secret), and with X-Troy on a write. edit can
 // change it before it goes out.
 func (h *harness) request(method, path string, body any, edit ...func(*http.Request)) reply {
 	h.t.Helper()
@@ -202,7 +201,7 @@ func (h *harness) try(method, path string, body any, edit ...func(*http.Request)
 	if err != nil {
 		return reply{}, err
 	}
-	request.AddCookie(h.cookie())
+	request.Header.Set("Authorization", h.authorization())
 	if isWrite(method) {
 		request.Header.Set("X-Troy", "1")
 	}

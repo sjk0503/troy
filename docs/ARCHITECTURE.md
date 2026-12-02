@@ -491,7 +491,7 @@ that one call, and only that folder is removed afterwards. A new file gets its n
 rename that fails when the name is taken (table above), so two backups started for the same
 file cannot both succeed; on a volume that has no such rename the name is claimed with an empty
 file first, which every file system creates in one step. It is safe while other processes
-write. The app's Back Up (`GET /api/backup`) makes the same copy in a temporary folder made for
+write. The app's **Download a backup** in Settings (`GET /api/backup`) makes the same copy in a temporary folder made for
 that request and sends it as a download; the browser decides where it goes. Copying `troy.db`
 by hand is not a backup: in WAL mode the newest writes are in `troy.db-wal` until SQLite moves
 them over, and while a client or the app keeps the database open that can be everything since
@@ -577,7 +577,7 @@ In a work folder that is no repository the first line reads
 error (for a worktree whose main folder git could not name, and for a folder that holds
 projects, with a sentence saying so):
 
-    troy: No project is linked to /home/me/dev, and Troy does not create one here: the home folder, a drive and the folders right in them hold projects, and Troy does not take them for one. Active projects: #1 Mango Notes (demo). Pass "project": an id or a name.
+    No project is linked to /home/me/dev, and Troy does not create one here: the home folder, a drive and the folders right in them hold projects, and Troy does not take them for one. Active projects: #1 Mango Notes (demo). Pass "project": an id or a name.
 
 There is no delete tool. An agent marks a record `dropped`; removing data is done in the app.
 
@@ -636,8 +636,9 @@ Superseded records add `superseded`. Ages are `5m`, `2h`, `3d`, `2w`, then a dat
 
 Empty sections are left out. The default budget is 6,000 characters. A section that does not
 fit ends with a line saying how many records were left out, and sections that do not fit at
-all are named at the end. The same project with `"max_chars": 900`, read by another session
-after the session that claimed #12 had ended:
+all are named at the end. The same project with `"max_chars": 1000` (the smallest budget; a smaller one is raised to
+it), read by another session after the session that claimed #12 had ended. Header and footer
+left out:
 
     IN PROGRESS
     #6 Local-first sync engine (claude-code/a3f, 2h; part of #1; paths: App/Sync)
@@ -866,7 +867,7 @@ sends before work starts.
     Instructions: 1,030 characters, ~368 tokens
     Definitions loaded up front (troy_save, troy_update): 2,868 characters, ~1,024 tokens
     All 8 definitions, for clients that load every tool: 6,360 characters, ~2,271 tokens
-    Session start in this folder (project #1 Mango Notes (demo)): 1,618 characters, ~579 tokens
+    Session start in this folder (project #1 Mango Notes (demo)): 1,483 characters, ~531 tokens
 
 Those definitions are counted as the client receives them, title and annotations included.
 [RESEARCH.md](RESEARCH.md) compares 0.2 and 0.3 by name, description and schema: the
@@ -1123,11 +1124,11 @@ compare-then-rename, where a save in the instant between the two is still lost.
 `troy ui` starts an HTTP server on 127.0.0.1 and opens the app in a browser: a window without
 browser controls (`--app=`) when a Chromium-family browser is installed (Edge on Windows;
 Chrome, Edge, Brave or Chromium on macOS and Linux), else the default browser. It prints the
-address it serves at, which carries the sign-in token:
+address it serves at, which carries a sign-in code:
 
     Troy is running at http://127.0.0.1:37503/?t=<64 hex digits>
 
-It serves until it is stopped (Ctrl+C). `--port` chooses the port, `--no-open` opens no
+The code works once and expires after ten minutes. It serves until it is stopped (Ctrl+C). `--port` chooses the port, `--no-open` opens no
 browser, and `--idle-exit <seconds>` stops it once nothing has used it for that long: no event
 stream connected and no request answered (before the first request it waits at least a
 minute, so a browser that is slow to start does not find it gone). `--detach` starts it again
@@ -1136,29 +1137,39 @@ what the launchers that `install.sh` and `install.ps1` add run, so the app stops
 some minutes after its window is closed.
 
 **One server per database.** Once the server listens it writes `ui.json` next to the database:
-its process id, port, token, start time, database and version, readable only by the person
-(mode 0600; on Windows an access list for the current account only, inheriting nothing). A
-second `troy ui` reads the file, asks the server it names (`GET /api/meta` with the token,
-within about two seconds) whether it serves the same database, and if so opens that one:
+its process id, port, the secret of the run (`token`), start time, database and version,
+readable only by the person (mode 0600; on Windows an access list for the current account
+only, inheriting nothing). A second `troy ui` reads the file and asks the server it names,
+with the run secret as `Authorization: Bearer` and within about two seconds each:
+`GET /api/meta`, to check that it serves the same database, and if it does,
+`POST /api/sign-in-code` for a fresh sign-in code. It then opens that server with the new
+code:
 
     Troy is already running at http://127.0.0.1:37503/?t=<64 hex digits>
 
-A server removes the file when it stops, but only while the file still holds its own token.
+A server removes the file when it stops, but only while the file still holds its own secret.
 Two databases in one folder share the file's place: the one started last owns it, and a second
 `troy ui` for the other starts a second server, which is harmless.
 
 **Sign-in and other web pages.** The server exists for one person on one computer, and its
 rules follow from that ([HTTP-API.md](HTTP-API.md) has them in full). It listens on 127.0.0.1
 only, never on another interface, and answers only a `Host` that names a loopback host
-(127.0.0.1, localhost or [::1]), which stops DNS rebinding. A random token made at start is
-the only way in: the address `troy ui` opens carries it, the server trades it for an
-`HttpOnly`, `SameSite=Strict` cookie named after the port (a browser keeps one cookie jar per
-host, so two servers must not share a name), and every `/api/` request needs that cookie. A
+(127.0.0.1, localhost or [::1]), which stops DNS rebinding. A random secret made at start,
+kept in `ui.json`, proves that a request comes from the troy command line of the same account
+(`Authorization: Bearer`). It never appears in an address. The address `troy ui` opens
+carries a sign-in code that works once and expires after ten minutes, because an address ends
+up in the browser's command line and history. The server trades the code for a new secret for
+that browser and redirects to `/#s=<secret>`: a fragment is never sent to a server, and the
+app moves the secret into `sessionStorage` and out of the address at once. The app sends it as
+`Authorization: Bearer`. No cookie is used, because a browser sends the cookies of 127.0.0.1
+to every server there, whatever its port. Every `/api/` request needs a browser's secret or
+the run secret. A
 request that a browser says comes from another origin is refused, writes also need the header
 `X-Troy: 1`, which a form or a link cannot set, and preflights are refused without CORS
 headers, so a page of another site can neither read nor write. The app's pages carry a
-`Content-Security-Policy` that allows only their own scripts, styles, images, fonts and
-connections; API answers allow nothing. No endpoint takes a file path from the browser and
+`Content-Security-Policy` that allows only their own scripts, images, fonts and connections,
+and their own and inline styles (the app sets styles through the DOM); no inline script, no
+plugins, no framing. API answers allow nothing. No endpoint takes a file path from the browser and
 writes to it: the backup and the exports are downloads.
 
 **Events.** `GET /api/events` is a server-sent event stream. One watcher serves every browser:

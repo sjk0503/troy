@@ -26,7 +26,7 @@ func TestAppFilesAreServedWithTheirTypes(t *testing.T) {
 		// A query changes nothing.
 		"/js/main.js?v=3": {"js/main.js", "text/javascript; charset=utf-8"},
 	} {
-		got := h.get(path, without("Cookie")).ok()
+		got := h.get(path, without("Authorization")).ok()
 		if kind := got.header.Get("Content-Type"); kind != want.kind {
 			t.Errorf("%s: Content-Type %q, want %q", path, kind, want.kind)
 		}
@@ -110,7 +110,7 @@ func TestEmbeddedAppHasItsPage(t *testing.T) {
 
 	// And it is what a server serves when nothing else is asked for.
 	h := newHarness(t, withAssets(files))
-	got := h.get("/", without("Cookie")).ok()
+	got := h.get("/", without("Authorization")).ok()
 	if string(got.body) != string(page) || got.header.Get("Content-Type") != "text/html; charset=utf-8" {
 		t.Errorf("/ is not the embedded index.html")
 	}

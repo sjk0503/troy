@@ -152,13 +152,21 @@ func (r *running) browserSession() string {
 		r.t.Fatal(err)
 	}
 	response.Body.Close()
-	for _, cookie := range response.Cookies() {
-		if cookie.Name == cookieName(r.port) {
-			return cookie.Value
-		}
+	session, ok := sessionIn(response.Header.Get("Location"))
+	if !ok {
+		r.t.Fatalf("signing in sent the browser to %q, want /#s=<session>", response.Header.Get("Location"))
 	}
-	r.t.Fatal("signing in set no cookie")
-	return ""
+	return session
+}
+
+// sessionIn is the session secret a sign-in redirect hands the browser in the fragment of
+// /#s=<session>.
+func sessionIn(location string) (string, bool) {
+	session, ok := strings.CutPrefix(location, "/#s=")
+	if !ok || !isToken(session) {
+		return "", false
+	}
+	return session, true
 }
 
 func (r *running) status(path string) int {
@@ -201,7 +209,8 @@ func TestRunListensOnLoopbackOnlyAndPrintsTheAddress(t *testing.T) {
 		}
 	}
 
-	// The printed address is all a browser needs.
+	// The printed address is all a browser needs: it ends at the app, with the browser's own
+	// secret in the fragment (which no request carries) and nothing in the cookie jar.
 	jar, _ := cookiejar.New(nil)
 	browser := &http.Client{Jar: jar, Timeout: patience}
 	response, err := browser.Get(r.address)
@@ -209,10 +218,17 @@ func TestRunListensOnLoopbackOnlyAndPrintsTheAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 	response.Body.Close()
-	if response.StatusCode != http.StatusOK || response.Request.URL.Path != "/" || response.Request.URL.RawQuery != "" {
-		t.Errorf("opening the address ends at %s with status %d, want the app at /", response.Request.URL, response.StatusCode)
+	final := response.Request.URL
+	if response.StatusCode != http.StatusOK || final.Path != "/" || final.RawQuery != "" || !strings.HasPrefix(final.Fragment, "s=") {
+		t.Errorf("opening the address ends at %s with status %d, want the app at /#s=<session>", final, response.StatusCode)
 	}
-	response, err = browser.Get("http://127.0.0.1:" + strconv.Itoa(r.port) + "/api/meta")
+	if cookies := jar.Cookies(final); len(cookies) != 0 {
+		t.Errorf("signing in set cookies: %v", cookies)
+	}
+	session := strings.TrimPrefix(final.Fragment, "s=")
+	request, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(r.port)+"/api/meta", nil)
+	request.Header.Set("Authorization", "Bearer "+session)
+	response, err = browser.Do(request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +258,7 @@ func TestRunSendsWritesThroughToTheEventStream(t *testing.T) {
 	// without waiting for the next look at the database.
 	r := startRun(t, func(_ *Options, set *settings) { set.pollEvery, set.minInterval = time.Hour, time.Millisecond })
 	h := &harness{t: t, store: r.store, dbPath: r.dbPath, port: r.port, base: "http://127.0.0.1:" + strconv.Itoa(r.port),
-		server: &server{port: r.port}, session: r.browserSession(), client: &http.Client{Timeout: patience}}
+		server: &server{}, session: r.browserSession(), client: &http.Client{Timeout: patience}}
 	events := h.openStream()
 	h.post("/api/projects", map[string]any{"name": "Shop"}).ok()
 	if announced := events.change(); announced != h.dataVersion() {
@@ -510,7 +526,7 @@ func TestRunStopsWhenNothingHasUsedItForTheIdleLimit(t *testing.T) {
 
 	// An open event stream keeps it up with no request at all, however long.
 	if r.stillRunning() {
-		h := &harness{t: t, port: r.port, base: "http://127.0.0.1:" + strconv.Itoa(r.port), server: &server{port: r.port}, session: r.browserSession()}
+		h := &harness{t: t, port: r.port, base: "http://127.0.0.1:" + strconv.Itoa(r.port), server: &server{}, session: r.browserSession()}
 		events := h.openStream()
 		time.Sleep(2 * limit)
 		if !r.stillRunning() {

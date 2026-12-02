@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -57,6 +58,35 @@ func (s *Store) projectStats(db *sqlitedb.DB, projectID int64) (ProjectStats, er
 			"FROM records WHERE project_id = ?",
 		[]any{projectID}, readStats)
 	return stats, err
+}
+
+// projectChangedSince answers ProjectChangedSince inside a read; from is in milliseconds.
+func (s *Store) projectChangedSince(db *sqlitedb.DB, projectID, from int64) (bool, error) {
+	// A version row's changed text is the previous values of the fields that changed, so
+	// projectID is there only for a move. json_valid keeps one damaged row from failing the read.
+	changed, err := db.Int(
+		"SELECT EXISTS (SELECT 1 FROM projects WHERE id = ? AND updated_at >= ?)\n"+
+			"  OR EXISTS (SELECT 1 FROM records WHERE project_id = ? AND (updated_at >= ? OR created_at >= ?))\n"+
+			"  OR EXISTS (SELECT 1 FROM links WHERE created_at >= ?\n"+
+			"    AND (source_id IN (SELECT id FROM records WHERE project_id = ?)\n"+
+			"      OR target_id IN (SELECT id FROM records WHERE project_id = ?)))\n"+
+			"  OR EXISTS (SELECT 1 FROM record_versions v\n"+
+			"    WHERE v.created_at >= ? AND json_valid(v.changed)\n"+
+			"      AND json_extract(v.changed, '$.projectID') IS NOT NULL\n"+
+			"      AND (json_extract(v.changed, '$.projectID') = ?\n"+
+			"        OR v.record_id IN (SELECT id FROM records WHERE project_id = ?)))",
+		projectID, from, projectID, from, from, from, projectID, projectID, from, projectID, projectID)
+	return changed != 0, err
+}
+
+// millisAtOrAfter is the first stored millisecond at or after moment: times are kept in whole
+// milliseconds, and a moment between two of them counts from the later one.
+func millisAtOrAfter(moment time.Time) int64 {
+	millis := moment.UnixMilli()
+	if time.UnixMilli(millis).Before(moment) {
+		millis++
+	}
+	return millis
 }
 
 func readStats(row *sqlitedb.Row) ProjectStats {

@@ -9,7 +9,7 @@
 - **Local.** One SQLite file on your computer. No account, no cloud service. The app listens on 127.0.0.1 only.
 - **One program.** A single `troy` binary for Windows, macOS and Linux. Nothing else to install: no runtime, no database server, no browser extension.
 - **A graph, not a list.** A record can be part of several others, depend on some, replace one and conflict with another. Agents make those links when they save.
-- **Built for more than one agent.** Starting a task claims it. Troy knows whether the session that claimed it is still running or has ended. Two sessions touching the same files, or a decision that contradicts an earlier one, are told about each other.
+- **Built for more than one agent.** Starting a task claims it. Troy knows whether the session that claimed it is still running or has ended. Two sessions touching the same files are told about each other, and work linked as conflicting with an open record comes back with a warning.
 - **Small in the agent's context.** Record ids are small numbers, the state is titles only, bodies are read on demand, and only two tool definitions are loaded up front. The measured sizes are in [docs/RESEARCH.md](docs/RESEARCH.md).
 - **It shows its own cost.** `troy stats` and the app's Insights screen show what Troy adds to every session and whether agents use what it shows them.
 
@@ -43,7 +43,7 @@ Windows (PowerShell), after unpacking the zip:
 powershell -ExecutionPolicy Bypass -File troy-0.3.0-windows-amd64\install.ps1
 ```
 
-Run on its own, without a `troy` next to it, either script downloads the latest release for your system and checks it against `SHA256SUMS` before installing.
+Run on its own, either script takes the `troy` next to it, or in a source checkout `build/troy` or a fresh build with Go, and otherwise downloads the latest release for your system and checks it against `SHA256SUMS` before installing.
 
 ### From source
 
@@ -69,7 +69,7 @@ powershell -ExecutionPolicy Bypass -File Scripts\install.ps1
 | A launcher that runs `troy ui --detach` | `~/Applications/Troy.app` | `~/.local/share/applications/troy.desktop` | Start Menu shortcut "Troy" |
 | PATH | warns when `~/.local/bin` is not on it | warns when `~/.local/bin` is not on it | adds the folder to your user PATH |
 
-No administrator rights are needed. `PREFIX_BIN` changes the folder of the command on macOS and Linux. The new binary is written next to the old one and renamed over it, so a running MCP server is never left with half a file. On Windows, close the AI clients that run Troy if the replacement is refused.
+No administrator rights are needed. `PREFIX_BIN` changes the folder of the command on macOS and Linux. The new binary is written next to the old one and renamed over it, so a running MCP server is never left with half a file. On Windows, if the replacement is refused, close the AI clients that run Troy and run the install again.
 
 **Updating:** run the same install again (`git pull --ff-only && make install` in a source checkout). Your projects and records stay where they are. Restart connected AI clients so they start the new `troy mcp`.
 
@@ -113,7 +113,7 @@ Connect one with: troy connect <client>
 
 Connecting does two things:
 
-1. **Registers the server.** Through the client's own command where it has one (`claude mcp add`, `codex mcp add`, `gemini mcp add`, `code --add-mcp`), otherwise by adding one entry to its settings file. Nothing else in the file changes. The file is replaced in one step, a save the client makes at the same moment is not lost, and the previous version is kept next to it as `<name>.troy-backup`.
+1. **Registers the server.** Through the client's own command where it has one (`claude mcp add`, `codex mcp add`, `gemini mcp add`, `code --add-mcp`), otherwise by adding one entry to its settings file. Nothing else in the file changes. The new file and the old one trade places (in one step on macOS and Linux, in two on Windows). If the client saved in between, its version is put back and Troy says so. The previous version is kept next to it as `<name>.troy-backup`. On a Linux volume that cannot exchange files, a server entry is compared and then renamed, and a save in the instant between the two can still be lost.
 2. **Adds the session-start hook** (Claude Code and Codex). The hook runs `troy context --quiet` when a session starts and puts the project's state in front of the agent before its first turn, so the agent does not have to decide to ask for it. `--remove` takes the registration and the hook out again.
 
 Where each client keeps its files:
@@ -182,6 +182,8 @@ RECENT
 More: troy_context for the full state, troy_read {"ids":[…]} for bodies. Save each decision, finding and finished piece of work as it happens: troy_save {"project":1,…}.
 ```
 
+The frame of every tool reply is English; titles and bodies are kept as they were written.
+
 | Tool | What it does |
 |---|---|
 | `troy_context` | The project's state: in progress and by whom, ready, blocked, collisions, decisions in effect, recent work. |
@@ -248,7 +250,7 @@ These are warnings, never locks on your work. A session that crashed cannot bloc
 
 ![The Now screen in the dark theme](docs/images/now-dark.png)
 
-The app runs on this computer only. The server listens on 127.0.0.1 and answers only requests addressed to `127.0.0.1` or `localhost` on its port. It makes a random token at start and opens the browser with it; the token is exchanged for a cookie that only this server's pages send. Every change also needs a header that other web pages cannot add, and the page allows scripts only from Troy itself. The details are in [docs/HTTP-API.md](docs/HTTP-API.md).
+The app runs on this computer only. The server listens on 127.0.0.1 and answers only requests addressed to a loopback name (`127.0.0.1`, `localhost` or `[::1]`). The address `troy ui` opens carries a sign-in code that works once. The server trades it for a cookie that only this server's pages send. Every change also needs a header that other web pages cannot add, and the page allows scripts only from Troy itself. The details are in [docs/HTTP-API.md](docs/HTTP-API.md).
 
 `troy ui` runs until you stop it with Ctrl+C. `troy ui --detach` starts it in the background, where it stops by itself about ten minutes after its last window is closed; the launcher the installer makes runs exactly that. A second `troy ui` for the same database opens the server that is already running instead of starting another.
 
@@ -324,7 +326,7 @@ Troy keeps a small log of how agents use it, so you can judge whether it earns i
 Troy cannot say yet, and does not claim it.
 
 - Every session pays for Troy's instructions, its tool definitions and the session-start text. Those sizes are measured and listed in [docs/RESEARCH.md](docs/RESEARCH.md), and `troy stats` shows them for your build.
-- The one measurement there is a handoff question asked in three sessions per condition: with the session-start hook, sessions used about a third fewer input tokens and fewer tool calls. When the saved state did not point at the right files, they used more. That is one scenario and a small sample.
+- The one measurement there is a handoff question asked in three sessions per condition: with the session-start hook, sessions used about a third fewer input tokens and 4.3 tool calls instead of 7.7. When the saved state did not point at the right files, they used 1.8 times the input tokens, no better than without Troy. That is one scenario and a small sample.
 - Independent studies from 2026 found that most memory systems for coding agents did not beat running without memory. 0.3 is built around the reasons they give: a small fixed block, few round trips, short records.
 - `troy stats` and Insights show whether what Troy shows and stores is used on your machine. That is the number to look at.
 

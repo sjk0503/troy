@@ -112,8 +112,8 @@ type settings struct {
 
 const defaultStartupGrace = time.Minute
 
-// newServer puts a server together. It does not listen: port is where the caller does.
-func newServer(options Options, assets fs.FS, token string, port int, set settings) *server {
+// newServer puts a server together. It does not listen.
+func newServer(options Options, assets fs.FS, token string, set settings) *server {
 	now := set.now
 	if now == nil {
 		now = time.Now
@@ -124,7 +124,6 @@ func newServer(options Options, assets fs.FS, token string, port int, set settin
 		deps:      options.Deps,
 		assets:    assets,
 		token:     token,
-		port:      port,
 		dbPath:    absolutePath(options.Store.Path()),
 		now:       now,
 		keepAlive: set.keepAlive,
@@ -218,7 +217,7 @@ func run(ctx context.Context, options Options, set settings) error {
 	}
 	port := listener.Addr().(*net.TCPAddr).Port
 
-	s := newServer(options, assets, token, port, set)
+	s := newServer(options, assets, token, set)
 	stopListening := options.Store.OnChange(s.hub.changed)
 	defer stopListening()
 	go s.hub.run()

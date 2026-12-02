@@ -216,7 +216,7 @@ func TestEveryErrorKindHasItsStatus(t *testing.T) {
 	record := h.save(h.store, core.RecordDraft{ProjectID: project.ID, Kind: core.KindTask, Title: "Add the export command"})
 
 	h.post("/api/projects", map[string]any{"name": "   "}).wantError(http.StatusBadRequest, kindInvalid)
-	h.get("/api/now", without("Cookie")).wantError(http.StatusUnauthorized, kindUnauthorized)
+	h.get("/api/now", without("Authorization")).wantError(http.StatusUnauthorized, kindUnauthorized)
 	h.post("/api/projects", map[string]any{"name": "Two"}, without("X-Troy")).wantError(http.StatusForbidden, kindForbidden)
 	h.get("/api/records/999").wantError(http.StatusNotFound, kindNotFound)
 	h.post("/api/projects", map[string]any{"name": "shop"}).wantError(http.StatusConflict, kindConflict)

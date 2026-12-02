@@ -119,7 +119,27 @@ const (
 // nothing is written either.
 //
 // exchanged is called after every exchange (tests use it to play the client).
-func replaceFile(fs replaceFS, file string, data, expected []byte, existed bool, shown string, strict bool, exchanged func()) (result error) {
+//
+// replaceFile is replaceFileNoted without the note.
+func replaceFile(fs replaceFS, file string, data, expected []byte, existed bool, shown string, strict bool, exchanged func()) error {
+	_, err := replaceFileNoted(fs, file, data, expected, existed, shown, strict, exchanged)
+	return err
+}
+
+// backupNote is the sentence a successful replacement adds to its reply when the previous
+// content could not be given the backup name: kept is the file that holds it.
+func backupNote(shown, kept, backup string, err error) string {
+	var link *os.LinkError
+	if errors.As(err, &link) {
+		err = link.Err
+	}
+	return "What " + shown + " held before is kept as " + kept + "; it could not take the name " + backup + " (" + reason(err) + ")."
+}
+
+// replaceFileNoted is replaceFile that also returns a note for the reply when the edit
+// succeeded but what the file held before is not at `<name>.troy-backup`: the old file
+// stays under the name it came out with, and the note names it (empty: nothing to say).
+func replaceFileNoted(fs replaceFS, file string, data, expected []byte, existed bool, shown string, strict bool, exchanged func()) (note string, result error) {
 	if exchanged == nil {
 		exchanged = func() {}
 	}
@@ -137,7 +157,7 @@ func replaceFile(fs replaceFS, file string, data, expected []byte, existed bool,
 	}
 	accessOK, err := fs.newSpare(spare, data, like)
 	if err != nil {
-		return failure(shown + " could not be written: its folder does not take a new file next to it.")
+		return "", failure(shown + " could not be written: its folder does not take a new file next to it.")
 	}
 	spareIsDisposable := true
 	defer func() {
@@ -152,24 +172,24 @@ func replaceFile(fs replaceFS, file string, data, expected []byte, existed bool,
 		// There was no file. Refuse to replace one that has appeared since.
 		err := fs.moveNew(spare, file)
 		if err == nil {
-			return nil
+			return "", nil
 		}
 		switch kindOf(err) {
 		case opExist:
-			return changed
+			return "", changed
 		case opUnsupported:
 			if strict {
-				return noExchange
+				return "", noExchange
 			}
-			return replaceByRename(fs, file, data, nil, false, shown)
+			return "", replaceByRename(fs, file, data, nil, false, shown)
 		}
-		return failure(shown + " could not be written: " + reason(err) + ".")
+		return "", failure(shown + " could not be written: " + reason(err) + ".")
 	}
 	// The new file gets the access list of the one it replaces and nothing else: what was
 	// set on the file itself would stay behind with the old file, and what the folder hands
 	// to new files (the old one may be older than that rule) would let others read it.
 	if !accessOK && strict {
-		return failure(shown + " has access rules that could not be carried over, so Troy will not replace it.")
+		return "", failure(shown + " has access rules that could not be carried over, so Troy will not replace it.")
 	}
 
 	inPlace, inPlaceKnown := expected, true // what the file is believed to hold
@@ -230,9 +250,10 @@ func replaceFile(fs replaceFS, file string, data, expected []byte, existed bool,
 			displaced, readable := fs.read(half.at)
 			same := readable && bytes.Equal(displaced, inPlace)
 			if round == 0 && same {
-				// The edit is complete; only the old file did not get the spare's name.
-				if fs.rename(half.at, file+".troy-backup") != nil {
-					return failure(shown + " was edited, and what it held before is kept as " + half.at + cause + ".")
+				// The edit is complete; only the old file did not get the spare's name. If it
+				// cannot take the backup name either, it stays where it is and the note says so.
+				if err := fs.rename(half.at, file+".troy-backup"); err != nil {
+					note = backupNote(shown, half.at, file+".troy-backup", err)
 				}
 				return nil
 			}
@@ -274,23 +295,24 @@ func replaceFile(fs replaceFS, file string, data, expected []byte, existed bool,
 		if err := fs.exchange(file, spare, strict); err != nil {
 			var half *halfExchange
 			if errors.As(err, &half) {
-				return afterHalfExchange(half, round)
+				err := afterHalfExchange(half, round)
+				return note, err
 			}
 			if round > 0 {
 				// The client's newest save is in the spare file and could not go back in place.
-				return steppedBack(shown+" changed while Troy was editing it and could not be restored ("+reason(err)+").",
+				return "", steppedBack(shown+" changed while Troy was editing it and could not be restored ("+reason(err)+").",
 					allButLast(unseen), spareOnlyCopy)
 			}
 			switch kindOf(err) {
 			case opNotExist:
-				return changed
+				return "", changed
 			case opUnsupported:
 				if strict {
-					return noExchange
+					return "", noExchange
 				}
-				return replaceByRename(fs, file, data, expected, true, shown)
+				return "", replaceByRename(fs, file, data, expected, true, shown)
 			}
-			return failure(shown + " could not be written: " + reason(err) + ".")
+			return "", failure(shown + " could not be written: " + reason(err) + ".")
 		}
 		exchanged()
 		// The spare file now holds whatever the exchange displaced.
@@ -298,19 +320,21 @@ func replaceFile(fs replaceFS, file string, data, expected []byte, existed bool,
 		if readable == inPlaceKnown && bytes.Equal(displaced, inPlace) {
 			if round == 0 {
 				// The file Troy read made way for the new one. It becomes the backup; if it
-				// cannot take that name it stays under its spare name rather than being lost.
-				if fs.rename(spare, file+".troy-backup") != nil {
+				// cannot take that name it stays under its spare name rather than being lost,
+				// and the note names it, so that a person looking for it finds it.
+				if err := fs.rename(spare, file+".troy-backup"); err != nil {
 					spareIsDisposable = false
+					return backupNote(shown, spare, file+".troy-backup", err), nil
 				}
-				return nil
+				return "", nil
 			}
 			// What came out is what Troy had put there: its own version in round 1, an earlier
 			// save of the client after that. The client's latest save is in place again. The
 			// copies stay even so: the client may have read Troy's version in the meantime.
 			if round == 1 {
-				return steppedBack(changed.Error(), unseen, spareTroysVersion)
+				return "", steppedBack(changed.Error(), unseen, spareTroysVersion)
 			}
-			return steppedBack(shown+" changed more than once while Troy was editing it, so Troy stepped back. The file may miss something from the client's earlier saves.",
+			return "", steppedBack(shown+" changed more than once while Troy was editing it, so Troy stepped back. The file may miss something from the client's earlier saves.",
 				unseen, spareSavedElsewhere)
 		}
 		// A save Troy had not seen. It goes back in place with the next exchange.
@@ -321,7 +345,7 @@ func replaceFile(fs replaceFS, file string, data, expected []byte, existed bool,
 		inPlace, inPlaceKnown = arriving, true
 		arriving = displaced
 	}
-	return steppedBack(shown+" kept changing while Troy was editing it, so Troy stepped back.", allButLast(unseen), spareOnlyCopy)
+	return "", steppedBack(shown+" kept changing while Troy was editing it, so Troy stepped back.", allButLast(unseen), spareOnlyCopy)
 }
 
 // replaceByRename is for volumes without an atomic exchange: compare, then rename over the

@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjk0503/troy/internal/core"
 )
@@ -64,7 +65,7 @@ func TestRequestWithoutHostIsRefused(t *testing.T) {
 	}
 	defer connection.Close()
 	// HTTP/1.0 may leave Host out. (For HTTP/1.1 the standard library answers 400 itself.)
-	if _, err := connection.Write([]byte("GET /api/meta HTTP/1.0\r\nCookie: " + h.cookie().String() + "\r\n\r\n")); err != nil {
+	if _, err := connection.Write([]byte("GET /api/meta HTTP/1.0\r\nAuthorization: " + h.authorization() + "\r\n\r\n")); err != nil {
 		t.Fatal(err)
 	}
 	response, err := http.ReadResponse(bufio.NewReader(connection), nil)
@@ -77,40 +78,48 @@ func TestRequestWithoutHostIsRefused(t *testing.T) {
 	}
 }
 
-func TestEveryAPIRequestNeedsTheSessionCookie(t *testing.T) {
+func TestEveryAPIRequestNeedsTheBearerHeader(t *testing.T) {
 	h := newHarness(t)
 	project := h.project("Shop")
-	noCookie := without("Cookie")
+	session := h.session
+	signedOut := without("Authorization")
+	bearer := func(value string) func(*http.Request) {
+		return func(request *http.Request) { request.Header.Set("Authorization", "Bearer "+value) }
+	}
+	header := func(value string) func(*http.Request) {
+		return func(request *http.Request) { request.Header.Set("Authorization", value) }
+	}
+	// A cookie signs nothing in any more, whatever it carries: a browser sends the cookies of
+	// 127.0.0.1 to every server on that address, so another local server would receive it.
 	cookie := func(name, value string) func(*http.Request) {
 		return func(request *http.Request) {
-			request.Header.Del("Cookie")
+			request.Header.Del("Authorization")
 			request.AddCookie(&http.Cookie{Name: name, Value: value})
-		}
-	}
-	token := h.cookie().Value
-	bearer := func(value string) func(*http.Request) {
-		return func(request *http.Request) {
-			request.Header.Del("Cookie")
-			request.Header.Set("Authorization", "Bearer "+value)
 		}
 	}
 	unused := h.code()
 	attempts := map[string]func(*http.Request){
-		"no cookie":                 noCookie,
-		"a wrong token":             cookie(cookieName(h.port), strings.Repeat("0", len(token))),
-		"the token cut short":       cookie(cookieName(h.port), token[:len(token)-1]),
-		"the token with more":       cookie(cookieName(h.port), token+"0"),
-		"an empty token":            cookie(cookieName(h.port), ""),
-		"the name without the port": cookie("troy_session", token),
-		"the name of another port":  cookie(cookieName(h.port+1), token),
-		"the token in upper case":   cookie(cookieName(h.port), strings.ToUpper(token)),
-		// The secret of the run is for the command line, in a header; never a cookie.
-		"the run's secret as cookie": cookie(cookieName(h.port), h.server.token),
-		// A sign-in code is not a session.
-		"a sign-in code as cookie": cookie(cookieName(h.port), unused),
-		"a sign-in code as bearer": bearer(unused),
-		"a wrong bearer":           bearer(strings.Repeat("0", len(token))),
-		"an empty bearer":          bearer(""),
+		"no header":                   signedOut,
+		"a wrong secret":              bearer(strings.Repeat("0", len(session))),
+		"the secret cut short":        bearer(session[:len(session)-1]),
+		"the secret with more":        bearer(session + "0"),
+		"the secret in upper case":    bearer(strings.ToUpper(session)),
+		"an empty bearer":             bearer(""),
+		"another scheme":              header("Basic " + session),
+		"the scheme in lower case":    header("bearer " + session),
+		"the secret alone":            header(session),
+		"a sign-in code as bearer":    bearer(unused),
+		"the session as cookie":       cookie("troy_session_"+strconv.Itoa(h.port), session),
+		"the session as plain cookie": cookie("troy_session", session),
+		"the run's secret as cookie":  cookie("troy_session_"+strconv.Itoa(h.port), h.server.token),
+		"the session in the query": func(request *http.Request) {
+			request.Header.Del("Authorization")
+			request.URL.RawQuery = "s=" + session
+		},
+		"the session as X-Troy-Session": func(request *http.Request) {
+			request.Header.Del("Authorization")
+			request.Header.Set("X-Troy-Session", session)
+		},
 	}
 	for name, attempt := range attempts {
 		for _, path := range []string{
@@ -122,26 +131,28 @@ func TestEveryAPIRequestNeedsTheSessionCookie(t *testing.T) {
 			if !strings.Contains(message, "troy ui") {
 				t.Errorf("%s, %s: the message should say how to open Troy again, got %q", name, path, message)
 			}
+			if strings.Contains(message, session) || strings.Contains(message, h.server.token) {
+				t.Errorf("%s, %s: the message carries a secret: %q", name, path, message)
+			}
 		}
 		h.post("/api/projects", map[string]any{"name": "Sneaked in"}, attempt).wantError(http.StatusUnauthorized, kindUnauthorized)
 		h.post("/api/demo", map[string]any{"language": "en"}, attempt).wantError(http.StatusUnauthorized, kindUnauthorized)
 		h.delete(idPath("/api/projects/", project.ID), attempt).wantError(http.StatusUnauthorized, kindUnauthorized)
 	}
 	if projects, _ := h.store.Projects(true); len(projects) != 1 {
-		t.Errorf("requests without the cookie changed the projects: %d, want 1", len(projects))
+		t.Errorf("requests that were not signed in changed the projects: %d, want 1", len(projects))
 	}
-	// The command line signs in with the secret of the run, and a browser's session works as a
-	// header as well as a cookie.
+	// The browser's session and the command line's secret of the run, both as the header; the
+	// header wins whatever cookies come along.
+	h.get("/api/meta", bearer(session)).ok()
 	h.get("/api/meta", bearer(h.server.token)).ok()
-	h.get("/api/meta", bearer(token)).ok()
-
-	// A cookie of the right name among others, and the app's files without any.
 	h.get("/api/meta", func(request *http.Request) {
-		request.Header.Set("Cookie", "theme=dark; "+cookieName(h.port)+"=wrong; "+cookieName(h.port)+"="+token+"; other=1")
+		request.Header.Set("Cookie", "theme=dark; troy_session_"+strconv.Itoa(h.port)+"=wrong; other=1")
 	}).ok()
+	// The app's files need nothing: they hold no data.
 	for _, path := range []string{"/", "/index.html", "/js/main.js", "/css/app.css", "/favicon.svg"} {
-		if got := h.get(path, noCookie); got.status != http.StatusOK {
-			t.Errorf("%s without the cookie: status %d, want 200 (the files hold no data)", path, got.status)
+		if got := h.get(path, signedOut); got.status != http.StatusOK {
+			t.Errorf("%s without the header: status %d, want 200 (the files hold no data)", path, got.status)
 		}
 	}
 }
@@ -169,82 +180,77 @@ func TestTokensAreComparedWhole(t *testing.T) {
 	}
 }
 
-func TestSignInTradesACodeForASessionCookie(t *testing.T) {
+func TestSignInHandsTheBrowserASecretInTheFragment(t *testing.T) {
 	h := newHarness(t)
+	signIn := func(path string) reply {
+		t.Helper()
+		got := h.get(path, without("Authorization"))
+		if got.status != http.StatusFound {
+			t.Fatalf("GET %s: status %d, want 302", path, got.status)
+		}
+		if raw := got.header.Values("Set-Cookie"); len(raw) != 0 {
+			t.Errorf("GET %s set a cookie: %q", path, raw)
+		}
+		if got.header.Get("Cache-Control") != "no-store" {
+			t.Errorf("the redirect must not be stored, got Cache-Control %q", got.header.Get("Cache-Control"))
+		}
+		return got
+	}
 	code := h.code()
-	got := h.get("/?t="+code, without("Cookie"))
-	if got.status != http.StatusFound || got.header.Get("Location") != "/" {
-		t.Fatalf("sign-in: status %d to %q, want 302 to /", got.status, got.header.Get("Location"))
+	got := signIn("/?t=" + code)
+	// The secret is in the fragment, which a browser never sends to any server; it is one of
+	// its own, neither the code nor the secret of the run.
+	session, ok := sessionIn(got.header.Get("Location"))
+	if !ok || len(session) != 64 || session == code || session == h.server.token || session == h.session {
+		t.Fatalf("sign-in sent the browser to %q, want /#s=<a session secret of its own>", got.header.Get("Location"))
 	}
-	raw := got.header.Values("Set-Cookie")
-	if len(raw) != 1 {
-		t.Fatalf("sign-in sets one cookie, got %q", raw)
-	}
-	// Name with the port, a session secret of its own as value (neither the code nor the
-	// secret of the run), and exactly the attributes of the contract: nothing that would let a
-	// script read it, another site send it, or make it outlive the browser session.
-	name, rest, _ := strings.Cut(raw[0], "=")
-	value, attributes, _ := strings.Cut(rest, ";")
-	if name != cookieName(h.port) || !isToken(value) || len(value) != 64 || value == code || value == h.server.token {
-		t.Errorf("Set-Cookie %s: want a session secret of its own", raw[0])
-	}
-	if want := " Path=/; HttpOnly; SameSite=Strict"; attributes != want {
-		t.Errorf("Set-Cookie attributes\n got  %s\n want %s", attributes, want)
-	}
-	h.get("/api/meta", func(request *http.Request) {
-		request.Header.Del("Cookie")
-		request.AddCookie(&http.Cookie{Name: name, Value: value})
-	}).ok()
+	h.get("/api/meta", withHeader("Authorization", "Bearer "+session)).ok()
 	// The code is used up.
-	if again := h.get("/?t="+code, without("Cookie")); again.header.Get("Set-Cookie") != "" {
-		t.Errorf("a code signed in twice")
+	if again := signIn("/?t=" + code); again.header.Get("Location") != "/" {
+		t.Errorf("a used code signed in again: %q", again.header.Get("Location"))
 	}
-	// A code that has waited too long signs nobody in.
+	// A code that has waited too long signs nobody in, and one just in time does.
 	late := h.code()
-	h.clock.advance(signInCodeLife)
-	if got := h.get("/?t="+late, without("Cookie")); got.header.Get("Set-Cookie") != "" {
-		t.Errorf("an expired code signed in")
+	onTime := h.code()
+	h.clock.advance(signInCodeLife - time.Second)
+	if _, ok := sessionIn(signIn("/?t=" + onTime).header.Get("Location")); !ok {
+		t.Error("a code within its life did not sign in")
 	}
-	if !strings.HasSuffix(cookieName(h.port), "_"+strconv.Itoa(h.port)) || !strings.HasPrefix(cookieName(h.port), "troy_session") {
-		t.Errorf("the cookie's name is troy_session with the port, got %q", cookieName(h.port))
-	}
-	if got.header.Get("Cache-Control") != "no-store" {
-		t.Errorf("the redirect must not be stored, got Cache-Control %q", got.header.Get("Cache-Control"))
+	h.clock.advance(time.Second)
+	if expired := signIn("/?t=" + late); expired.header.Get("Location") != "/" {
+		t.Errorf("an expired code signed in: %q", expired.header.Get("Location"))
 	}
 
 	fresh := h.code()
 	for name, path := range map[string]string{
-		"a wrong token":         "/?t=" + strings.Repeat("f", 64),
-		"an empty token":        "/?t=",
+		"a wrong code":          "/?t=" + strings.Repeat("f", 64),
+		"an empty code":         "/?t=",
 		"a code and more":       "/?t=" + fresh + "x",
+		"the code cut short":    "/?t=" + fresh[:len(fresh)-1],
 		"the secret of the run": "/?t=" + h.server.token,
+		"a session secret":      "/?t=" + session,
 	} {
-		got := h.get(path, without("Cookie"))
-		if got.status != http.StatusFound || got.header.Get("Location") != "/" {
-			t.Errorf("%s: status %d to %q, want 302 to /", name, got.status, got.header.Get("Location"))
-		}
-		if cookie := got.header.Get("Set-Cookie"); cookie != "" {
-			t.Errorf("%s set a cookie: %s", name, cookie)
+		if got := signIn(path); got.header.Get("Location") != "/" {
+			t.Errorf("%s: sent to %q, want / without a secret", name, got.header.Get("Location"))
 		}
 	}
 	// Only GET signs in.
-	if got := h.request(http.MethodHead, "/?t="+fresh, nil, without("Cookie")); got.header.Get("Set-Cookie") != "" {
-		t.Errorf("HEAD set a cookie")
+	if got := h.request(http.MethodHead, "/?t="+fresh, nil, without("Authorization")); got.status != http.StatusFound || got.header.Get("Location") != "/" {
+		t.Errorf("HEAD: status %d to %q, want 302 to / without a secret", got.status, got.header.Get("Location"))
 	}
-	h.post("/?t="+fresh, nil, without("Cookie")).wantError(http.StatusNotFound, kindNotFound)
+	h.post("/?t="+fresh, nil, without("Authorization")).wantError(http.StatusNotFound, kindNotFound)
 	// Neither used the code up.
-	if got := h.get("/?t="+fresh, without("Cookie")); got.header.Get("Set-Cookie") == "" {
+	if _, ok := sessionIn(signIn("/?t=" + fresh).header.Get("Location")); !ok {
 		t.Errorf("the code no longer signs in after a HEAD and a POST")
 	}
-	// Only the command line gets a fresh code, with the secret of the run.
+	// Only the command line gets a fresh code, with the secret of the run: not a browser's
+	// session, and not without a header.
 	h.post("/api/sign-in-code", nil).wantError(http.StatusForbidden, kindForbidden)
-	issued := h.post("/api/sign-in-code", nil, func(request *http.Request) {
-		request.Header.Del("Cookie")
-		request.Header.Set("Authorization", "Bearer "+h.server.token)
-	}).ok().object()
+	h.post("/api/sign-in-code", nil, without("Authorization")).wantError(http.StatusUnauthorized, kindUnauthorized)
+	issued := h.post("/api/sign-in-code", nil, withHeader("Authorization", "Bearer "+h.server.token)).ok().object()
 	if code, _ := issued["code"].(string); !isToken(code) {
 		t.Errorf("sign-in code answer %v", issued)
-	} else if got := h.get("/?t="+code, without("Cookie")); got.header.Get("Set-Cookie") == "" {
+	} else if _, ok := sessionIn(signIn("/?t=" + code).header.Get("Location")); !ok {
 		t.Errorf("the issued code does not sign in")
 	}
 }
@@ -267,25 +273,46 @@ func TestBrowserSignsInOnceAndStaysSignedIn(t *testing.T) {
 		t.Fatalf("before sign-in: status %d, want 401", response.StatusCode)
 	}
 
-	// The address `troy ui` opens: the redirect leads to the app, without the token.
+	// The address `troy ui` opens: the redirect leads to the app, without the code, with the
+	// browser's secret in the fragment and nothing in the cookie jar.
 	response, err = browser.Get(signInAddress(h.port, h.code()))
 	if err != nil {
 		t.Fatal(err)
 	}
 	response.Body.Close()
-	if response.StatusCode != http.StatusOK || response.Request.URL.String() != h.base+"/" {
-		t.Fatalf("after sign-in the browser is at %s with status %d, want the app at /", response.Request.URL, response.StatusCode)
+	final := response.Request.URL
+	if response.StatusCode != http.StatusOK || final.Path != "/" || final.RawQuery != "" || !strings.HasPrefix(final.Fragment, "s=") {
+		t.Fatalf("after sign-in the browser is at %s with status %d, want the app at /#s=<session>", final, response.StatusCode)
 	}
 	if !strings.HasPrefix(response.Header.Get("Content-Type"), "text/html") {
 		t.Errorf("the app is HTML, got %q", response.Header.Get("Content-Type"))
 	}
+	if cookies := jar.Cookies(final); len(cookies) != 0 {
+		t.Errorf("signing in left cookies: %v", cookies)
+	}
+	// What the app does with the fragment: every request carries it as the header.
+	session := strings.TrimPrefix(final.Fragment, "s=")
+	for range 2 {
+		request, _ := http.NewRequest(http.MethodGet, h.base+"/api/now", nil)
+		request.Header.Set("Authorization", "Bearer "+session)
+		response, err = browser.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			t.Errorf("after sign-in: status %d, want 200", response.StatusCode)
+		}
+	}
+	// The same browser without the header (a new tab, which has no sessionStorage) is not
+	// signed in.
 	response, err = browser.Get(h.base + "/api/now")
 	if err != nil {
 		t.Fatal(err)
 	}
 	response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		t.Errorf("after sign-in: status %d, want 200", response.StatusCode)
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Errorf("without the header: status %d, want 401", response.StatusCode)
 	}
 }
 

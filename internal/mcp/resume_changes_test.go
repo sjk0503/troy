@@ -61,10 +61,9 @@ func TestResumeSeesLinksAndRenames(t *testing.T) {
 	equal(t, resume(), "")
 }
 
-// A record moved out of the project leaves its state, but a move keeps the record's
-// updated_at, so the runtime cannot see it without a question the store does not answer yet.
+// A record moved out of the project leaves its state. A move keeps the record's updated_at,
+// so the runtime sees it in the record's history (core.Store ProjectChangedSince).
 func TestResumeSeesARecordMovedOut(t *testing.T) {
-	t.Skip("needs a core.Store question for changes since a time that sees moves, deletions and removed links (requested from the lead)")
 	clock := time.UnixMilli(1_800_000_000_000)
 	store, err := core.Open(":memory:", core.Options{Agent: "codex/a1f", Now: func() time.Time { return clock }})
 	if err != nil {
@@ -84,4 +83,37 @@ func TestResumeSeesARecordMovedOut(t *testing.T) {
 	check(t, err)
 	hasPrefix(t, text, AwayLine+"\n")
 	lacks(t, text, "The cart is cached")
+}
+
+// The mirror: a record moved into the project joins its state, with its old updated_at.
+func TestResumeSeesARecordMovedIn(t *testing.T) {
+	clock := time.UnixMilli(1_800_000_000_000)
+	store, err := core.Open(":memory:", core.Options{Agent: "codex/a1f", Now: func() time.Time { return clock }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	project := must(store.CreateProject("Shop", "", []string{fixedPath("shop")}))(t)
+	other := must(store.CreateProject("Other", "", []string{fixedPath("other")}))(t)
+	must(store.Create(core.RecordDraft{ProjectID: project.ID, Kind: core.KindNote, Title: "Prices are in cents"}))(t)
+	moved := must(store.Create(core.RecordDraft{ProjectID: other.ID, Kind: core.KindNote, Title: "The cart is cached"}))(t)
+	runtime := NewRuntime(store, RuntimeOptions{Environment: map[string]string{}})
+	clock = clock.Add(time.Minute)
+	since := clock
+	text, err := runtime.Context("1", ContextOptions{SessionStart: true, ResumedAfter: &since})
+	check(t, err)
+	equal(t, text, "")
+	clock = clock.Add(time.Second)
+	must(store.Update(moved.Record.ID, core.RecordPatch{ProjectID: core.Ptr(project.ID)}))(t)
+	clock = clock.Add(time.Minute)
+	text, err = runtime.Context("1", ContextOptions{SessionStart: true, ResumedAfter: &since})
+	check(t, err)
+	hasPrefix(t, text, AwayLine+"\n")
+	contains(t, text, "The cart is cached")
+	// Once seen, the move is not news again.
+	since = clock
+	clock = clock.Add(time.Minute)
+	text, err = runtime.Context("1", ContextOptions{SessionStart: true, ResumedAfter: &since})
+	check(t, err)
+	equal(t, text, "")
 }

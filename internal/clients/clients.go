@@ -182,7 +182,7 @@ func (s *System) Connect(guide Guide, binary string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		err = s.edit(file, path, guide, func(root map[string]any) error {
+		note, err := s.edit(file, path, guide, func(root map[string]any) error {
 			servers := map[string]any{}
 			if existing, has := root[key]; has {
 				// A list, or anything else that is not a name-to-server table, is a format Troy does not know.
@@ -211,7 +211,7 @@ func (s *System) Connect(guide Guide, binary string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return guide.Name + ": added \"" + ServerName + "\" to " + path + ". Restart " + guide.Name + " to load it.", nil
+		return withNote(guide.Name+": added \""+ServerName+"\" to "+path+". Restart "+guide.Name+" to load it.", note), nil
 	}
 }
 
@@ -230,11 +230,11 @@ func (s *System) Disconnect(guide Guide) (string, error) {
 			if connected, known := s.IsConnected(guide); connected || !known {
 				return "", err
 			}
-			removed, _, hookErr := s.removeHook(*place)
+			removed, _, note, hookErr := s.removeHook(*place)
 			if hookErr != nil || !removed {
 				return "", err
 			}
-			return guide.Name + ": the server \"" + ServerName + "\" was not registered. Removed the session-start hook from " + place.File + ".", nil
+			return withNote(guide.Name+": the server \""+ServerName+"\" was not registered. Removed the session-start hook from "+place.File+".", note), nil
 		}
 		return guide.Name + ": removed the server \"" + ServerName + "\"." + s.hookRemoved(guide), nil
 	}
@@ -250,7 +250,7 @@ func (s *System) Disconnect(guide Guide) (string, error) {
 	if !fileExists(status) {
 		return "", missing
 	}
-	err = s.edit(status, guide.StatusFile, guide, func(root map[string]any) error {
+	note, err := s.edit(status, guide.StatusFile, guide, func(root map[string]any) error {
 		servers, ok := root[key].(map[string]any)
 		if !ok {
 			return missing
@@ -265,7 +265,7 @@ func (s *System) Disconnect(guide Guide) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return guide.Name + ": removed \"" + ServerName + "\" from " + guide.StatusFile + ".", nil
+	return withNote(guide.Name+": removed \""+ServerName+"\" from "+guide.StatusFile+".", note), nil
 }
 
 // The session-start hook
@@ -291,15 +291,24 @@ const (
 func (s *System) rules() hookRules { return hookRules{windows: s.OS == "windows"} }
 
 // AddHook adds the hook to the file, changing nothing else in it. The Hook is the one Troy
-// meant to write (its Note may say something about the form).
+// meant to write (its Note may say something about the form). It is AddHookNoted without
+// the note.
 func (s *System) AddHook(place HooksPlace, binary string) (HookChange, Hook, error) {
+	change, hook, _, err := s.AddHookNoted(place, binary)
+	return change, hook, err
+}
+
+// AddHookNoted is AddHook that also returns a sentence for the reply when the hooks file was
+// rewritten but what it held before could not be given the backup name `<name>.troy-backup`:
+// the sentence names the file that holds it. It is empty otherwise.
+func (s *System) AddHookNoted(place HooksPlace, binary string) (HookChange, Hook, string, error) {
 	if place.InlineFile != "" {
 		inline, err := s.place(place.InlineFile)
 		if err != nil {
-			return 0, Hook{}, err
+			return 0, Hook{}, "", err
 		}
 		if settings, err := os.ReadFile(inline); err == nil && declaresHooksInline(string(settings)) {
-			return 0, Hook{}, failure(place.InlineFile + " declares hooks itself, and a second place for them makes the client warn at every start. Add Troy's hook there by hand: `troy guide --hook` prints the command.")
+			return 0, Hook{}, "", failure(place.InlineFile + " declares hooks itself, and a second place for them makes the client warn at every start. Add Troy's hook there by hand: `troy guide --hook` prints the command.")
 		}
 	}
 	// A hook runs in whatever folder a session starts in, so only a full path names one binary.
@@ -308,61 +317,72 @@ func (s *System) AddHook(place HooksPlace, binary string) (HookChange, Hook, err
 	}
 	hook, err := s.HookFor(binary, "", place.Exec)
 	if err != nil {
-		return 0, Hook{}, err
+		return 0, Hook{}, "", err
 	}
 	file, before, text, err := s.hooksFile(place)
 	if err != nil {
-		return 0, Hook{}, err
+		return 0, Hook{}, "", err
 	}
 	result, err := s.rules().adding(hook, text, place.File, s.sameHook(binary, hook))
 	if err != nil {
-		return 0, Hook{}, err
+		return 0, Hook{}, "", err
 	}
 	var change HookChange
 	switch result.tag {
 	case addedPresent:
-		return HookAlreadyThere, hook, nil
+		return HookAlreadyThere, hook, "", nil
 	case addedCustom:
-		return HookCustom, hook, nil
+		return HookCustom, hook, "", nil
 	case addedNew:
 		change = HookAdded
 	case addedUpdated:
 		change = HookUpdated
 	}
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-		return 0, Hook{}, failure(place.File + " could not be written: " + reason(err) + ".")
+		return 0, Hook{}, "", failure(place.File + " could not be written: " + reason(err) + ".")
 	}
-	if err := replaceFile(diskFS{}, file, []byte(result.text), before, text != nil, place.File, true, nil); err != nil {
-		return 0, Hook{}, err
+	note, err := replaceFileNoted(diskFS{}, file, []byte(result.text), before, text != nil, place.File, true, nil)
+	if err != nil {
+		return 0, Hook{}, "", err
 	}
-	return change, hook, nil
+	return change, hook, note, nil
 }
 
 // RemoveHook takes the hook Troy wrote out of the file. It returns whether there was one, and
-// whether a hook of the person's own that runs Troy is still there.
+// whether a hook of the person's own that runs Troy is still there. It is RemoveHookNoted
+// without the note.
 func (s *System) RemoveHook(place HooksPlace) (removed, customLeft bool, err error) {
+	removed, customLeft, _, err = s.removeHook(place)
+	return removed, customLeft, err
+}
+
+// RemoveHookNoted is RemoveHook that also returns a sentence for the reply when the hooks file
+// was rewritten but what it held before could not be given the backup name
+// `<name>.troy-backup`: the sentence names the file that holds it. It is empty otherwise.
+func (s *System) RemoveHookNoted(place HooksPlace) (removed, customLeft bool, note string, err error) {
 	return s.removeHook(place)
 }
 
-func (s *System) removeHook(place HooksPlace) (bool, bool, error) {
+func (s *System) removeHook(place HooksPlace) (bool, bool, string, error) {
 	file, before, text, err := s.hooksFile(place)
 	if err != nil {
-		return false, false, err
+		return false, false, "", err
 	}
 	if text == nil || isBlank(*text) {
-		return false, false, nil
+		return false, false, "", nil
 	}
 	result, err := s.rules().removing(*text, place.File)
 	if err != nil {
-		return false, false, err
+		return false, false, "", err
 	}
 	if !result.removed {
-		return false, result.customLeft, nil
+		return false, result.customLeft, "", nil
 	}
-	if err := replaceFile(diskFS{}, file, []byte(result.text), before, true, place.File, true, nil); err != nil {
-		return false, false, err
+	note, err := replaceFileNoted(diskFS{}, file, []byte(result.text), before, true, place.File, true, nil)
+	if err != nil {
+		return false, false, "", err
 	}
-	return true, result.customLeft, nil
+	return true, result.customLeft, note, nil
 }
 
 // HasHook reports whether the client's hooks file has a hook that runs Troy. known is false
@@ -414,7 +434,7 @@ func (s *System) hookAdded(guide Guide, binary string) string {
 	if place == nil {
 		return ""
 	}
-	change, hook, err := s.AddHook(*place, binary)
+	change, hook, backup, err := s.AddHookNoted(*place, binary)
 	if err != nil {
 		return " The session-start hook was not added: " + err.Error()
 	}
@@ -424,9 +444,9 @@ func (s *System) hookAdded(guide Guide, binary string) string {
 	}
 	switch change {
 	case HookAdded:
-		return " Added the session-start hook to " + place.File + ". " + place.Note + note
+		return withNote(" Added the session-start hook to "+place.File+". "+place.Note+note, backup)
 	case HookUpdated:
-		return " The session-start hook in " + place.File + " now runs this binary. " + place.Note + note
+		return withNote(" The session-start hook in "+place.File+" now runs this binary. "+place.Note+note, backup)
 	case HookAlreadyThere:
 		return " The session-start hook is already in " + place.File + ". " + place.Note
 	default:
@@ -439,7 +459,7 @@ func (s *System) hookRemoved(guide Guide) string {
 	if place == nil {
 		return ""
 	}
-	removed, customLeft, err := s.removeHook(*place)
+	removed, customLeft, backup, err := s.removeHook(*place)
 	if err != nil {
 		return " The session-start hook is still in " + place.File + ": " + err.Error()
 	}
@@ -450,7 +470,15 @@ func (s *System) hookRemoved(guide Guide) string {
 	if customLeft {
 		text += " A hook of your own that runs Troy is still in " + place.File + "."
 	}
-	return text
+	return withNote(text, backup)
+}
+
+// withNote is a reply with a note of the file replacement after it, if there is one.
+func withNote(reply, note string) string {
+	if note == "" {
+		return reply
+	}
+	return strings.TrimRight(reply, " ") + " " + note
 }
 
 // edit rewrites a client's JSON settings file with change applied, losing nothing else in it.
@@ -459,30 +487,32 @@ func (s *System) hookRemoved(guide Guide) string {
 //   - If the client saved the file while Troy was editing it, the client's version stays,
 //     nothing of Troy's is written and the caller is asked to try again.
 //   - The file keeps its line endings and its byte order mark, if it has one.
-func (s *System) edit(path, shown string, guide Guide, change func(root map[string]any) error) error {
+//
+// The string is the note of replaceFileNoted for the reply (empty: nothing to say).
+func (s *System) edit(path, shown string, guide Guide, change func(root map[string]any) error) (string, error) {
 	// The file itself rather than a link to it, so settings kept in a dotfiles folder stay linked.
 	file := resolveLinks(path)
 	before, err := os.ReadFile(file)
 	existed := err == nil
 	if err != nil && !(errors.Is(err, fs.ErrNotExist) && !lexists(file)) {
-		return failure(shown + " cannot be read, so Troy will not rewrite it. Add this entry by hand:\n" + guide.Manual)
+		return "", failure(shown + " cannot be read, so Troy will not rewrite it. Add this entry by hand:\n" + guide.Manual)
 	}
 	root := map[string]any{}
 	if existed && len(bytes.Trim(before, " \n\r\t")) > 0 {
 		parsed, ok := parseObject(before)
 		if !ok {
-			return failure(shown + " is not plain JSON, so Troy will not rewrite it. Add this entry by hand:\n" + guide.Manual)
+			return "", failure(shown + " is not plain JSON, so Troy will not rewrite it. Add this entry by hand:\n" + guide.Manual)
 		}
 		root = parsed
 	}
 	if err := change(root); err != nil {
-		return err
+		return "", err
 	}
 	data := styleOf(before).apply(prettyJSON(root))
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-		return failure(shown + " could not be written: " + reason(err) + ".")
+		return "", failure(shown + " could not be written: " + reason(err) + ".")
 	}
-	return replaceFile(diskFS{}, file, data, before, existed, shown, false, nil)
+	return replaceFileNoted(diskFS{}, file, data, before, existed, shown, false, nil)
 }
 
 func lexists(path string) bool {

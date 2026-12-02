@@ -42,7 +42,7 @@ func (h *harness) openStream(edit ...func(*http.Request)) *stream {
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	request.AddCookie(h.cookie())
+	request.Header.Set("Authorization", h.authorization())
 	request.Header.Set("Accept", "text/event-stream")
 	for _, change := range edit {
 		change(request)
