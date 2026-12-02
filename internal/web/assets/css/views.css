@@ -1652,6 +1652,7 @@
 
 .start-step-text {
   color: var(--text-2);
+  line-height: 1.6;
 }
 
 .start-actions {
@@ -2417,7 +2418,8 @@
 /* A command inside a sentence of the first-run screen: one click copies it. */
 .inline-command {
   display: inline;
-  padding: 1px 5px;
+  padding: 0 5px;
+  line-height: 1.5;
   border: 1px solid var(--border);
   border-radius: 5px;
   background: var(--surface-2);

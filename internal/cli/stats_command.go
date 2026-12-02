@@ -82,7 +82,7 @@ var statsCommand = Command{
 						growth.RecordsByKind[string(kind)] = count
 					}
 				}
-				store.Close()
+				store.Release()
 			}
 		}
 		summary := usage.NewSummary(rows, days, since, until, logPath, names, growth, runningBefore, nil)

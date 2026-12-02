@@ -4,10 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
-	"time"
 
 	"github.com/sjk0503/troy/internal/clients"
 	"github.com/sjk0503/troy/internal/core"
@@ -51,14 +52,25 @@ func openStore(context Context) (*core.Store, error) {
 }
 
 // withRuntime runs body with the working context of this process on the database, and closes
-// the database afterwards.
-func withRuntime(context Context, body func(runtime *mcp.ToolRuntime) error) error {
+// the database afterwards. A command that only reads lets go of the connection without
+// `PRAGMA optimize` (Release), which may write and then waits for the write lock behind
+// whichever agent is writing: reading must never wait on writers.
+func withRuntime(context Context, writes bool, body func(runtime *mcp.ToolRuntime) error) error {
 	store, err := openStore(context)
 	if err != nil {
 		return err
 	}
-	defer store.Close()
+	defer closeStore(store, writes)
 	return body(mcp.NewRuntime(store, mcp.RuntimeOptions{}))
+}
+
+// closeStore closes a store: with `PRAGMA optimize` after writing, without it after reading.
+func closeStore(store *core.Store, wrote bool) {
+	if wrote {
+		store.Close()
+	} else {
+		store.Release()
+	}
 }
 
 func fileExists(path string) bool {
@@ -99,7 +111,9 @@ func hookText(
 	if err != nil {
 		return "", nil, "none"
 	}
-	defer store.Close()
+	// The hook only reads: it must not take the write lock, nor change data_version under the
+	// sessions and the app that watch it.
+	defer store.Release()
 	note := mcp.NewUsageNote()
 	runtime := mcp.NewRuntime(store, mcp.RuntimeOptions{
 		Environment: environment, WorkingDirectory: folder, Home: home, Usage: note,
@@ -139,13 +153,13 @@ var contextCommand = Command{
 			return 0, err
 		}
 		if parsed.Flags["quiet"] {
-			started := time.Now()
+			started := mcp.StartStopwatch()
 			path := core.ExpandTilde(databasePath(context))
 			text, projectID, state := hookText(path, parsed.Options["project"], maxChars, nil, "", "")
 			if text != "" {
 				console.Out(text)
 			}
-			micros := int(time.Since(started) / time.Microsecond)
+			micros := started.Micros()
 			// Record does not wait for a busy log; Close does, briefly, so the row is not
 			// lost when another process holds the log at that moment.
 			if log := usage.ForDatabase(path, nil, false); log != nil {
@@ -154,7 +168,7 @@ var contextCommand = Command{
 			}
 			return 0, nil
 		}
-		return 0, withRuntime(context, func(runtime *mcp.ToolRuntime) error {
+		return 0, withRuntime(context, false, func(runtime *mcp.ToolRuntime) error {
 			text, err := runtime.Context(parsed.Options["project"], maxChars, false)
 			if err == nil {
 				console.Out(text)
@@ -178,7 +192,7 @@ var searchCommand = Command{
 		} else if given != nil {
 			limit = *given
 		}
-		return 0, withRuntime(context, func(runtime *mcp.ToolRuntime) error {
+		return 0, withRuntime(context, false, func(runtime *mcp.ToolRuntime) error {
 			text, err := runtime.Search(strings.Join(parsed.Positionals, " "), parsed.Options["project"], parsed.Flags["all"], nil, nil, "", limit)
 			if err == nil {
 				console.Out(text)
@@ -203,7 +217,7 @@ var readCommand = Command{
 		if err != nil {
 			return 0, err
 		}
-		return 0, withRuntime(context, func(runtime *mcp.ToolRuntime) error {
+		return 0, withRuntime(context, false, func(runtime *mcp.ToolRuntime) error {
 			text, err := runtime.Read(ids, maxChars)
 			if err == nil {
 				console.Out(text)
@@ -217,7 +231,7 @@ var projectsCommand = Command{
 	Name: "projects", Synopsis: "[--archived]", Summary: "List projects with record counts and linked folders.",
 	Flags: []string{"archived"},
 	Run: func(parsed Parsed, console *Console, context Context) (int, error) {
-		return 0, withRuntime(context, func(runtime *mcp.ToolRuntime) error {
+		return 0, withRuntime(context, false, func(runtime *mcp.ToolRuntime) error {
 			text, err := runtime.Projects(parsed.Flags["archived"])
 			if err == nil {
 				console.Out(text)
@@ -235,7 +249,7 @@ var newProjectCommand = Command{
 		if len(parsed.Positionals) == 0 {
 			return 0, &UsageError{Message: "new-project needs a name."}
 		}
-		return 0, withRuntime(context, func(runtime *mcp.ToolRuntime) error {
+		return 0, withRuntime(context, true, func(runtime *mcp.ToolRuntime) error {
 			text, err := runtime.NewProject(strings.Join(parsed.Positionals, " "), parsed.Options["summary"], parsed.Options["path"])
 			if err == nil {
 				console.Out(text)
@@ -254,7 +268,7 @@ var exportCommand = Command{
 		if err != nil {
 			return 0, err
 		}
-		defer store.Close()
+		defer store.Release()
 		var projectID *int64
 		if reference, ok := parsed.Options["project"]; ok {
 			project, err := store.ResolveProject(reference, "", false)
@@ -283,8 +297,12 @@ var exportCommand = Command{
 
 // writeWhole writes text to the file at path so that the file is either the old one or the
 // whole new one: the text goes to a file next to it, which then takes its name.
+//
+// The file keeps the permissions of the one it replaces; a new file gets 0666 less the umask,
+// as any program's new file does (Foundation's atomic write, which the Swift version used,
+// does the same).
 func writeWhole(path, text string) error {
-	partial, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	partial, err := createPartial(path)
 	if err != nil {
 		return err
 	}
@@ -293,7 +311,9 @@ func writeWhole(path, text string) error {
 		err = closing
 	}
 	if err == nil {
-		err = os.Chmod(partial.Name(), 0o644)
+		if info, statErr := os.Stat(path); statErr == nil && info.Mode().IsRegular() {
+			err = os.Chmod(partial.Name(), info.Mode().Perm())
+		}
 	}
 	if err == nil {
 		err = os.Rename(partial.Name(), path)
@@ -302,6 +322,24 @@ func writeWhole(path, text string) error {
 		os.Remove(partial.Name())
 	}
 	return err
+}
+
+// createPartial creates a new file next to path under a name nobody uses, with the
+// permissions a new file gets (0666 less the umask; os.CreateTemp would make it 0600).
+func createPartial(path string) (*os.File, error) {
+	var err error
+	for range 100 {
+		name := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+"."+strconv.FormatUint(rand.Uint64(), 36))
+		var file *os.File
+		file, err = os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
+		if err == nil {
+			return file, nil
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return nil, err
+		}
+	}
+	return nil, err
 }
 
 // reason is what the system said went wrong, without the path it said it about.
@@ -334,7 +372,7 @@ var backupCommand = Command{
 		if err != nil {
 			return 0, err
 		}
-		defer store.Close()
+		defer store.Release()
 		if err := store.Backup(target, false); err != nil {
 			return 0, err
 		}
@@ -494,7 +532,7 @@ var doctorCommand = Command{
 		if err != nil {
 			return 0, &Failure{Message: "the database cannot be opened: " + err.Error()}
 		}
-		defer store.Close()
+		defer store.Release()
 		projects, err := store.Projects(true)
 		if err != nil {
 			return 0, err

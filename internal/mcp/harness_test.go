@@ -32,6 +32,17 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	case "false":
 		os.Exit(1)
+	case "launcher":
+		// Like Git for Windows' launcher: starts the program that does the work, says which
+		// process that is, and waits for it.
+		child := exec.Command(os.Args[0])
+		child.Env = append(os.Environ(), "TROY_TEST_PROGRAM=sleep")
+		if child.Start() != nil {
+			os.Exit(1)
+		}
+		_ = os.WriteFile(os.Getenv("TROY_TEST_PID_FILE"), []byte(strconv.Itoa(child.Process.Pid)), 0o600)
+		_ = child.Wait()
+		os.Exit(0)
 	case "server":
 		NewServer(ServerOptions{DBPath: os.Getenv("TROY_TEST_DB")}).Serve(os.Stdin, os.Stdout)
 		os.Exit(0)

@@ -67,8 +67,27 @@ func findRepository(directory string, excludeHome bool, home string) repository 
 
 // isHomeOrTop reports whether folder is the home folder, under any spelling the file system
 // has for it, or the top of a file system: `/`, and on Windows a drive root or a share root.
+//
+// On Windows the top of a file system is judged on the folder's final spelling as well, the
+// one NewProject judges: a drive letter made with subst or a mapped drive that leads to a
+// folder is not a drive root, and a junction that leads to a drive root is one. On Linux the
+// Windows drives WSL mounts (`/mnt/c`) and the home folders on them (`/mnt/c/Users/me`) count
+// as well.
 func isHomeOrTop(folder, home string) bool {
+	if runtime.GOOS == "windows" {
+		spelled := core.CanonicalFolder(folder)
+		if core.IsRootFolder(spelled) {
+			return true
+		}
+		if core.SamePath(folder, home) {
+			return true
+		}
+		return home != "" && core.SamePath(spelled, core.CanonicalFolder(home))
+	}
 	if core.IsRootFolder(folder) || core.SamePath(folder, home) {
+		return true
+	}
+	if runtime.GOOS == "linux" && (isMountedWindowsHolder(folder) || isMountedWindowsHolder(core.CanonicalFolder(folder))) {
 		return true
 	}
 	return home != "" && core.SamePath(core.CanonicalFolder(folder), core.CanonicalFolder(home))
@@ -436,11 +455,18 @@ func gitEnvironment(inherited map[string]string) map[string]string {
 	return environment
 }
 
+// pauseBeforeWaiting is nil outside tests. A test sets it to stand for a caller the system
+// does not run for a moment right before it waits for the program.
+var pauseBeforeWaiting func()
+
 // runProgram runs a program with no stdin and returns its stdout when it exits 0 within
 // timeout. A program that overruns is stopped, and the caller does not wait for it to go: the
 // hook must never hold a session up. A nil environment is the one git runs with.
 func runProgram(executable string, arguments []string, timeout time.Duration, environment []string) (output string, ok bool) {
+	// Only this function cancels the limit, so limit.Done() below always means the time ran
+	// out: a program that finished in time is never taken for one that overran.
 	limit, cancel := context.WithTimeout(context.Background(), max(timeout, 0))
+	defer cancel()
 	command := exec.CommandContext(limit, executable, arguments...)
 	if environment == nil {
 		environment = environmentList(gitEnvironment(processEnvironment()))
@@ -451,9 +477,14 @@ func runProgram(executable string, arguments []string, timeout time.Duration, en
 	var printed bytes.Buffer
 	command.Stdout = &printed
 	// At the time limit the program is asked to stop, and killed half a second later if it
-	// is still there.
+	// is still there. On Windows it is ended with everything it started: git there is a
+	// launcher that runs the real git as a child of its own (see contain).
+	var group *processGroup
 	stop := func() error {
 		if runtime.GOOS == "windows" {
+			if group != nil {
+				return group.kill()
+			}
 			return command.Process.Kill()
 		}
 		return command.Process.Signal(syscall.SIGTERM)
@@ -462,14 +493,15 @@ func runProgram(executable string, arguments []string, timeout time.Duration, en
 	command.WaitDelay = 500 * time.Millisecond
 	withoutWindow(command)
 	if err := command.Start(); err != nil {
-		cancel()
 		return "", false
 	}
+	group = contain(command)
+	defer group.close()
 	finished := make(chan error, 1)
-	go func() {
-		finished <- command.Wait()
-		cancel()
-	}()
+	go func() { finished <- command.Wait() }()
+	if pauseBeforeWaiting != nil {
+		pauseBeforeWaiting()
+	}
 	select {
 	case err := <-finished:
 		if err != nil || !utf8.Valid(printed.Bytes()) {

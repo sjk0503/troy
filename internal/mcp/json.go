@@ -212,6 +212,63 @@ const (
 	paragraphSeparator = rune(0x2029)
 )
 
+// repairUTF8 is text with one U+FFFD for each maximal part of an ill-formed sequence, the
+// way the Swift standard library repairs what it reads (and Unicode recommends): `FF FE` is
+// two replacement characters, `E2 82` followed by a letter one. Valid text comes back as it is.
+func repairUTF8(text string) string {
+	if utf8.ValidString(text) {
+		return text
+	}
+	var out strings.Builder
+	out.Grow(len(text) + 8)
+	for index := 0; index < len(text); {
+		r, size := utf8.DecodeRuneInString(text[index:])
+		if r != utf8.RuneError || size > 1 {
+			out.WriteString(text[index : index+size])
+			index += size
+			continue
+		}
+		out.WriteString(replacementCharacter)
+		index += illFormedLength(text[index:])
+	}
+	return out.String()
+}
+
+// illFormedLength is how many bytes at the start of text, which does not start with a valid
+// sequence, make one maximal part of an ill-formed sequence: the longest start of a valid
+// sequence, and at least one byte.
+func illFormedLength(text string) int {
+	lead := text[0]
+	low, high, needed := byte(0x80), byte(0xBF), 0
+	switch {
+	case lead >= 0xC2 && lead <= 0xDF:
+		needed = 2
+	case lead == 0xE0:
+		low, needed = 0xA0, 3
+	case lead == 0xED:
+		high, needed = 0x9F, 3
+	case lead >= 0xE1 && lead <= 0xEF:
+		needed = 3
+	case lead == 0xF0:
+		low, needed = 0x90, 4
+	case lead == 0xF4:
+		high, needed = 0x8F, 4
+	case lead >= 0xF1 && lead <= 0xF3:
+		needed = 4
+	default:
+		return 1
+	}
+	length := 1
+	for length < needed && length < len(text) {
+		next := text[length]
+		if length == 1 && (next < low || next > high) || length > 1 && (next < 0x80 || next > 0xBF) {
+			break
+		}
+		length++
+	}
+	return length
+}
+
 // How deep lists and objects may be nested in what is read. Deeper input is refused instead
 // of being followed down: one line of nothing but `[` must not exhaust the stack.
 const jsonMaxDepth = 512
@@ -225,9 +282,7 @@ const jsonMaxDepth = 512
 func ParseJSON(text string) (value JSON, ok bool) {
 	// Bytes that are not Unicode are replaced first, as they are in every text the Swift
 	// version read.
-	if !utf8.ValidString(text) {
-		text = strings.ToValidUTF8(text, replacementCharacter)
-	}
+	text = repairUTF8(text)
 	parser := jsonParser{text: strings.TrimPrefix(text, byteOrderMark)}
 	parser.skipSpace()
 	value, ok = parser.value(0)

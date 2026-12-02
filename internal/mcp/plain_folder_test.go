@@ -238,8 +238,8 @@ func TestPlainFolderFactsAboutTheFolder(t *testing.T) {
 		homeless.home, homeless.typedHome = "", ""
 		expect(t, homeless.refusal() == NotForWork, "%s: no home folder", system)
 	}
-	// The home folder at the top of the file system: everything is below it.
-	checkPlainCases(t, "linux", "/", []plainCase{{"/", HoldsProjects}, {"/srv", HoldsProjects}, {"/srv/app", NoRefusal}, {"/srv/.x/app", NotForWork}})
+	// The home folder at the top of the file system is no home folder: only mounted disks count.
+	checkPlainCases(t, "linux", "/", []plainCase{{"/", HoldsProjects}, {"/srv", NotForWork}, {"/srv/app", NotForWork}, {"/tmp/a", NotForWork}, {"/mnt/disk/work/app", NoRefusal}, {"/srv/.x/app", NotForWork}})
 }
 
 func TestPlainFolderStyles(t *testing.T) {

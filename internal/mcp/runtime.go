@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjk0503/troy/internal/core"
+	"github.com/sjk0503/troy/internal/usage"
 )
 
 // ToolRuntime is the server's working context: one store, the environment and the folder it
@@ -25,6 +26,9 @@ type ToolRuntime struct {
 	Usage *UsageNote
 	// Now is the moment ages are printed from; nil means time.Now.
 	Now func() time.Time
+	// HolderEnded reports that the session holding records under an agent label has ended
+	// (the session registry). nil knows nothing; texts then never say "session ended".
+	HolderEnded func(label string) bool
 }
 
 // RuntimeOptions are what NewRuntime takes besides the store. The zero value is this
@@ -40,13 +44,15 @@ type RuntimeOptions struct {
 	Usage *UsageNote
 	// Now; nil means time.Now.
 	Now func() time.Time
+	// HolderEnded; nil knows nothing.
+	HolderEnded func(label string) bool
 }
 
 // NewRuntime makes the working context for one store.
 func NewRuntime(store *core.Store, options RuntimeOptions) *ToolRuntime {
 	runtime := &ToolRuntime{
 		Store: store, Environment: options.Environment, WorkingDirectory: options.WorkingDirectory,
-		Home: options.Home, Usage: options.Usage, Now: options.Now,
+		Home: options.Home, Usage: options.Usage, Now: options.Now, HolderEnded: options.HolderEnded,
 	}
 	if runtime.Environment == nil {
 		runtime.Environment = processEnvironment()
@@ -69,6 +75,9 @@ func (r *ToolRuntime) now() time.Time {
 	}
 	return time.Now()
 }
+
+// seen is the point of view the texts of this call are written from.
+func (r *ToolRuntime) seen() Seen { return Seen{Now: r.now(), Ended: r.HolderEnded} }
 
 // CurrentDirectory is the folder the process runs in. On macOS and Linux it prefers `$PWD`
 // when that names the same folder, so a linked path the person typed keeps matching the
@@ -324,9 +333,10 @@ func undeterminedMessage(worktree string) string {
 // MARK: Reading
 
 // Context is the reply of `troy_context`: the state of the project reference names, of
-// `$TROY_PROJECT`, or of the working folder. maxChars nil is the default budget. With
-// sessionStart the caller is the session-start hook; see ContextText.
-func (r *ToolRuntime) Context(reference string, maxChars *int, sessionStart bool) (string, error) {
+// `$TROY_PROJECT`, or of the working folder. With options.SessionStart the caller is the
+// session-start hook; see ContextText. For a resumed session (options.ResumedAfter) the text
+// is empty when nothing changed since the pause began.
+func (r *ToolRuntime) Context(reference string, options ContextOptions) (string, error) {
 	var project core.Project
 	// Nothing named means the working folder. A named folder is treated the same way: an
 	// agent told to start with troy_context often passes the folder it is in, and an error
@@ -347,6 +357,10 @@ func (r *ToolRuntime) Context(reference string, maxChars *int, sessionStart bool
 			project = state.project
 		case folderPending:
 			r.Usage.Set("state", JSONString("pending"))
+			// The hint was printed when the session started, and nothing was saved since.
+			if options.ResumedAfter != nil {
+				return "", nil
+			}
 			summaries, err := r.Store.Projects(false)
 			if err != nil {
 				return "", err
@@ -382,11 +396,33 @@ func (r *ToolRuntime) Context(reference string, maxChars *int, sessionStart bool
 	r.Usage.Set("records", JSONInt(int64(overview.Stats.Records)))
 	r.Usage.Set("doing", JSONInt(int64(overview.Stats.Doing)))
 	r.Usage.Set("advisories", JSONInt(int64(len(overview.Collisions))))
-	budget := ContextDefaultChars
-	if maxChars != nil {
-		budget = *maxChars
+	if since := options.ResumedAfter; since != nil {
+		if last := overview.Stats.LastActivity; last == nil || !last.After(*since) {
+			r.Usage.Set("unchanged", JSONBool(true))
+			return "", nil
+		}
 	}
-	return ContextText(overview, budget, r.now(), sessionStart), nil
+	text, listed := ContextText(overview, r.seen(), options)
+	r.Usage.Set("ids", loggedIDs(listed))
+	return text, nil
+}
+
+// loggedIDs is record numbers for the usage log: at most usage.MaxLoggedIDs of them.
+func loggedIDs(ids []int64) JSON {
+	ids = usage.LoggedIDs(ids)
+	if ids == nil {
+		ids = []int64{}
+	}
+	return JSONFrom(ids)
+}
+
+// hitIDs is the records of search hits, in their order.
+func hitIDs(hits []core.SearchHit) []int64 {
+	ids := make([]int64, len(hits))
+	for index, hit := range hits {
+		ids[index] = hit.Record.ID
+	}
+	return ids
 }
 
 // sessionProject is the project this session works in, as `troy_context` without arguments
@@ -498,7 +534,8 @@ func (r *ToolRuntime) Search(
 	r.Usage.Set("hits", JSONInt(int64(len(hits))))
 	r.Usage.Set("all", JSONBool(projectID == nil))
 	r.Usage.Set("more", JSONBool(more))
-	return SearchText(hits, text, scope, more, limit, r.now()), nil
+	r.Usage.Set("ids", loggedIDs(hitIDs(hits)))
+	return SearchText(hits, text, scope, more, limit, r.seen()), nil
 }
 
 // Read is the reply of `troy_read`: the records in full. maxChars nil is 8,000 characters
@@ -556,7 +593,7 @@ func (r *ToolRuntime) Read(ids []int64, maxChars *int) (string, error) {
 			foreign++
 		}
 		name := names[projectID]
-		blocks = append(blocks, RecordText(detail, &name, updatedBy, budget, r.now()))
+		blocks = append(blocks, RecordText(detail, &name, updatedBy, budget, r.seen()))
 	}
 	if found == 0 {
 		return "", &ToolError{Message: strings.Join(blocks, "\n")}

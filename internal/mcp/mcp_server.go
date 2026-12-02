@@ -158,7 +158,7 @@ func (s *Server) AgentLabel() string {
 func (s *Server) Handle(line string) (reply string, ok bool) {
 	s.lock.Lock()
 	defer s.lock.Unlock()
-	text := trimmed(strings.ToValidUTF8(line, replacementCharacter))
+	text := trimmed(repairUTF8(line))
 	if text == "" {
 		return "", false
 	}
@@ -315,7 +315,7 @@ func (s *Server) process(message JSON) (reply JSON, answered bool) {
 	if hasParams && !isObject && !params.IsNull() {
 		return failure(id, -32602, "Invalid params: \"params\" must be an object.", nil), true
 	}
-	started := time.Now()
+	started := StartStopwatch()
 	result, err := s.respond(name, members)
 	if err != nil {
 		var refused *rpcError
@@ -474,7 +474,7 @@ func (s *Server) learn(clientName string) {
 // MARK: Tools
 
 func (s *Server) callTool(params map[string]JSON) (map[string]JSON, error) {
-	started := time.Now()
+	started := StartStopwatch()
 	name, ok := params["name"].StringValue()
 	if !ok {
 		return nil, s.refused(&rpcError{code: -32602, message: "Invalid params: \"name\" (the tool to call) is required."}, started)
@@ -549,14 +549,14 @@ func usageName(kind core.ErrorKind) string {
 // refused logs a `tools/call` that reached no tool and hands the error back to be returned.
 // The name the client sent is not logged: it is free text, and an unknown one is all this
 // row is about.
-func (s *Server) refused(problem *rpcError, started time.Time) *rpcError {
+func (s *Server) refused(problem *rpcError, started Stopwatch) *rpcError {
 	if s.usageLog != nil {
 		s.usageLog.Record(s.usageEvent("tools/call", nil, false, "", "", started, `{"error":"protocol"}`))
 	}
 	return problem
 }
 
-func (s *Server) logHandshake(method string, result JSON, started time.Time) {
+func (s *Server) logHandshake(method string, result JSON, started Stopwatch) {
 	if s.usageLog == nil {
 		return
 	}
@@ -564,13 +564,13 @@ func (s *Server) logHandshake(method string, result JSON, started time.Time) {
 }
 
 // usageEvent holds sizes only: the texts themselves never reach the log.
-func (s *Server) usageEvent(event string, projectID *int64, ok bool, request, response string, started time.Time, detail string) usage.Event {
+func (s *Server) usageEvent(event string, projectID *int64, ok bool, request, response string, started Stopwatch, detail string) usage.Event {
 	row := usage.NewEvent(s.usageSession, s.usageHost, s.agentLabel, s.clientName, "mcp", event)
 	row.ProjectID = projectID
 	row.OK = ok
 	row.RequestChars, row.RequestBytes = characterCount(request), len(request)
 	row.ResponseChars, row.ResponseBytes = characterCount(response), len(response)
-	row.Micros = int(time.Since(started) / time.Microsecond)
+	row.Micros = started.Micros()
 	row.Detail = detail
 	return row
 }

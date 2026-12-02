@@ -54,6 +54,7 @@ const (
 // Every test is made on the path the file system resolves the folder to, so a link into an
 // excluded place is excluded as well.
 func plainFolderRefusal(folder, home string) Refusal {
+	cloudRoots, knownHolders := placesOfThisSystem()
 	return plainFolder{
 		system:       runtime.GOOS,
 		isFolder:     isFolder(folder),
@@ -62,7 +63,20 @@ func plainFolderRefusal(folder, home string) Refusal {
 		typedAsked:   normalized(folder),
 		typedHome:    normalized(home),
 		markedHidden: markedHidden,
+		cloudRoots:   canonicalFolders(cloudRoots),
+		knownHolders: canonicalFolders(knownHolders),
 	}.refusal()
+}
+
+// canonicalFolders is every folder of the list in its canonical spelling; empty ones are left out.
+func canonicalFolders(folders []string) []string {
+	var spelled []string
+	for _, folder := range folders {
+		if folder != "" {
+			spelled = append(spelled, core.CanonicalFolder(folder))
+		}
+	}
+	return spelled
 }
 
 // plainFolder is one folder and everything the rule looks at, so that the rule of each
@@ -79,6 +93,14 @@ type plainFolder struct {
 	// markedHidden reports whether the file system marks the folder at a path hidden
 	// (Windows). nil when the system has no such mark.
 	markedHidden func(path string) bool
+	// cloudRoots are the folders of cloud drives the system names (Windows: %OneDrive% and
+	// its two siblings). Each counts like a drive: it and the folders right in it hold
+	// projects. A folder named `OneDrive` or `OneDrive - <organisation>` right in the home
+	// folder counts so too, whether named here or not.
+	cloudRoots []string
+	// knownHolders are folders the system says are the person's Desktop and Documents
+	// (Windows). They hold projects wherever they lie, also when OneDrive moved them.
+	knownHolders []string
 }
 
 // refusal: at least two levels below the home folder, the drive or the volume, and nothing
@@ -96,7 +118,25 @@ func (f plainFolder) refusal() Refusal {
 	if len(names) == 0 {
 		return HoldsProjects
 	}
+	for _, known := range f.knownHolders {
+		if style.same(known, f.asked) || sameFolderNames(style, known, f.asked) {
+			return HoldsProjects
+		}
+		if inside, ok := style.below(known, f.asked); ok && isChatsFolder(inside) {
+			return NotForWork
+		}
+	}
+	for _, cloud := range f.cloudRoots {
+		if inside, ok := style.below(cloud, f.asked); ok {
+			return f.inCloudDrive(style, cloud, inside)
+		}
+	}
 	below, inHome := style.below(f.home, f.asked)
+	// A home folder at the top of a file system (a container gives `/` to a user it has no
+	// entry for) is no home folder: everything would be below it, system folders included.
+	if _, homeNames, ok := style.split(f.home); ok && len(homeNames) == 0 {
+		inHome = false
+	}
 	if !inHome {
 		return f.outsideHome(style, root, names)
 	}
@@ -124,6 +164,11 @@ func (f plainFolder) refusal() Refusal {
 		if strings.EqualFold(below[0], "AppData") {
 			return NotForWork
 		}
+		// OneDrive keeps its folder right in the home folder, and with folder backup the
+		// Desktop and the Documents folder are inside it: it counts like a drive.
+		if isOneDriveName(below[0]) {
+			return f.inCloudDrive(style, style.join(f.home, below[0]), below[1:])
+		}
 	}
 	// Under either spelling: the folder may be reached through a link, or be one itself.
 	if isClientChats(below) {
@@ -135,6 +180,41 @@ func (f plainFolder) refusal() Refusal {
 	return NoRefusal
 }
 
+// inCloudDrive is the rule inside a cloud drive's folder (root), names being the names below
+// it: the drive and the folders right in it hold projects, deeper is a work folder, nothing
+// hidden on the way and no client's chats folder.
+func (f plainFolder) inCloudDrive(style folderStyle, root string, names []string) Refusal {
+	if f.hidden(style, root, names, false) {
+		return NotForWork
+	}
+	if len(names) < 2 {
+		return HoldsProjects
+	}
+	if isChatsFolder(names[1:]) || isClientChats(names) {
+		return NotForWork
+	}
+	return NoRefusal
+}
+
+// isOneDriveName: the folder OneDrive makes in the home folder, `OneDrive` for a personal
+// account and `OneDrive - <organisation>` for a work one.
+func isOneDriveName(name string) bool {
+	lower := strings.ToLower(name)
+	return lower == "onedrive" || strings.HasPrefix(lower, "onedrive - ")
+}
+
+// isChatsFolder: names below a Documents folder that lead into Codex Desktop's folder of
+// chats without a project (see isClientChats).
+func isChatsFolder(names []string) bool {
+	return len(names) >= 1 && strings.ToLower(names[0]) == "codex"
+}
+
+// sameFolderNames compares two clean paths by their names, so that a trailing separator does not count.
+func sameFolderNames(style folderStyle, a, b string) bool {
+	names, ok := style.below(a, b)
+	return ok && len(names) == 0
+}
+
 // outsideHome is the rule for a folder that is not below the home folder. names are the
 // names of the folder below root, and there is at least one.
 func (f plainFolder) outsideHome(style folderStyle, root string, names []string) Refusal {
@@ -143,6 +223,10 @@ func (f plainFolder) outsideHome(style folderStyle, root string, names []string)
 		// Only another volume counts: /Volumes/<disk>/<a>/<b>.
 		return f.onDisk(style, "/Volumes", 1)
 	case "windows":
+		// A Linux system of WSL, seen from Windows: its own rule applies inside it.
+		if wslServer(root) != "" {
+			return f.linuxInside(style, root, names)
+		}
 		// Any drive counts as a volume, apart from the system's own folders on it.
 		if isWindowsSystemFolder(names[0]) || f.hidden(style, root, names, false) {
 			return NotForWork
@@ -152,6 +236,11 @@ func (f plainFolder) outsideHome(style folderStyle, root string, names []string)
 			return HoldsProjects
 		}
 		return NoRefusal
+	}
+	// WSL mounts the Windows drives at /mnt/<letter>: the names below one are judged by the
+	// Windows rule, with its home folders under Users.
+	if len(names) >= 2 && names[0] == "mnt" && isDriveLetterName(names[1]) {
+		return f.windowsDriveInside(style, "/mnt/"+names[1], names[2:])
 	}
 	// Linux: only mounted disks count. Below /media and /run/media every user has a folder
 	// of their own that the disks are in.
@@ -164,6 +253,91 @@ func (f plainFolder) outsideHome(style folderStyle, root string, names []string)
 		}
 	}
 	return NotForWork
+}
+
+// windowsDriveInside is the Windows rule for a drive mounted at drive (WSL's /mnt/c), names
+// being the names below it: the drive holds projects; `Users/<name>` is a home folder, which
+// with the folders right in it holds projects (`AppData` is application data); the system's
+// own folders are not for work; anything else qualifies two levels below the drive.
+func (f plainFolder) windowsDriveInside(style folderStyle, drive string, names []string) Refusal {
+	if len(names) == 0 {
+		return HoldsProjects
+	}
+	if f.hidden(style, drive, names, false) {
+		return NotForWork
+	}
+	if strings.EqualFold(names[0], "Users") && len(names) >= 2 {
+		below := names[2:]
+		if len(below) < 2 {
+			if len(below) == 1 && strings.EqualFold(below[0], "AppData") {
+				return NotForWork
+			}
+			return HoldsProjects
+		}
+		if strings.EqualFold(below[0], "AppData") || isClientChats(below) {
+			return NotForWork
+		}
+		if isOneDriveName(below[0]) {
+			cloud := style.join(style.join(style.join(drive, names[0]), names[1]), below[0])
+			return f.inCloudDrive(style, cloud, below[1:])
+		}
+		return NoRefusal
+	}
+	if isWindowsSystemFolder(names[0]) {
+		return NotForWork
+	}
+	if len(names) < 2 {
+		return HoldsProjects
+	}
+	return NoRefusal
+}
+
+// linuxInside is the Linux rule for a WSL system reached from Windows at root
+// (`\\wsl.localhost\<distro>`), names being the names below it: only `home/<user>/<a>/<b>`
+// qualifies; `home`, a home folder and the folders right in it hold projects; nothing hidden.
+func (f plainFolder) linuxInside(style folderStyle, root string, names []string) Refusal {
+	if names[0] != "home" {
+		return NotForWork
+	}
+	if f.hidden(style, root, names, false) {
+		return NotForWork
+	}
+	if len(names) < 4 {
+		return HoldsProjects
+	}
+	if isClientChats(names[2:]) {
+		return NotForWork
+	}
+	return NoRefusal
+}
+
+// wslServer is the server of a share root that is a WSL system (`\\wsl.localhost\Ubuntu`,
+// `\\wsl$\Ubuntu`), or empty.
+func wslServer(root string) string {
+	if !strings.HasPrefix(root, `\\`) {
+		return ""
+	}
+	server, _, _ := strings.Cut(root[2:], `\`)
+	if lower := strings.ToLower(server); lower == "wsl.localhost" || lower == "wsl$" {
+		return lower
+	}
+	return ""
+}
+
+// isDriveLetterName: a name of one letter, as WSL names the Windows drives under /mnt.
+func isDriveLetterName(name string) bool {
+	return len(name) == 1 && (name[0] >= 'a' && name[0] <= 'z' || name[0] >= 'A' && name[0] <= 'Z')
+}
+
+// isMountedWindowsHolder reports whether a Linux path is a Windows drive mounted by WSL
+// (`/mnt/c`) or a home folder on one (`/mnt/c/Users/me`): places that hold projects, so they
+// are never a repository root either.
+func isMountedWindowsHolder(path string) bool {
+	_, names, ok := folderStyle{}.split(path)
+	if !ok || len(names) < 2 || names[0] != "mnt" || !isDriveLetterName(names[1]) {
+		return false
+	}
+	return len(names) == 2 || (len(names) == 4 && strings.EqualFold(names[2], "Users"))
 }
 
 // onDisk is the rule for a folder below a place disks are mounted in. The disk's own name
