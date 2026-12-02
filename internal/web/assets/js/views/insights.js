@@ -114,7 +114,7 @@ function surfaceCard(stats) {
   if (!surface) {
     // An older server: what the log measured per server start is all there is.
     const measured = measuredPerStart(stats);
-    return card(title, L('instructions and tool definitions', '안내문과 도구 정의'),
+    return card(title, L('instructions and tool listing, as sent', '안내문과 도구 목록 (전송 기준)'),
       measured != null
         ? figure(tokens(measured), L('per server start, as measured in the usage log', '서버를 한 번 시작할 때, 사용 기록에서 잰 값'))
         : h('p', { class: 'usage-missing' }, L('This version of Troy does not report it.', '이 버전의 Troy는 이 값을 알려 주지 않습니다.')),
@@ -201,7 +201,7 @@ function totalBand(stats, days) {
   const total = tokenParts(stats);
   if (!total || total.total <= 0) return null;
   const names = {
-    fixed: L('Instructions and tool definitions', '안내문과 도구 정의'), hook: L('Session-start hook', '세션 시작 훅'),
+    fixed: L('Instructions and tool listing, as sent', '안내문과 도구 목록 (전송 기준)'), hook: L('Session-start hook', '세션 시작 훅'),
     results: L('Tool results', '도구 결과'), arguments: L('Tool arguments', '도구 인자'),
   };
   const parts = total.parts.filter((part) => part.tokens > 0);

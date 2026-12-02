@@ -61,6 +61,46 @@ func TestResumeSeesLinksAndRenames(t *testing.T) {
 	equal(t, resume(), "")
 }
 
+// A task that waits on a record of another project becomes ready when that record is finished.
+// Nothing of the task's own project was written, and the session is told all the same.
+func TestResumeSeesADependencyFinishedInAnotherProject(t *testing.T) {
+	clock := time.UnixMilli(1_800_000_000_000)
+	store, err := core.Open(":memory:", core.Options{Agent: "codex/a1f", Now: func() time.Time { return clock }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	shop := must(store.CreateProject("Shop", "", []string{fixedPath("shop")}))(t)
+	api := must(store.CreateProject("Api", "", []string{fixedPath("api")}))(t)
+	cart := must(store.Create(core.RecordDraft{ProjectID: shop.ID, Kind: core.KindTask, Title: "Show prices in the cart"}))(t)
+	prices := must(store.Create(core.RecordDraft{ProjectID: api.ID, Kind: core.KindTask, Title: "Serve prices"}))(t)
+	must(store.Link(cart.Record.ID, prices.Record.ID, core.DependsOn, ""))(t)
+	runtime := NewRuntime(store, RuntimeOptions{Environment: map[string]string{}})
+	clock = clock.Add(time.Minute)
+	since := clock
+	text, err := runtime.Context("1", ContextOptions{SessionStart: true})
+	check(t, err)
+	contains(t, text, "BLOCKED\n#1 Show prices in the cart (waits on #2)")
+	text, err = runtime.Context("1", ContextOptions{SessionStart: true, ResumedAfter: &since})
+	check(t, err)
+	equal(t, text, "")
+
+	clock = clock.Add(time.Second)
+	must(store.Update(prices.Record.ID, core.RecordPatch{Status: core.Ptr(core.StatusDone)}))(t)
+	clock = clock.Add(time.Minute)
+	text, err = runtime.Context("1", ContextOptions{SessionStart: true, ResumedAfter: &since})
+	check(t, err)
+	hasPrefix(t, text, AwayLine+"\n")
+	contains(t, text, "READY\n#1 Show prices in the cart")
+	lacks(t, text, "BLOCKED")
+	// Once seen, it is not news again.
+	since = clock
+	clock = clock.Add(time.Minute)
+	text, err = runtime.Context("1", ContextOptions{SessionStart: true, ResumedAfter: &since})
+	check(t, err)
+	equal(t, text, "")
+}
+
 // A record moved out of the project leaves its state. A move keeps the record's updated_at,
 // so the runtime sees it in the record's history (core.Store ProjectChangedSince).
 func TestResumeSeesARecordMovedOut(t *testing.T) {

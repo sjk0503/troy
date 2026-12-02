@@ -47,7 +47,11 @@ func TestImprovementsTheHookReadsWhyTheSessionStarted(t *testing.T) {
 	// The project changed in the hour the session was away: the state again, saying so first.
 	away := hook(`{"source":"resume","seconds_since_last_response":3600}`)
 	equal(t, away, mcp.AwayLine+"\n"+startup)
-	// A session that resumes right after its last response already has the state.
+	// A session that resumes right after its last response already has the state. The hook
+	// looks back a little further than it is told (resumeMargin), so the last write has to
+	// be older than that; the margins are cut short here so that the test need not wait.
+	resumeMargins(t, 20*time.Millisecond, 20*time.Millisecond)
+	time.Sleep(60 * time.Millisecond)
 	equal(t, hook(`{"source":"resume","seconds_since_last_response":0}`), "")
 	// Without the number the hook cannot tell, and prints the state as for a start.
 	equal(t, hook(`{"source":"resume"}`), startup)
@@ -59,6 +63,65 @@ func TestImprovementsTheHookReadsWhyTheSessionStarted(t *testing.T) {
 	equal(t, rows[1].Event.Detail, `{"state":"project","printed":true,"ids":[1]}`)
 	equal(t, rows[8].Event.Detail, `{"state":"project","source":"resume","printed":true,"ids":[1]}`)
 	equal(t, rows[9].Event.Detail, `{"state":"project","source":"resume","printed":false}`)
+}
+
+// resumeMargins sets how far back a resumed session looks beyond what it is told, for one test.
+func resumeMargins(t *testing.T, margin, wholeSecond time.Duration) {
+	t.Helper()
+	before, beforeWhole := resumeMargin, resumeWholeSecond
+	resumeMargin, resumeWholeSecond = margin, wholeSecond
+	t.Cleanup(func() { resumeMargin, resumeWholeSecond = before, beforeWhole })
+}
+
+// The client measures the time away before it starts the hook, and may cut it to whole
+// seconds. Taken as it is, the last response would seem later than it was, and a record that
+// another session saved just after it would be missed (seen in the review of 0.3: saved 0.3 s
+// after the last response, resumed 2.7 s after it with the payload saying 2).
+func TestImprovementsAResumeLooksBackALittleFurtherThanItIsTold(t *testing.T) {
+	folder := workFolder(t)
+	repo := repository(t, filepath.Join(folder, "shop"))
+	database := filepath.Join(folder, "troy.db")
+	store, err := core.Open(database, core.Options{Agent: "codex/a1f"})
+	check(t, err)
+	project, err := store.CreateProject("Shop", "", []string{repo})
+	check(t, err)
+	t.Chdir(repo)
+	// Saved by another session a moment ago, which the client reports as "0 seconds ago".
+	_, err = store.Create(core.RecordDraft{ProjectID: project.ID, Kind: core.KindTask, Title: "Price in cents"})
+	check(t, err)
+	check(t, store.Close())
+	text := succeeded(t, troyWith(t, `{"source":"resume","seconds_since_last_response":0}`, "--db", database, "context", "--quiet"))
+	expect(t, strings.HasPrefix(text, mcp.AwayLine+"\n"), "a write just before the reported moment is seen: %q", text)
+	contains(t, text, "Price in cents")
+
+	now := time.UnixMilli(1_800_000_000_000)
+	back := func(payload string) time.Duration {
+		t.Helper()
+		after, ok := parseHookPayload([]byte(payload)).resumedAfter(now)
+		expect(t, ok, "%s names a moment", payload)
+		return now.Sub(after)
+	}
+	// A number with a fraction is taken as measured; a whole number may have lost a second.
+	expect(t, resumeMargin == time.Second && resumeWholeSecond == time.Second, "the margins: %v, %v", resumeMargin, resumeWholeSecond)
+	for payload, want := range map[string]time.Duration{
+		`{"source":"resume","seconds_since_last_response":2.7}`: 2700*time.Millisecond + time.Second,
+		`{"source":"resume","seconds_since_last_response":2}`:   2*time.Second + 2*time.Second,
+		`{"source":"resume","seconds_since_last_response":0.0}`: time.Second,
+		`{"source":"resume","seconds_since_last_response":0}`:   2 * time.Second,
+	} {
+		expect(t, back(payload) == want, "%s looks back %v, not %v", payload, back(payload), want)
+	}
+	// No moment: another source, no number, a negative one, and one that is no time away.
+	for _, payload := range []string{
+		`{"source":"startup","seconds_since_last_response":5}`,
+		`{"source":"resume"}`,
+		`{"source":"resume","seconds_since_last_response":-1}`,
+		`{"source":"resume","seconds_since_last_response":1e30}`,
+		`{"source":"resume","seconds_since_last_response":"5"}`,
+	} {
+		_, ok := parseHookPayload([]byte(payload)).resumedAfter(now)
+		expect(t, !ok, "%s names no moment", payload)
+	}
 }
 
 // A client that keeps standard input open does not hold the session up.

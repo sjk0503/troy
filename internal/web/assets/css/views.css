@@ -1622,6 +1622,12 @@
   line-height: 1.55;
 }
 
+.start-note {
+  color: var(--text-3);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
 .start-steps {
   display: flex;
   flex-direction: column;

@@ -42,27 +42,36 @@ record per call" is therefore the most expensive habit a memory tool can teach.
 session-start text sit in every request of the session. Cached, a block costs a small fraction
 of its size per request, but it is paid in every request, written to the cache again after each
 compaction or idle expiry, and paid again by every sub-agent that loads the server. Over a
-50-request session a fixed block costs roughly four to six times its uncached price.
+50-request session a fixed block costs roughly four to eight times its uncached price: four
+when a cache read costs 0.05 times input and the cache is never rewritten, eight at 0.1 with
+two rewrites.
 
 **3. What is delivered.** A reply the agent does not act on is pure cost, and text that pushes
 out more relevant context is worse than that.
 
 A worked example, with stated assumptions (Claude Sonnet-class pricing ratios: cache write 1.25
 times input, cache read 0.05 to 0.1 times input, output 5 times input; 50 requests per session;
-average conversation 60,000 tokens; two cache rewrites):
+average conversation 60,000 tokens; two cache rewrites; a Troy call returns 300 tokens and takes
+150 tokens of arguments, and its result stays in the conversation for 25 more requests). The
+fixed blocks are the sizes measured below with the session start added, at 2.8 characters per
+token:
 
 | Design | Fixed block | Round trips by the model | Relative session cost |
 |---|---|---|---|
-| Troy 0.2 at its limits: instructions, three always-loaded tools, 6,000 character session start, 12 saves and 4 reads | about 3,400 tokens | 16 | 100 |
-| Troy 0.2, typical: 8 saves and 3 reads | about 2,100 tokens | 11 | about 65 |
-| Lean: short instructions, two always-loaded tools, 2,400 character session start, one batched save, 2 reads | about 1,400 tokens | 3 | about 25 |
+| Troy 0.2 at its limits: instructions, three always-loaded tools, 6,000 character session start, 12 saves and 4 reads | about 3,800 tokens | 16 | 100 |
+| Troy 0.2, typical: the example project's session start (1,813 characters), 8 saves and 3 reads | about 2,300 tokens | 11 | about 67 |
+| Troy 0.3: shorter instructions, two always-loaded tools, session start at its 2,400 character limit, one batched save, 2 reads | about 2,150 tokens | 3 | about 27 |
 
-These are estimates from text sizes, not measurements of real sessions. The point is the shape:
-most of the cost is round trips, then the fixed block.
+These are estimates from text sizes, not measurements of real sessions, and the round trips of
+the 0.3 row assume that agents do batch their saves. The point is the shape: most of the cost
+is round trips, then the fixed block. The fixed block shrank by a fifth; the round trips are
+where the design can save the most, and only use will show whether it does.
 
-**Break-even.** Under the same assumptions the 0.2 design has to replace about 7 to 11
-exploration round trips (file reads, searches) per session to pay for itself; the lean design
-about 2 to 3.
+**Break-even.** Under the same assumptions, and taking one exploration round trip (a file
+read, a search) as a 2,000-token result, the 0.2 design has to spare the agent about 7 to 11
+such round trips per session to pay for itself; the 0.3 design about 3.
+
+The arithmetic is in `Scripts/cost-model.py`, which prints these numbers.
 
 ## What was measured in this repository
 

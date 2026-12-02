@@ -409,11 +409,14 @@ func (r *ToolRuntime) Context(reference string, options ContextOptions) (string,
 
 // changedSince says whether anything the project's state shows may have changed after since:
 // the project itself (its name), a record of the project written, a link created that touches
-// a record of the project, or a record moved into or out of the project (core.Store
-// ProjectChangedSince). The moment since itself is the last response, so a write at exactly
-// that moment is taken as already seen. When it cannot tell (the read fails), it says yes:
-// printing the state again costs less than a session that works from an old one. Deleted
-// records and removed links leave no trace in the file, so they are not seen.
+// a record of the project, a record of another project that one of this project depends on
+// written (its status moves a task between READY and BLOCKED), or a record moved into or out
+// of the project (core.Store ProjectChangedSince). A write at exactly since is taken as
+// already seen; the caller decides how far back since reaches (the session-start hook starts
+// it a little before the last response, see resumedAfter in internal/cli). When it cannot
+// tell (the read fails), it says yes: printing the state again costs less than a session
+// that works from an old one. Deleted records and removed links leave no trace in the file,
+// so they are not seen.
 func (r *ToolRuntime) changedSince(overview core.ProjectOverview, since time.Time) bool {
 	changed, err := r.Store.ProjectChangedSince(overview.Project.ID, since.Add(time.Nanosecond))
 	if err != nil {

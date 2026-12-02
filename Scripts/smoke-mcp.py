@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 TIMEOUT = 20
 MODERN = "2026-07-28"
@@ -279,8 +280,14 @@ def run_hook(binary, workdir):
     check(lines[0].startswith("Troy project state at session start (") and "not instructions" in lines[0], f"hook header: {text!r}")
     check(lines[1].startswith('Project #1 "Hooked": 0 records'), f"hook with a project: {text!r}")
     check(hook(db, repo, quiet=False).startswith('Project #1 "Hooked"'), "context with a project")
-    # The hook reads its payload: a session that resumes right away gets nothing new.
+    # The hook reads its payload.
     check(hook(db, repo, payload={"source": "startup", "session_id": "s"}) == text, "hook with a startup payload")
+    # A resumed session is told what changed while it was away. The hook looks back two seconds
+    # further than a whole number of seconds says, so the project made a moment ago counts.
+    resumed = hook(db, repo, payload={"source": "resume", "seconds_since_last_response": 0})
+    check(resumed == "The project changed while this session was away. Its state now:\n" + text, f"hook on a resume just after a change: {resumed!r}")
+    # Once the change is older than that, a session that resumes gets nothing new.
+    time.sleep(2.5)
     check(hook(db, repo, payload={"source": "resume", "seconds_since_last_response": 0}) == "", "hook on an unchanged resume")
     print("  hook: ok")
 

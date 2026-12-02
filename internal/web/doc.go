@@ -8,7 +8,7 @@
 //   - Every `/api/` request needs Authorization: Bearer with a secret the server knows. `troy ui`
 //     opens an address with a sign-in code that works once and expires; the server trades it
 //     for a secret of that browser's own, handed over in the address fragment (/#s=<secret>),
-//     which the app keeps in sessionStorage. The command line uses the secret of the run from
+//     which the app keeps in localStorage. The command line uses the secret of the run from
 //     the state file. No cookie is set or read: a browser sends the cookies of 127.0.0.1 to
 //     every server there, whatever its port.
 //   - Writes also need the header `X-Troy: 1`, and a request that names another origin is

@@ -240,6 +240,9 @@ func (s *Store) Stats(projectID int64) (ProjectStats, error) {
 //   - a record of the project was created or updated;
 //   - a link touching a record of the project was created;
 //   - the project itself was updated (renamed, its summary, paths or status changed);
+//   - a record of another project that a record of this project depends on was updated. Its
+//     status decides whether the task that waits on it is ready or blocked, and that is the
+//     one thing the overview of a project reads from the records of another;
 //   - a record was moved into the project or out of it. A move that changes nothing else
 //     keeps the record's updated_at, so moves are read from the history the version trigger
 //     writes: a version row holds the previous project and the time of the move. Moved out is
@@ -251,6 +254,11 @@ func (s *Store) Stats(projectID int64) (ProjectStats, error) {
 // versions) or that went with a record deleted since. Times are stored in milliseconds; a
 // since between two milliseconds counts from the next one. A project that does not exist is
 // ErrorNotFound.
+//
+// Cost: an index answers every test but the one for moves, which reads the history of the
+// whole file because no index has the time of a version row (adding one is a migration).
+// That is under a millisecond for a file with a few thousand history rows and tens of
+// milliseconds for one with several hundred thousand.
 func (s *Store) ProjectChangedSince(projectID int64, since time.Time) (bool, error) {
 	return readValue(s, func(db *sqlitedb.DB) (bool, error) {
 		if _, err := s.fetchProject(db, projectID); err != nil {

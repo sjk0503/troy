@@ -113,7 +113,7 @@ Connect one with: troy connect <client>
 
 Connecting does two things:
 
-1. **Registers the server.** Through the client's own command where it has one (`claude mcp add`, `codex mcp add`, `gemini mcp add`, `code --add-mcp`), otherwise by adding one entry to its settings file. Nothing else in the file changes. The new file and the old one trade places (in one step on macOS and Linux, in two on Windows). If the client saved in between, its version is put back and Troy says so. The previous version is kept next to it as `<name>.troy-backup`. On a Linux volume that cannot exchange files, a server entry is compared and then renamed, and a save in the instant between the two can still be lost.
+1. **Registers the server.** Through the client's own command where it has one (`claude mcp add`, `codex mcp add`, `gemini mcp add`, `code --add-mcp`), otherwise by adding one entry to its settings file. Nothing else in the file changes. The new file and the old one trade places (in one step on macOS and Linux, in two on Windows). If the client saved in between, its version is put back and Troy says so. The previous version is kept next to it as `<name>.troy-backup` (when that name cannot be used, Troy says where it kept it). On a Linux volume that cannot exchange files, a server entry is compared and then renamed, and a save in the instant between the two can still be lost.
 2. **Adds the session-start hook** (Claude Code and Codex). The hook runs `troy context --quiet` when a session starts and puts the project's state in front of the agent before its first turn, so the agent does not have to decide to ask for it. `--remove` takes the registration and the hook out again.
 
 Where each client keeps its files:
@@ -250,7 +250,9 @@ These are warnings, never locks on your work. A session that crashed cannot bloc
 
 ![The Now screen in the dark theme](docs/images/now-dark.png)
 
-The app runs on this computer only. The server listens on 127.0.0.1 and answers only requests addressed to a loopback name (`127.0.0.1`, `localhost` or `[::1]`). The address `troy ui` opens carries a sign-in code that works once. The server trades it for a secret that the page keeps for that browser tab and sends with every request. No cookie is used. Every change also needs a header that other web pages cannot add, and the page allows scripts only from Troy itself. The details are in [docs/HTTP-API.md](docs/HTTP-API.md).
+The app runs on this computer only. The server listens on 127.0.0.1 and answers only requests addressed to a loopback name (`127.0.0.1`, `localhost` or `[::1]`). The address `troy ui` opens carries a sign-in code that works once. The server trades it for a secret that the browser keeps for Troy's address alone and that the page sends with every request, so every tab and window of that browser is signed in until Troy stops. No cookie is used. Every change also needs a header that other web pages cannot add, and the page allows scripts only from Troy itself. The details are in [docs/HTTP-API.md](docs/HTTP-API.md).
+
+The app needs a browser from 2023 or later: Chrome or Edge 111, Firefox 113, Safari 16.4. It has been checked in Chromium on every change; Firefox and Safari have not been tried yet.
 
 `troy ui` runs until you stop it with Ctrl+C. `troy ui --detach` starts it in the background, where it stops by itself about ten minutes after its last window is closed; the launcher the installer makes runs exactly that. A second `troy ui` for the same database opens the server that is already running instead of starting another.
 

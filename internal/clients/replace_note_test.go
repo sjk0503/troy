@@ -1,6 +1,7 @@
 package clients
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -202,6 +203,64 @@ func TestReplaceTheHookRepliesSayWhereTheOldHooksFileIs(t *testing.T) {
 		t.Fatal(removed, err)
 	}
 	keptAs(t, note, file, file, withHook)
+}
+
+// The two rarer replies that follow a rewritten hooks file carry the note as well: the hook
+// moved to this binary, and the hook taken out when the server was gone already.
+func TestReplaceTheRarerHookRepliesSayWhereTheOldHooksFileIs(t *testing.T) {
+	s := testSystem(t)
+	file := filepath.Join(t.TempDir(), "hooks.json")
+	guide := hookGuide(file, "")
+	// The file is new here, so this first run keeps nothing and the backup name is free.
+	if _, err := s.Connect(guide, testBinary("x")); err != nil {
+		t.Fatal(err)
+	}
+	blockBackup(t, file)
+	forX := readText(t, file)
+	reply, err := s.Connect(guide, testBinary("y"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(reply, " The session-start hook in "+file+" now runs this binary. It runs once trusted. What ") {
+		t.Errorf("%q", reply)
+	}
+	keptAs(t, reply, file, file, forX)
+
+	home := t.TempDir()
+	hooks, status := filepath.Join(home, "hooks.json"), filepath.Join(home, "config.toml")
+	gone := Guide{
+		ID: "test", Name: "Test Client", Method: Method{Kind: ByCommand, Argv: []string{"succeed"}}, RemoveArgv: []string{"fail"},
+		StatusFile: status, Hooks: &HooksPlace{File: hooks, Note: "Note."},
+	}
+	writeText(t, status, "")
+	if change, _, err := s.AddHook(*gone.Hooks, testBinary("x")); err != nil || change != HookAdded {
+		t.Fatal(change, err)
+	}
+	blockBackup(t, hooks)
+	withHook := readText(t, hooks)
+	reply, err = s.Disconnect(gone)
+	if err != nil || !strings.HasPrefix(reply, "Test Client: the server \"troy\" was not registered. Removed the session-start hook from "+hooks+". What ") {
+		t.Errorf("%q %v", reply, err)
+	}
+	keptAs(t, reply, hooks, hooks, withHook)
+}
+
+// Windows ends its messages with a period, and the sentence around a reason ends with its own.
+func TestReasonHasNoPeriodOfItsOwn(t *testing.T) {
+	for text, want := range map[string]string{
+		"Access is denied.": "Access is denied",
+		"permission denied": "Permission denied",
+		"The process cannot access the file because it is being used by another process.\r\n": "The process cannot access the file because it is being used by another process",
+		"": "",
+	} {
+		if got := reason(errors.New(text)); got != want {
+			t.Errorf("reason(%q) = %q, want %q", text, got, want)
+		}
+	}
+	note := backupNote("f", "/s/a.troy-1-0", "/s/a.troy-backup", &os.LinkError{Op: "rename", Old: "x", New: "y", Err: errors.New("Access is denied.")})
+	if want := "What f held before is kept as /s/a.troy-1-0; it could not take the name /s/a.troy-backup (Access is denied)."; note != want {
+		t.Errorf("note %q", note)
+	}
 }
 
 func TestReplaceRepliesHaveNoNoteInTheUsualCase(t *testing.T) {

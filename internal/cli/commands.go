@@ -195,14 +195,40 @@ type hookPayload struct {
 	// SecondsAway: on resume, newer Claude Code versions say how long ago the last response
 	// was. nil when not given.
 	SecondsAway *float64
+	// WholeSeconds: the number came without a fraction, so it may have been cut to whole
+	// seconds and the time away may be up to a second longer.
+	WholeSeconds bool
 }
 
-// resumedAfter is the moment a resumed session went quiet, when the payload says so.
+// The hook takes the last response to have been a little earlier than the payload says.
+// resumeMargin covers what the payload cannot know: the client measured the time away before
+// it started this process, and the hook reads the clock after it has started and read the
+// payload. resumeWholeSecond is added for a number of whole seconds, which may have lost up
+// to a second. Looking back too far prints the state once more than needed, when this
+// session's own last write falls inside the margin. Not looking back far enough hides what
+// another session wrote just after the last response, and that is the worse mistake.
+// Variables, so that a test need not wait them out.
+var (
+	resumeMargin      = time.Second
+	resumeWholeSecond = time.Second
+)
+
+// longestAway is the longest time away the hook works with. A larger number is not a time a
+// session was away, and does not fit the arithmetic of time either.
+const longestAway = 10 * 365 * 24 * time.Hour
+
+// resumedAfter is the moment from which a resumed session may have missed a change: when it
+// went quiet according to the payload, less the margins above. ok is false when the payload
+// does not say, and the hook then prints the state as for any other start.
 func (p hookPayload) resumedAfter(now time.Time) (time.Time, bool) {
-	if p.Source != "resume" || p.SecondsAway == nil || *p.SecondsAway < 0 {
+	if p.Source != "resume" || p.SecondsAway == nil || *p.SecondsAway < 0 || *p.SecondsAway > longestAway.Seconds() {
 		return time.Time{}, false
 	}
-	return now.Add(-time.Duration(*p.SecondsAway * float64(time.Second))), true
+	away := time.Duration(*p.SecondsAway*float64(time.Second)) + resumeMargin
+	if p.WholeSeconds {
+		away += resumeWholeSecond
+	}
+	return now.Add(-away), true
 }
 
 // hookPayloadWait is how long the hook waits for its payload. A client writes it at once;
@@ -285,7 +311,7 @@ func payloadFrom(value mcp.JSON) hookPayload {
 	if seconds, ok := value.Member("seconds_since_last_response"); ok {
 		if number, ok := seconds.IntValue(); ok {
 			away := float64(number)
-			payload.SecondsAway = &away
+			payload.SecondsAway, payload.WholeSeconds = &away, true
 		} else if number, ok := seconds.DoubleValue(); ok {
 			payload.SecondsAway = &number
 		}

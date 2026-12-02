@@ -60,22 +60,39 @@ func (s *Store) projectStats(db *sqlitedb.DB, projectID int64) (ProjectStats, er
 	return stats, err
 }
 
+// changedSinceQuery is the one read behind ProjectChangedSince. ?1 is the project and ?2 the
+// first millisecond that counts.
+//
+// Records: a record's updated_at starts equal to its created_at and never goes below it
+// (insertRecord, applyPatch), so the one test covers a new record and a changed one, and the
+// index records_project_updated answers it without reading the project's records.
+//
+// Records of other projects: the overview reads one thing from them, whether the record a
+// task waits on is finished (buildOverview, `waits`). So a record elsewhere counts when a
+// record of this project depends on it.
+//
+// Moves: a version row's changed text is the previous values of the fields that changed, so
+// projectID is there only for a move. json_valid keeps one damaged row from failing the read.
+// No index has the time of a version row, so this test reads the history of the whole file;
+// it comes last, after the tests that cost less.
+const changedSinceQuery = "" +
+	"SELECT EXISTS (SELECT 1 FROM projects WHERE id = ?1 AND updated_at >= ?2)\n" +
+	"  OR EXISTS (SELECT 1 FROM records WHERE project_id = ?1 AND updated_at >= ?2)\n" +
+	"  OR EXISTS (SELECT 1 FROM links WHERE created_at >= ?2\n" +
+	"    AND (source_id IN (SELECT id FROM records WHERE project_id = ?1)\n" +
+	"      OR target_id IN (SELECT id FROM records WHERE project_id = ?1)))\n" +
+	"  OR EXISTS (SELECT 1 FROM links l JOIN records t ON t.id = l.target_id\n" +
+	"    WHERE l.relation = 'depends_on' AND t.project_id <> ?1 AND t.updated_at >= ?2\n" +
+	"      AND l.source_id IN (SELECT id FROM records WHERE project_id = ?1))\n" +
+	"  OR EXISTS (SELECT 1 FROM record_versions v\n" +
+	"    WHERE v.created_at >= ?2 AND json_valid(v.changed)\n" +
+	"      AND json_extract(v.changed, '$.projectID') IS NOT NULL\n" +
+	"      AND (json_extract(v.changed, '$.projectID') = ?1\n" +
+	"        OR v.record_id IN (SELECT id FROM records WHERE project_id = ?1)))"
+
 // projectChangedSince answers ProjectChangedSince inside a read; from is in milliseconds.
 func (s *Store) projectChangedSince(db *sqlitedb.DB, projectID, from int64) (bool, error) {
-	// A version row's changed text is the previous values of the fields that changed, so
-	// projectID is there only for a move. json_valid keeps one damaged row from failing the read.
-	changed, err := db.Int(
-		"SELECT EXISTS (SELECT 1 FROM projects WHERE id = ? AND updated_at >= ?)\n"+
-			"  OR EXISTS (SELECT 1 FROM records WHERE project_id = ? AND (updated_at >= ? OR created_at >= ?))\n"+
-			"  OR EXISTS (SELECT 1 FROM links WHERE created_at >= ?\n"+
-			"    AND (source_id IN (SELECT id FROM records WHERE project_id = ?)\n"+
-			"      OR target_id IN (SELECT id FROM records WHERE project_id = ?)))\n"+
-			"  OR EXISTS (SELECT 1 FROM record_versions v\n"+
-			"    WHERE v.created_at >= ? AND json_valid(v.changed)\n"+
-			"      AND json_extract(v.changed, '$.projectID') IS NOT NULL\n"+
-			"      AND (json_extract(v.changed, '$.projectID') = ?\n"+
-			"        OR v.record_id IN (SELECT id FROM records WHERE project_id = ?)))",
-		projectID, from, projectID, from, from, from, projectID, projectID, from, projectID, projectID)
+	changed, err := db.Int(changedSinceQuery, projectID, from)
 	return changed != 0, err
 }
 

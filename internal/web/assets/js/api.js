@@ -1,13 +1,16 @@
 // Talking to the local Troy server, as docs/HTTP-API.md describes it.
 //
-// Every request carries `Authorization: Bearer <secret>`, the secret this tab signed in with
-// (session.js), and `X-Troy: 1` (the server requires it on writes). No cookie is sent: the
-// server neither sets nor reads one. A failure becomes
+// Every request carries `Authorization: Bearer <secret>`, the secret this browser signed in
+// with, read from storage as the request is made (session.js), and `X-Troy: 1` (the server
+// requires it on writes). No cookie is sent: the server neither sets nor reads one. A 401
+// forgets the secret the request was made with; if another tab has signed in meanwhile, the
+// request is made once more with that newer secret instead of signing the page out.
+// A failure becomes
 // an ApiError whose `kind` is the server's: notFound, invalid, conflict, database,
 // unauthorized or forbidden, or `network` when the server did not answer at all.
 
 import { L } from './i18n.js';
-import { forgetSecret, signInHeaders } from './session.js';
+import { adoptSecret, forgetSecret, onSecretStored, secret, signInHeaders } from './session.js';
 
 export class ApiError extends Error {
   /**
@@ -26,16 +29,47 @@ export class ApiError extends Error {
 const KIND_OF_STATUS = { 400: 'invalid', 401: 'unauthorized', 403: 'forbidden', 404: 'notFound', 409: 'conflict' };
 
 let whenSignedOut = () => {};
+let whenSignedIn = () => {};
+/** True while this page is signed out: it had no secret, or the server refused the one it had. */
+let out = false;
+let stopWatching = () => {};
 
-/** Runs `listener` when the server says this page is not signed in (any 401). */
+/** Runs `listener` when the server says this page is not signed in (a 401), once until it signs in again. */
 export function onSignedOut(listener) {
   whenSignedOut = listener;
 }
 
-/** The server no longer knows this tab's secret: forget it and tell whoever listens. */
+/** Runs `listener` when a page that was signed out is signed in again by another tab of this browser. */
+export function onSignedIn(listener) {
+  whenSignedIn = listener;
+}
+
+/** True while this page is signed out. */
+export function isSignedOut() {
+  return out;
+}
+
+/** The server knows no secret of this browser any more: tell whoever listens, once. */
 export function signedOut(error) {
-  forgetSecret();
+  if (out) return;
+  out = true;
   whenSignedOut(error);
+}
+
+/**
+ * Starts the sign-in of this page: takes the secret out of the address (session.js) and
+ * listens for a sign-in made in another tab, which brings a signed-out page back. Returns
+ * true when the page starts signed in. Call it before anything reads the address.
+ */
+export function startSession(scope = globalThis) {
+  out = adoptSecret(scope) == null;
+  stopWatching();
+  stopWatching = onSecretStored(() => {
+    if (!out) return;
+    out = false;
+    whenSignedIn();
+  }, scope);
+  return !out;
 }
 
 /** The ApiError of a server that did not answer at all. */
@@ -63,8 +97,9 @@ export async function failure(response) {
   return new ApiError(kind, message, response.status);
 }
 
-async function send(method, path, body, signal, accept = 'application/json') {
-  const headers = { ...signInHeaders(), 'X-Troy': '1', Accept: accept };
+async function send(method, path, body, signal, accept = 'application/json', again = true) {
+  const used = secret();
+  const headers = { ...signInHeaders(used), 'X-Troy': '1', Accept: accept };
   const init = { method, headers, signal, cache: 'no-store', credentials: 'omit' };
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
@@ -79,7 +114,12 @@ async function send(method, path, body, signal, accept = 'application/json') {
   }
   if (!response.ok) {
     const error = await failure(response);
-    if (response.status === 401) signedOut(error);
+    if (response.status === 401) {
+      // Forgotten only if storage still holds the secret this request was made with.
+      const newer = forgetSecret(used);
+      if (again && newer && newer !== used) return send(method, path, body, signal, accept, false);
+      signedOut(error);
+    }
     throw error;
   }
   return response;

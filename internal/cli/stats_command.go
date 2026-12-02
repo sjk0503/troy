@@ -287,7 +287,11 @@ func statsText(s *usage.Summary, surface surfaceReport) string {
 	add("")
 	add("CONTEXT COST (estimated tokens)")
 	add(usage.TokensNote)
-	add("Instructions and tool definitions: ~" + t(s.HandshakeTokens) + " (~" + t(s.FixedTokensPerStart()) + " per server start)")
+	// The handshake replies as they were sent: the tool listing with the titles and
+	// annotations a client keeps to itself, so more than SURFACE, which counts what a model
+	// is given. Named for what it is, so that the two numbers do not read as one thing
+	// counted twice.
+	add("Instructions and tool listing, as sent: ~" + t(s.HandshakeTokens) + " (~" + t(s.FixedTokensPerStart()) + " per server start; what a model is given of it is under SURFACE)")
 	if s.HookRuns > 0 {
 		add("Session-start hook output: ~" + t(s.HookTokens))
 	}

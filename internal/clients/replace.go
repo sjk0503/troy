@@ -39,13 +39,15 @@ func kindOf(err error) opKind {
 	return opOther
 }
 
-// reason is an error as a sentence part, capitalised as strerror writes it on macOS.
+// reason is an error as a sentence part, capitalised as strerror writes it on macOS and
+// without a period of its own: Windows ends its messages with one ("Access is denied."), and
+// every sentence a reason goes into ends with its own.
 func reason(err error) string {
 	var op *opError
 	if errors.As(err, &op) {
 		err = op.err
 	}
-	text := err.Error()
+	text := strings.TrimSuffix(strings.TrimSpace(err.Error()), ".")
 	if text == "" {
 		return text
 	}

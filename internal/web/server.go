@@ -247,7 +247,7 @@ func (s *server) takeSignInCode(code string) bool {
 	return true
 }
 
-// newSession makes the secret of one signed-in browser. The app keeps it in sessionStorage
+// newSession makes the secret of one signed-in browser. The app keeps it in localStorage
 // and sends it as Authorization: Bearer; it is never a cookie, because a browser sends the
 // cookies of 127.0.0.1 to every server on that address, whatever its port.
 func (s *server) newSession() (string, error) {
@@ -307,7 +307,7 @@ func (s *server) signedIn(r *http.Request) bool {
 
 // signIn answers GET /?t=<code>. A sign-in code that is still good is used up, and the
 // browser is sent on to /#s=<session>: a secret of its own, in the fragment, which a browser
-// never sends to any server. The app moves it into sessionStorage and takes it out of the
+// never sends to any server. The app moves it into localStorage and takes it out of the
 // address before anything else reads the address. With a wrong, used or expired code (or
 // with HEAD, which must not use a code up) the browser is sent on to / without a secret: the
 // app loads, finds it is not signed in and says how to open Troy again. Either way the code

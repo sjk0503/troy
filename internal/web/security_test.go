@@ -304,8 +304,8 @@ func TestBrowserSignsInOnceAndStaysSignedIn(t *testing.T) {
 			t.Errorf("after sign-in: status %d, want 200", response.StatusCode)
 		}
 	}
-	// The same browser without the header (a new tab, which has no sessionStorage) is not
-	// signed in.
+	// The same browser without the header (a page of another origin, which cannot read
+	// the app's localStorage) is not signed in.
 	response, err = browser.Get(h.base + "/api/now")
 	if err != nil {
 		t.Fatal(err)

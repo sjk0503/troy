@@ -26,15 +26,23 @@ Everything is JSON unless noted. Field names are camelCase. Times are integer mi
     browser's own** and answers `302` to `/#s=<browser secret>`. A fragment is never sent to
     any server. A wrong, used or expired code answers `302` to `/` and hands nothing over; so
     does a `HEAD`, which does not use a good code up. The answer is not stored (`Cache-Control: no-store`).
-  - Before its router reads the address, the app moves the browser secret into
-    `sessionStorage` and removes it from the address with `history.replaceState`, so history
-    does not keep it and the address bar does not show it. A reload keeps the tab signed in;
-    a new tab or window has no secret and shows how to get a fresh sign-in address (run
-    `troy ui` again).
+  - Before its router reads the address, the app removes the browser secret from the address
+    with `history.replaceState`, so history does not keep it and the address bar does not
+    show it, and keeps it in `localStorage` under `troy.session`. localStorage belongs to the
+    origin, port included: every tab and window of that browser at the server's address is
+    signed in (a reload, a link opened in a new tab, a copied link, a bookmark), and pages of
+    any other port or site cannot read it. When storage does not work (a private window,
+    blocked site data) the secret is kept in memory for that page alone. A page reads the
+    secret from storage for each request, so it never holds a copy of its own that could go
+    stale.
   - Every `/api/` request needs `Authorization: Bearer <secret>`: a browser secret or the run
     secret. Nothing else signs a request in: no cookie, no query parameter. Without a known
-    secret the answer is 401 with the error shape below; the app forgets its secret and shows
-    how to open Troy again. A browser secret lives in the server's memory only: it is never
+    secret the answer is 401 with the error shape below. The app then forgets the secret that
+    request was made with, but only if storage still holds that very secret: if another tab
+    signed in meanwhile, the request is made once more with the newer secret instead.
+    Otherwise the page shows how to open Troy again, and comes back by itself (its data, its
+    route and the event stream) as soon as another tab of the browser signs in, which it
+    learns from the `storage` event. A browser secret lives in the server's memory only: it is never
     written to the state file, a log line or an error message, and it ends with the server.
   - The app reads `/api/events` with `fetch` and a stream reader (EventSource cannot send the
     header), and fetches downloads (`/api/backup`, the exports) with the header and saves them
@@ -47,8 +55,8 @@ Everything is JSON unless noted. Field names are camelCase. Times are integer mi
 - **Writes** (`POST`, `PATCH`, `PUT`, `DELETE`) also need the header `X-Troy: 1`. The app sends
   `X-Troy: 1` on every request.
 - Static files of the app are served without signing in (they hold no data). The HTML carries
-  a `Content-Security-Policy` that allows only same-origin scripts, styles, images, fonts and
-  connections.
+  a `Content-Security-Policy` that allows only same-origin scripts, images, fonts and
+  connections, and same-origin and inline styles (the app sets styles through the DOM).
 - An `OPTIONS` preflight is answered with 403 and no CORS headers.
 - Records written through this API carry the agent label `app`. A status change made here is the
   person's decision and always takes over a claim.
@@ -152,7 +160,8 @@ Relations read "source <relation> target":
       A comment line every 15 seconds keeps the connection open. Like every request it needs
       Authorization: Bearer, so the app reads it with fetch, not EventSource: it reopens a
       stream that dropped (after 1, 2, 5, then 10 seconds), takes 45 silent seconds for a
-      dropped stream, stops on 401 and closes the stream when the page goes away.
+      dropped stream, stops on 401 (and opens it again when the page is signed in once more,
+      by any tab of the browser) and closes the stream when the page goes away.
 
     POST /api/sign-in-code              (Authorization: Bearer <the run secret from ui.json>, X-Troy: 1)
       -> { code: string }              // a fresh sign-in code for /?t=, good once, for 10 minutes
@@ -222,6 +231,9 @@ Relations read "source <relation> target":
                      median_micros, p95_micros: number }],
            protocol_errors: number,
            tokens: { instructions_and_tools, hook, tool_results, tool_arguments, total, fixed_per_server_start: number },
+                                         // instructions_and_tools is estimated from the handshake replies as they were
+                                         // sent (the tool listing with titles and annotations), so it is larger than
+                                         // surface, which counts what a model is given
            use: {                        // is what Troy shows and stores actually used?
              shown: number,              // records listed to agents (session start, troy_context, troy_search)
              followed_up: number,        // of those, records the same session then read, updated or linked
