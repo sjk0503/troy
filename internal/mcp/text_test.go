@@ -56,25 +56,25 @@ func summary(status core.RecordStatus, kind core.RecordKind, assignee string, cl
 }
 
 func TestTextTaglines(t *testing.T) {
-	equal(t, Tagline(summary(core.StatusOpen, core.KindTask, "", -1, false), textNow), "[task/open]")
-	equal(t, Tagline(summary(core.StatusDone, core.KindResult, "", -1, false), textNow), "[result/done]")
-	equal(t, Tagline(summary(core.StatusDoing, core.KindTask, "codex/a1f", 2*3600, false), textNow), "[task/doing by codex/a1f, 2h]")
-	equal(t, Tagline(summary(core.StatusDoing, core.KindTask, "codex/a1f", 30*3600, false), textNow), "[task/doing by codex/a1f, 1d, stale]")
-	equal(t, Tagline(summary(core.StatusOpen, core.KindDecision, "", -1, true), textNow), "[decision/open, superseded]")
-	equal(t, Tagline(summary(core.StatusDoing, core.KindTask, "", -1, false), textNow), "[task/doing]")
+	equal(t, Tagline(summary(core.StatusOpen, core.KindTask, "", -1, false), At(textNow)), "[task/open]")
+	equal(t, Tagline(summary(core.StatusDone, core.KindResult, "", -1, false), At(textNow)), "[result/done]")
+	equal(t, Tagline(summary(core.StatusDoing, core.KindTask, "codex/a1f", 2*3600, false), At(textNow)), "[task/doing by codex/a1f, 2h]")
+	equal(t, Tagline(summary(core.StatusDoing, core.KindTask, "codex/a1f", 30*3600, false), At(textNow)), "[task/doing by codex/a1f, 1d, stale]")
+	equal(t, Tagline(summary(core.StatusOpen, core.KindDecision, "", -1, true), At(textNow)), "[decision/open, superseded]")
+	equal(t, Tagline(summary(core.StatusDoing, core.KindTask, "", -1, false), At(textNow)), "[task/doing]")
 }
 
 func TestTextPathsOnALine(t *testing.T) {
 	equal(t, pathsSuffix(nil, pathsLimit), "")
-	equal(t, pathsSuffix([]string{"docs/HANDOFF.md"}, pathsLimit), " · paths: docs/HANDOFF.md")
-	equal(t, pathsSuffix([]string{"a/b.swift", "c"}, pathsLimit), " · paths: a/b.swift, c")
+	equal(t, pathsSuffix([]string{"docs/HANDOFF.md"}, pathsLimit), ", paths: docs/HANDOFF.md")
+	equal(t, pathsSuffix([]string{"a/b.swift", "c"}, pathsLimit), ", paths: a/b.swift, c")
 	// The first path is always shown, by its end when it is longer than the limit; the others
 	// as long as the list stays within it.
 	long := strings.Repeat("x", 80) + "/File.swift"
-	equal(t, pathsSuffix([]string{long, "b"}, pathsLimit), " · paths: …"+strings.Repeat("x", 48)+"/File.swift +1")
-	equal(t, pathsSuffix([]string{"aaaa", "bbbb", "cccc"}, 10), " · paths: aaaa, bbbb +1")
+	equal(t, pathsSuffix([]string{long, "b"}, pathsLimit), ", paths: …"+strings.Repeat("x", 48)+"/File.swift +1")
+	equal(t, pathsSuffix([]string{"aaaa", "bbbb", "cccc"}, 10), ", paths: aaaa, bbbb +1")
 	// Order is kept: nothing later jumps ahead of a path that did not fit.
-	equal(t, pathsSuffix([]string{"aaaa", "bbbbbbbbbb", "c"}, 10), " · paths: aaaa +2")
+	equal(t, pathsSuffix([]string{"aaaa", "bbbbbbbbbb", "c"}, 10), ", paths: aaaa +2")
 }
 
 // Hook output reaches the agent with more weight than a tool reply, so it says what it is,
@@ -90,7 +90,7 @@ func TestTextTheSessionStartTextSaysWhatItIs(t *testing.T) {
 	}
 	overview := must(store.Overview(project.ID, false))(t)
 	now := time.Now()
-	text := ContextText(overview, 1_000, now, true)
+	text, _ := ContextText(overview, At(now), ContextOptions{MaxChars: 1_000, SessionStart: true})
 	lines := strings.Split(text, "\n")
 	equal(t, lines[0], SessionStartLine)
 	hasPrefix(t, SessionStartLine, "Troy project state at session start")
@@ -100,14 +100,15 @@ func TestTextTheSessionStartTextSaysWhatItIs(t *testing.T) {
 	expect(t, characterCount(text) <= 1_000, "the text is %d characters", characterCount(text))
 	contains(t, text, "more not shown")
 	// The tool's own reply does not carry the line.
-	lacks(t, ContextText(overview, ContextDefaultChars, now, false), "at session start")
+	reply, _ := ContextText(overview, At(now), ContextOptions{})
+	lacks(t, reply, "at session start")
 
 	// A project whose name, folder and summary are as long as they may be still fits: the
 	// summary gives way, the name and the folder stay.
 	name := strings.Repeat("n", core.LimitProjectName)
 	folder := fixedPath(strings.Repeat("f", 260))
 	wide := must(store.CreateProject(name, strings.Repeat("s", 400), []string{folder}))(t)
-	full := ContextText(must(store.Overview(wide.ID, false))(t), 1_000, now, true)
+	full, _ := ContextText(must(store.Overview(wide.ID, false))(t), At(now), ContextOptions{MaxChars: 1_000})
 	expect(t, characterCount(full) <= 1_000, "the text is %d characters", characterCount(full))
 	contains(t, full, name)
 	contains(t, full, "sss")
@@ -122,7 +123,7 @@ func TestTextStaleClaimsAreMarkedInContext(t *testing.T) {
 	}))(t).Record
 	overview := must(store.Overview(project.ID, false))(t)
 	later := time.Now().Add(30 * time.Hour)
-	text := ContextText(overview, ContextDefaultChars, later, false)
+	text, _ := ContextText(overview, At(later), ContextOptions{})
 	contains(t, text, fmt.Sprintf("#%d Old claim — codex/a1f, 1d, stale", record.ID))
 }
 
