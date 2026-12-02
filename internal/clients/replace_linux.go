@@ -101,3 +101,9 @@ func getxattr(path, name string) ([]byte, error) {
 	}
 	return buffer[:size], nil
 }
+
+// retryTransient runs step once: on Linux a rename does not fail because a file is open.
+func retryTransient(step func() error) error { return step() }
+
+// beforeRemoval has nothing to do on Linux: deleting depends on the folder's permissions.
+func beforeRemoval(path string) {}

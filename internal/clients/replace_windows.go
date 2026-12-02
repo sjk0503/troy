@@ -85,35 +85,51 @@ func classifyWindows(err error) error {
 	return &opError{kind: opOther, err: err}
 }
 
+// transient reports whether a Windows error may pass when tried again a moment later: another
+// program has the file open, or is scanning it (the errors Go's own tools retry renames on).
+func transient(err error) bool {
+	return errors.Is(err, windows.ERROR_ACCESS_DENIED) || errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_LOCK_VIOLATION)
+}
+
 func windowsSteps(strict bool) twoStepExchange {
 	flags := uint32(replaceFileIgnoreMergeErrors | replaceFileIgnoreACLErrors)
 	if strict {
 		flags = 0
 	}
-	var steps twoStepExchange
-	steps = twoStepExchange{
-		replace: func(file, spare, backup string) error {
-			err := replaceFileW(file, spare, backup, flags)
-			switch {
-			case err == nil:
-				return nil
-			case errors.Is(err, errorUnableToMoveReplacement2):
-				// The old file is under the backup name and nothing is at the file's: put it back.
-				return steps.putBack(backup, file, err)
-			case errors.Is(err, errorUnableToRemoveReplaced), errors.Is(err, errorUnableToMoveReplacement):
-				// Nothing changed.
+	return twoStepExchange{
+		replace: func(file, spare, backup string) error { return replaceFileW(file, spare, backup, flags) },
+		halfWay: func(err error) bool { return errors.Is(err, errorUnableToMoveReplacement2) },
+		classify: func(err error) error {
+			if errors.Is(err, errorUnableToRemoveReplaced) || errors.Is(err, errorUnableToMoveReplacement) {
+				// Both files keep their names: nothing changed.
 				return &opError{kind: opOther, err: err}
 			}
 			return classifyWindows(err)
 		},
 		move: func(from, to string) error { return moveFile(from, to, windows.MOVEFILE_REPLACE_EXISTING) },
-		retryable: func(err error) bool {
-			return errors.Is(err, windows.ERROR_ACCESS_DENIED) || errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_LOCK_VIOLATION)
+		fill: func(from, to string) error { return moveFile(from, to, 0) },
+		taken: func(err error) bool {
+			return errors.Is(err, windows.ERROR_ALREADY_EXISTS) || errors.Is(err, windows.ERROR_FILE_EXISTS)
 		},
-		pause: func() { time.Sleep(25 * time.Millisecond) },
+		retryable: transient,
+		pause:     func() { time.Sleep(25 * time.Millisecond) },
 	}
-	return steps
 }
+
+// retryTransient runs a rename or a removal again while it fails for a moment (see transient).
+func retryTransient(step func() error) error {
+	var err error
+	for attempt := 0; attempt < stepsTried; attempt++ {
+		if err = step(); err == nil || !transient(err) {
+			return err
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	return err
+}
+
+// beforeRemoval has nothing to do on Windows: the spare keeps its own security descriptor.
+func beforeRemoval(path string) {}
 
 func (diskFS) exchange(file, spare string, strict bool) error {
 	return windowsSteps(strict).exchange(file, spare)

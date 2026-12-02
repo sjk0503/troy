@@ -437,11 +437,15 @@ func (m *memoryFS) writeNew(path string, data []byte) error {
 	m.files[path] = data
 	return nil
 }
-func (m *memoryFS) writeAtomic(path string, data []byte) error {
+func (m *memoryFS) writeAtomic(path string, data []byte, mode os.FileMode) error {
 	m.files[path] = data
 	return nil
 }
-func (m *memoryFS) remove(path string) { delete(m.files, path) }
+func (m *memoryFS) mode(path string) (os.FileMode, bool) { return 0o600, m.exists(path) }
+func (m *memoryFS) remove(path string) bool {
+	delete(m.files, path)
+	return true
+}
 
 func (m *memoryFS) names() []string {
 	var names []string

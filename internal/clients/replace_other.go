@@ -32,3 +32,7 @@ func (diskFS) newSpare(spare string, data []byte, like string) (bool, error) {
 	}
 	return true, nil
 }
+
+func retryTransient(step func() error) error { return step() }
+
+func beforeRemoval(path string) {}

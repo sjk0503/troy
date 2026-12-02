@@ -505,7 +505,10 @@ func resolveLinks(path string) string {
 				return path
 			}
 			if !filepath.IsAbs(target) {
-				target = filepath.Join(filepath.Dir(path), target)
+				// Relative to the folder the link really lies in: when that folder is reached
+				// through a link, ".." in the target applies to where the folder is, not to
+				// the path as typed.
+				target = filepath.Join(resolveLinks(filepath.Dir(path)), target)
 			}
 			path = filepath.Clean(target)
 			continue

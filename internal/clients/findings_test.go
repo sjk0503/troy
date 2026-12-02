@@ -1,7 +1,6 @@
 package clients
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -213,100 +212,4 @@ func TestFindingAByteOrderMarkInFrontOfConfigToml(t *testing.T) {
 	if connected(s, Guide{ID: "codex", Name: "Codex", StatusFile: path}) != "yes" {
 		t.Error("not connected with a mark")
 	}
-}
-
-// Windows' exchange takes two steps; when the second fails, the reply says where the content is.
-func TestFindingAnExchangeThatStopsHalfWayIsReported(t *testing.T) {
-	const file = "/s/hooks.json"
-	setup := func(failMove int, retryable bool) (*twoStepFS, *memoryFS) {
-		m := newMemoryFS()
-		m.files[file] = []byte("theirs")
-		w := &twoStepFS{memoryFS: m, failMove: failMove, retryable: retryable}
-		return w, m
-	}
-	// A rename that fails for a moment is tried again.
-	w, m := setup(3, true)
-	w.failCount = 2
-	if err := replaceFile(w, file, []byte("troys"), []byte("theirs"), true, "hooks.json", true, nil); err != nil {
-		t.Fatal(err)
-	}
-	if string(m.files[file]) != "troys" || string(m.files[file+".troy-backup"]) != "theirs" || len(m.files) != 2 {
-		t.Errorf("after retries: %v", m.names())
-	}
-	// It does not come right: the reply names the file that holds what came out.
-	w, m = setup(1, false)
-	err := replaceFile(w, file, []byte("troys"), []byte("old"), true, "hooks.json", true, nil)
-	var backup string
-	for _, name := range m.names() {
-		if strings.HasSuffix(name, "-x") {
-			backup = name
-		}
-	}
-	if backup == "" || string(m.files[backup]) != "theirs" || string(m.files[file]) != "troys" {
-		t.Fatalf("state %v", m.names())
-	}
-	if err == nil || err.Error() != "hooks.json was not edited to the end: Troy's version is in place, and what was in its place is kept as "+backup+" (Permission denied)." {
-		t.Errorf("reply %v", err)
-	}
-	// The replacement itself stopped half way and the old content cannot go back to its name.
-	m = newMemoryFS()
-	m.files[file] = []byte("theirs")
-	w = &twoStepFS{memoryFS: m, halfWay: true, failMove: 1}
-	err = replaceFile(w, file, []byte("troys"), []byte("theirs"), true, "hooks.json", true, nil)
-	if err == nil || !strings.Contains(err.Error(), "nothing is at its name now; its content is kept as /s/hooks.json.troy-") || m.exists(file) {
-		t.Errorf("half way: %v %v", err, m.names())
-	}
-}
-
-// twoStepFS is memoryFS with the exchange Windows has: a replacement that leaves the old
-// content under a backup name, then a rename of the backup to the spare's name.
-type twoStepFS struct {
-	*memoryFS
-	failMove  int  // the rename with this number (1 = first) fails; 0 none
-	failCount int  // how many renames from failMove on fail (0: all)
-	retryable bool // whether the failure is one that may pass
-	halfWay   bool // the replacement stops with the old content under the backup name
-	moves     int
-	steps     twoStepExchange
-}
-
-var errHeld = errors.New("held")
-
-func (w *twoStepFS) exchange(file, spare string, strict bool) error {
-	steps := twoStepExchange{
-		replace: func(file, spare, backup string) error {
-			old, ok := w.files[file]
-			if !ok {
-				return &opError{kind: opNotExist, err: os.ErrNotExist}
-			}
-			w.files[backup] = old
-			delete(w.files, file)
-			if w.halfWay {
-				return w.putBackFor(backup, file)
-			}
-			w.files[file] = w.files[spare]
-			delete(w.files, spare)
-			return nil
-		},
-		move: func(from, to string) error {
-			w.moves++
-			if w.failMove != 0 && w.moves >= w.failMove && (w.failCount == 0 || w.moves < w.failMove+w.failCount) {
-				if w.retryable {
-					return errHeld
-				}
-				return os.ErrPermission
-			}
-			w.files[to] = w.files[from]
-			delete(w.files, from)
-			return nil
-		},
-		retryable: func(err error) bool { return errors.Is(err, errHeld) },
-		pause:     func() {},
-	}
-	w.steps = steps
-	return steps.exchange(file, spare)
-}
-
-func (w *twoStepFS) putBackFor(backup, file string) error {
-	return w.steps.putBack(backup, file, errors.New("unable to move the replacement"))
 }

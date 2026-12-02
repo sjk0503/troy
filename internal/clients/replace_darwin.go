@@ -56,3 +56,12 @@ func (diskFS) newSpare(spare string, data []byte, like string) (bool, error) {
 	}
 	return copyAccessList(like, spare), nil
 }
+
+// retryTransient runs step once: on macOS a rename does not fail because a file is open.
+func retryTransient(step func() error) error { return step() }
+
+// beforeRemoval takes the access list off a spare file before it is removed. The spare got
+// the old file's list, and an entry there that denies delete wins over the folder's rules
+// (xnu vnode_authorize_delete), so the spare could not be removed; its owner may always
+// change its list.
+func beforeRemoval(path string) { _ = writeFilesec(path, nil) }

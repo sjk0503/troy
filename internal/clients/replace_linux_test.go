@@ -145,3 +145,40 @@ func TestReplaceLinuxAFileThatMayNotBeReplacedIsLeftAlone(t *testing.T) {
 
 // fsImmutableFlag is FS_IMMUTABLE_FL from <linux/fs.h>; golang.org/x/sys/unix does not define it.
 const fsImmutableFlag = 0x00000010
+
+// noExchangeFS is the disk of a volume that refuses renameat2's flags (NFS, for one).
+type noExchangeFS struct{ diskFS }
+
+func (noExchangeFS) exchange(file, spare string, strict bool) error {
+	return classifyErrno(unix.EINVAL)
+}
+func (noExchangeFS) moveNew(spare, file string) error { return classifyErrno(unix.EINVAL) }
+
+// Review of file replacement, 4: without an exchange the backup is a copy with the old file's
+// mode, and a new settings file is readable by its owner only, whatever the umask.
+func TestReplaceLinuxWithoutAnExchangeModesAreKept(t *testing.T) {
+	old := unix.Umask(0o022)
+	defer unix.Umask(old)
+	file := filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(file, []byte("old with a token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceFile(noExchangeFS{}, file, []byte("new"), []byte("old with a token"), true, "f", false, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{file, file + ".troy-backup"} {
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+			t.Errorf("%s: %v %v", path, info.Mode(), err)
+		}
+	}
+	fresh := filepath.Join(t.TempDir(), "mcp.json")
+	if err := replaceFile(noExchangeFS{}, fresh, []byte("new"), nil, false, "f", false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(fresh); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("new file: %v %v", info.Mode(), err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(fresh), "*troy-*")); len(left) != 0 {
+		t.Errorf("left behind: %v", left)
+	}
+}

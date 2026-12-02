@@ -1,6 +1,8 @@
 package clients
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 )
@@ -19,26 +21,34 @@ func (diskFS) exists(path string) bool {
 	return err == nil
 }
 
-func (diskFS) rename(from, to string) error { return os.Rename(from, to) }
+func (diskFS) rename(from, to string) error {
+	return retryTransient(func() error { return os.Rename(from, to) })
+}
 
 func (diskFS) writeNew(path string, data []byte) error {
 	return writeExclusive(path, data, 0o600)
 }
 
-func (diskFS) remove(path string) { _ = os.Remove(path) }
-
-// writeAtomic writes path through a temporary file next to it and a rename. A file that is
-// replaced keeps its mode.
-func (diskFS) writeAtomic(path string, data []byte) error {
-	mode := os.FileMode(0o644)
-	if info, err := os.Stat(path); err == nil {
-		mode = info.Mode().Perm()
+func (diskFS) remove(path string) bool {
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		return true
 	}
+	beforeRemoval(path)
+	err := retryTransient(func() error { return os.Remove(path) })
+	return err == nil || errors.Is(err, fs.ErrNotExist)
+}
+
+// writeAtomic writes path through a temporary file next to it and a rename, with mode. The
+// mode is set past the umask only when it was given from an existing file.
+func (diskFS) writeAtomic(path string, data []byte, mode os.FileMode) error {
 	temporary := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".troy-"+newTag())
 	if err := writeExclusive(temporary, data, mode); err != nil {
 		return err
 	}
-	_ = os.Chmod(temporary, mode)
+	if err := os.Chmod(temporary, mode); err != nil {
+		_ = os.Remove(temporary)
+		return err
+	}
 	if err := os.Rename(temporary, path); err != nil {
 		_ = os.Remove(temporary)
 		return err
@@ -62,4 +72,12 @@ func writeExclusive(path string, data []byte, mode os.FileMode) error {
 		return err
 	}
 	return nil
+}
+
+func (diskFS) mode(path string) (os.FileMode, bool) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return 0, false
+	}
+	return info.Mode().Perm(), true
 }

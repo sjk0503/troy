@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"os"
 	"strconv"
 	"strings"
 )
@@ -20,9 +21,6 @@ const (
 	opExist
 	// The volume cannot do this in one step (ENOTSUP, EINVAL from renameat2, ...).
 	opUnsupported
-	// The exchange happened only in part (Windows, where it takes two steps): the error says
-	// where the content that came out of the file is. Nothing is to be removed or compared.
-	opStranded
 )
 
 type opError struct {
@@ -75,10 +73,14 @@ type replaceFS interface {
 	rename(from, to string) error
 	// writeNew writes a new file readable by its owner only; it fails when path is taken.
 	writeNew(path string, data []byte) error
-	// writeAtomic writes path through a temporary file and a rename.
-	writeAtomic(path string, data []byte) error
-	// remove removes a file, ignoring errors.
-	remove(path string)
+	// writeAtomic writes path through a temporary file and a rename, with mode.
+	writeAtomic(path string, data []byte, mode os.FileMode) error
+	// mode is the permission bits of the file at path, and whether it could be read.
+	mode(path string) (os.FileMode, bool)
+	// remove removes a file Troy made and reports whether it is gone. A file that was given
+	// the old file's access list has that list taken off first: a list that denies delete
+	// would otherwise keep it there (macOS).
+	remove(path string) bool
 }
 
 // newTag is eight characters to tell this edit's files apart, like the start of a UUID.
@@ -117,7 +119,7 @@ const (
 // nothing is written either.
 //
 // exchanged is called after every exchange (tests use it to play the client).
-func replaceFile(fs replaceFS, file string, data, expected []byte, existed bool, shown string, strict bool, exchanged func()) error {
+func replaceFile(fs replaceFS, file string, data, expected []byte, existed bool, shown string, strict bool, exchanged func()) (result error) {
 	if exchanged == nil {
 		exchanged = func() {}
 	}
@@ -139,8 +141,10 @@ func replaceFile(fs replaceFS, file string, data, expected []byte, existed bool,
 	}
 	spareIsDisposable := true
 	defer func() {
-		if spareIsDisposable {
-			fs.remove(spare)
+		// A spare that cannot be removed is named in the reply, so that it is not a copy of the
+		// settings left next to them without a word.
+		if spareIsDisposable && !fs.remove(spare) && result != nil {
+			result = failure(result.Error() + " Troy's spare file " + spare + " could not be removed.")
 		}
 	}()
 
@@ -206,10 +210,62 @@ func replaceFile(fs replaceFS, file string, data, expected []byte, existed bool,
 		return list[:len(list)-1]
 	}
 
+	// afterHalfExchange answers for an exchange that stopped between its two steps (Windows):
+	// it reads what came out where the exchange left it, compares it as a whole exchange's
+	// result is compared, and says what is on disk in this round.
+	afterHalfExchange := func(half *halfExchange, round int) error {
+		cause := " (" + reason(half.cause) + ")"
+		switch {
+		case half.exchanged:
+			// The file holds what the spare held; what came out is at half.at, not at the spare's name.
+			displaced, readable := fs.read(half.at)
+			same := readable && bytes.Equal(displaced, inPlace)
+			if round == 0 && same {
+				// The edit is complete; only the old file did not get the spare's name.
+				if fs.rename(half.at, file+".troy-backup") != nil {
+					return failure(shown + " was edited, and what it held before is kept as " + half.at + cause + ".")
+				}
+				return nil
+			}
+			if round == 0 {
+				// The client saved after Troy read the file. Troy's version, which lacks that
+				// save, is in place, and the save could not be exchanged back.
+				return failure(shown + " changed while Troy was editing it, and Troy's version could not be taken out again: it is in place, and what the client saved is kept as " + half.at + cause + ".")
+			}
+			if same {
+				// An exchange back that put the client's save in place; what came out is what
+				// Troy had put there (its own version, or a save that is kept as a copy).
+				fs.remove(half.at)
+				if round == 1 {
+					return steppedBack(changed.Error(), unseen, spareTroysVersion)
+				}
+				return steppedBack(shown+" changed more than once while Troy was editing it, so Troy stepped back. The file may miss something from the client's earlier saves.",
+					unseen, spareTroysVersion)
+			}
+			return steppedBack(shown+" kept changing while Troy was editing it: an earlier save of the client is in place, and its latest is kept as "+half.at+cause+".",
+				unseen, spareTroysVersion)
+		case half.taken:
+			// A file took the name in the instant between the two steps: a save by the client.
+			// It stays; what was in its place before is at half.at.
+			if round == 0 {
+				return failure(shown + " changed while Troy was editing it. Nothing was written; what it held before is kept as " + half.at + ".")
+			}
+			return steppedBack(shown+" changed while Troy was editing it: the client's latest save is in place, and what was there before it is kept as "+half.at+".",
+				allButLast(unseen), spareOnlyCopy)
+		default:
+			text := shown + " could not be written, and nothing is at its name now: what it held is kept as " + half.at + cause + "."
+			if round == 0 {
+				return failure(text)
+			}
+			return steppedBack(text, allButLast(unseen), spareOnlyCopy)
+		}
+	}
+
 	for round := 0; round < 6; round++ {
 		if err := fs.exchange(file, spare, strict); err != nil {
-			if kindOf(err) == opStranded {
-				return steppedBack(shown+" was not edited to the end: "+err.Error()+".", unseen, spareTroysVersion)
+			var half *halfExchange
+			if errors.As(err, &half) {
+				return afterHalfExchange(half, round)
 			}
 			if round > 0 {
 				// The client's newest save is in the spare file and could not go back in place.
@@ -267,66 +323,101 @@ func replaceByRename(fs replaceFS, file string, data, expected []byte, existed b
 	if !same {
 		return failure(shown + " changed while Troy was editing it. Nothing was written; try again.")
 	}
+	// The backup is a copy of the file and gets its mode, so a file only its owner could read
+	// does not leave a copy everyone can read (the exchange keeps the old file itself as the
+	// backup, mode and all). A new file is readable by its owner only, as a new file is on the
+	// exchange path (the spare file is made with 0600).
+	mode := os.FileMode(0o600)
 	if existed {
-		if err := fs.writeAtomic(file+".troy-backup", expected); err != nil {
+		if old, ok := fs.mode(file); ok {
+			mode = old
+		}
+		if err := fs.writeAtomic(file+".troy-backup", expected, mode); err != nil {
 			return failure(shown + " could not be written: " + reason(err) + ".")
 		}
 	}
-	if err := fs.writeAtomic(file, data); err != nil {
+	if err := fs.writeAtomic(file, data, mode); err != nil {
 		return failure(shown + " could not be written: " + reason(err) + ".")
 	}
 	return nil
 }
 
-// twoStepExchange is the exchange where the system has none (Windows): replace puts spare's
-// content in place of file and leaves file's old content under backup, and move then gives the
-// backup the spare's name. Afterwards file and spare have traded contents, as after renamex_np
-// with RENAME_SWAP, but in two steps, with an instant between them in which the old content
-// has neither name. A rename that fails for a moment (another program has the file open) is
-// tried again. When the second step cannot be done the exchange has still happened, so the
-// error is opStranded and names the file that holds what came out.
+// twoStepExchange is the exchange where the system has none (Windows): replace (ReplaceFileW)
+// puts spare's content in place of file and leaves file's old content under backup, and move
+// then gives the backup the spare's name. Afterwards file and spare have traded contents, as
+// after renamex_np with RENAME_SWAP, but in two steps, and ReplaceFileW itself is two renames
+// ("combines several steps within a single function"), with an instant in which nothing has
+// the file's name.
+//
+//   - A step that fails for a moment (ERROR_SHARING_VIOLATION while the client still has its
+//     file open, ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION) is tried again. ReplaceFileW
+//     changes no name when it fails that way, so trying it again is safe, and it matters
+//     most in the exchange back, where the replacement is the file the client just saved.
+//   - When the rename after ReplaceFileW cannot be done the exchange has still happened: the
+//     error is a halfExchange that says where what came out is, so that it is compared like
+//     the result of a whole exchange.
+//   - ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 (1177) leaves the old file under the backup name.
+//     Microsoft does not say the file's name is free then, and the usual cause is a program
+//     that created a file there in that instant: the client saving. So the old file is put
+//     back only into a free name (MoveFileEx without MOVEFILE_REPLACE_EXISTING); a file that
+//     took the name is the client's and stays, and the reply names where the old content is.
 type twoStepExchange struct {
-	replace   func(file, spare, backup string) error
-	move      func(from, to string) error
+	replace   func(file, spare, backup string) error // ReplaceFileW, its error as it came
+	halfWay   func(error) bool                       // the error is 1177
+	classify  func(error) error                      // an error of replace as an opError
+	move      func(from, to string) error            // MoveFileEx with MOVEFILE_REPLACE_EXISTING
+	fill      func(from, to string) error            // MoveFileEx without it: only into a free name
+	taken     func(error) bool                       // fill found the name taken
 	retryable func(error) bool
 	pause     func()
 }
 
-// stepsTried is how often a rename is tried before it is given up.
+// halfExchange is an exchange that stopped between its two steps.
+type halfExchange struct {
+	// at holds what was at the file's name before this exchange.
+	at string
+	// exchanged: the file holds what the spare held (only the rename of at to the spare's
+	// name failed). taken: the file was not replaced, and a file another program created
+	// holds its name. Neither: nothing is at the file's name.
+	exchanged, taken bool
+	cause            error
+}
+
+func (h *halfExchange) Error() string { return "the exchange stopped half way: " + h.cause.Error() }
+
+// stepsTried is how often a step is tried before it is given up.
 const stepsTried = 20
+
+func (t twoStepExchange) again(step func() error) error {
+	var err error
+	for attempt := 0; attempt < stepsTried; attempt++ {
+		if err = step(); err == nil || !t.retryable(err) {
+			return err
+		}
+		t.pause()
+	}
+	return err
+}
 
 func (t twoStepExchange) exchange(file, spare string) error {
 	// A name of the spare's length: the spare's name ends in "-0".
 	backup := spare[:len(spare)-1] + "x"
-	if err := t.replace(file, spare, backup); err != nil {
-		return err
+	if err := t.again(func() error { return t.replace(file, spare, backup) }); err != nil {
+		if !t.halfWay(err) {
+			return t.classify(err)
+		}
+		back := t.again(func() error { return t.fill(backup, file) })
+		switch {
+		case back == nil:
+			// The old file has its name again and the spare is where it was: nothing changed.
+			return &opError{kind: opOther, err: err}
+		case t.taken(back):
+			return &halfExchange{at: backup, taken: true, cause: err}
+		}
+		return &halfExchange{at: backup, cause: back}
 	}
-	var err error
-	for attempt := 0; attempt < stepsTried; attempt++ {
-		if err = t.move(backup, spare); err == nil {
-			return nil
-		}
-		if !t.retryable(err) {
-			break
-		}
-		t.pause()
+	if err := t.again(func() error { return t.move(backup, spare) }); err != nil {
+		return &halfExchange{at: backup, exchanged: true, cause: err}
 	}
-	return &opError{kind: opStranded, err: errors.New("Troy's version is in place, and what was in its place is kept as " + backup + " (" + reason(err) + ")")}
-}
-
-// putBack moves the old content back to the file's name after a replacement that stopped
-// half way (ERROR_UNABLE_TO_MOVE_REPLACEMENT_2: nothing is at the file's name). When that
-// fails too the error says where the content is.
-func (t twoStepExchange) putBack(backup, file string, cause error) error {
-	var err error
-	for attempt := 0; attempt < stepsTried; attempt++ {
-		if err = t.move(backup, file); err == nil {
-			return &opError{kind: opOther, err: cause}
-		}
-		if !t.retryable(err) {
-			break
-		}
-		t.pause()
-	}
-	return &opError{kind: opStranded, err: errors.New("nothing is at its name now; its content is kept as " + backup + " (" + reason(err) + ")")}
+	return nil
 }

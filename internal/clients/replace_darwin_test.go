@@ -43,10 +43,10 @@ func TestReplaceDarwinTheFilesAccessRulesAreKept(t *testing.T) {
 		t.Error("changed")
 	}
 	runTool(t, "/bin/chmod", "-N", file)
-	// The spare file carried the deny rule too; take it off so the folder can go.
-	matches, _ := filepath.Glob(file + ".troy-*")
-	for _, match := range matches {
-		runTool(t, "/bin/chmod", "-N", match)
+	// The spare file got the deny rule too; Troy takes it off again and removes the spare
+	// (review of file replacement, 6).
+	if matches, _ := filepath.Glob(file + ".troy-*-*"); len(matches) != 0 {
+		t.Errorf("left behind: %v", matches)
 	}
 
 	// A rule the folder hands to new files does not reach a file that is older than the
