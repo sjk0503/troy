@@ -312,3 +312,59 @@ func TestHelper_TextRules(t *testing.T) {
 	expect(t, cleanLabel("  claude-code/a3f\x00 \n") == "claude-code/a3f", "%q", cleanLabel("  claude-code/a3f\x00 \n"))
 	expect(t, characterCount(cleanLabel(strings.Repeat("가", 200))) == LimitAgentLabel, "the label is cut to the limit")
 }
+
+// The fragment search of ResolveProject: without case, and without the accents of Roman, Greek
+// and Cyrillic letters, as Foundation compared for the Swift version.
+func TestHelper_AFragmentIsFoundWithoutCaseAndAccents(t *testing.T) {
+	for _, test := range []struct {
+		name, fragment string
+		found          bool
+		why            string
+	}{
+		{"Troy", "TRO", true, "case does not count"},
+		{"Caf\u00e9 Se\u00f1or", "cafe", true, "an accent in the name"},
+		{"Caf\u00e9 Se\u00f1or", "SENOR", true, "an accent in the name, another case"},
+		{"Cafe", "caf\u00e9", true, "an accent in the fragment"},
+		{"Cafe\u0301", "caf\u00e9", true, "the accent as a code point of its own on one side"},
+		{"Cafe\u0301 au lait", "cafe au", true, "a combining accent in the middle"},
+		{"D\u1ef1 \u00e1n", "du an", true, "Vietnamese: a letter with two marks"},
+		{"\u0388\u03c1\u03b3\u03bf", "\u03b5\u03c1\u03b3\u03bf", true, "Greek: a tonos"},
+		{"\u039f\u0394\u039f\u03a3", "\u03bf\u03b4\u03bf\u03c2", true, "Greek: capital sigma and the small one at the end of a word"},
+		{"\u0401\u043b\u043a\u0430", "\u0435\u043b\u043a\u0430", true, "Cyrillic: io and ie"},
+		{"\u0421\u0430\u0440\u0430\u0439", "\u0441\u0430\u0440\u0430\u0438", true, "Cyrillic: short i and i"},
+		{"Stra\u00dfe", "STRASSE", true, "a sharp s is ss"},
+		{"Strasse", "stra\u00dfe", true, "and ss is a sharp s"},
+		{"\u212a9", "k9", true, "the Kelvin sign is a K"},
+		{"\u0130stanbul", "istanbul", true, "a capital I with a dot is an I with a mark"},
+		{"D\u0131\u015f", "dis", false, "a dotless i is a letter of its own"},
+		{"\u0141\u00f3d\u017a", "lodz", false, "an l with a stroke is a letter of its own"},
+		{"\u0141\u00f3d\u017a", "\u0142odz", true, "the other letters of that name lose their marks"},
+		{"S\u00f8ren", "soren", false, "an o with a stroke is a letter of its own"},
+		{"\u304c\u304f", "\u304b\u304f", false, "Japanese: the voicing mark makes another syllable"},
+		{"\u0e01\u0e48\u0e32", "\u0e01\u0e32", false, "Thai: a tone mark stays"},
+		{"\u0e01\u0e48\u0e32", "\u0e01\u0e48\u0e32", true, "Thai: with its tone mark"},
+		{"\ud55c\uae00 \ud504\ub85c\uc81d\ud2b8", "\uae00 \ud504", true, "Hangul syllables as they are"},
+		{"\ud55c\uae00", "\ud558", false, "a Hangul syllable is not found by the one without its final consonant"},
+	} {
+		got := strings.Contains(foldForMatching(test.name), foldForMatching(test.fragment))
+		expect(t, got == test.found, "%s: %q in %q is %v, folded %q in %q", test.why, test.fragment, test.name, got,
+			foldForMatching(test.fragment), foldForMatching(test.name))
+	}
+	// Every code point that the table gives a base letter is that letter with marks, and the base
+	// lies where Roman, Greek and Cyrillic letters lie.
+	count := 0
+	for _, group := range accentedForms {
+		expect(t, group.base < accentLimit, "the base U+%04X is outside the three scripts", group.base)
+		for _, form := range group.forms {
+			count++
+			expect(t, form >= 0x80 && form != group.base, "U+%04X cannot stand for U+%04X", form, group.base)
+			expect(t, foldForMatching(string(form)) == foldForMatching(string(group.base)), "U+%04X is not found as U+%04X", form, group.base)
+		}
+	}
+	expect(t, count == len(accentBase), "a code point is in two groups: %d forms, %d of them distinct", count, len(accentBase))
+	// Folding twice changes nothing more.
+	for r := rune(0); r < 0x3000; r++ {
+		once := foldForMatching(string(r))
+		expect(t, foldForMatching(once) == once, "U+%04X folds to %q, and that to %q", r, once, foldForMatching(once))
+	}
+}

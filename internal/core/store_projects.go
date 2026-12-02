@@ -229,6 +229,11 @@ func foldCase(r rune) rune {
 			least = other
 		}
 	}
+	if least == 0x0345 {
+		// The one mark that has case, the iota written below a Greek vowel: the lowest of its
+		// group. The capital iota stands for the group instead, so that no letter folds to a mark.
+		return 0x0399
+	}
 	return least
 }
 
