@@ -43,10 +43,14 @@ jobs:
         run: go build -o build/ ./cmd/troy
 
       # Drives the built server over real pipes in both protocol generations.
-      # The script waits on pipes with select, which Windows offers for sockets only.
       - name: MCP smoke test
-        if: runner.os != 'Windows'
-        run: python3 Scripts/smoke-mcp.py build/troy
+        shell: bash
+        run: |
+          if command -v python3 >/dev/null 2>&1; then
+            python3 Scripts/smoke-mcp.py build/troy
+          else
+            python Scripts/smoke-mcp.py build/troy
+          fi
 
       - name: Command line smoke test
         shell: bash
