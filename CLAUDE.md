@@ -5,25 +5,32 @@ the rules the code enforces) before changing anything.
 
 ## Where you can build
 
-Troy is macOS only. `swift build` and `swift test` need macOS 14+ and Swift 6.2+: the core
-imports the system `SQLite3` module, the UI targets use SwiftUI and AppKit, and file
-replacement uses Darwin calls (`renamex_np`, ACLs).
+Troy is one Go program for Windows, macOS and Linux. It builds and tests anywhere Go runs,
+a Linux sandbox included:
 
-- **On a Mac:** run `swift build` and `swift test` yourself. Run one Swift build at a time.
-- **In a Linux sandbox (Claude Code on the web, other cloud agents):** nothing builds there,
-  so do not try to install a toolchain or port the package to get it building. Edit, then
-  push a branch and open a pull request. GitHub Actions (`.github/workflows/ci.yml`,
-  `macos-26`) runs `swift build`, `swift test --no-parallel` and assembles the app. That
-  is the check. Read its log when it fails, fix, and push again.
+    go build ./...
+    go test ./...
+    node --test "internal/web/jstest/**/*.test.mjs"     # the web app's own tests, no packages needed
+
+There is no cgo, so every target also cross-compiles from any machine (`Scripts/dist.sh`).
+Code that differs per system lives in `_windows.go`, `_darwin.go`, `_linux.go` or `_unix.go`
+files. You can run only the system you are on: GitHub Actions (`.github/workflows/ci.yml`)
+runs the tests on ubuntu, macos and windows. Push a branch and read its log for the other two.
+
+While the port from the earlier Swift version is being finished, `Sources/` and `Tests/` hold
+that version. It is the specification the Go code is checked against, not something to build.
 
 ## Rules that are easy to miss
 
 - Everything internal is English: code, comments, MCP tool text, CLI output, hook output,
-  errors. Korean appears only in user-facing app strings, written as
-  `L("English", ko: "한국어")`.
+  errors. Korean appears only in user-facing strings of the web app, written at the call site
+  as `L("English", "한국어")`.
 - This repository is public. Never put a person's folder names, project or customer names,
   usage numbers or anything from their local Troy database into code, tests, docs or
-  commit messages. Use made-up examples (`/Users/me/dev/shop`).
-- Never edit a released migration; append to `Schema.migrations`.
-- No third-party dependencies, no Xcode project, no SwiftPM resources.
+  commit messages. Use made-up examples (`/Users/me/dev/shop`, `C:\Users\me\dev\shop`).
+- The database file format is shared with every earlier release. Never edit a released
+  migration; append to the list of migrations.
+- Dependencies: the pure-Go SQLite driver (`modernc.org/sqlite`) and `golang.org/x/sys`,
+  nothing else. No cgo. The web app is plain HTML, CSS and ES modules with no build step,
+  no packages and no CDN.
 - Add a test for any storage or protocol rule you change.

@@ -194,3 +194,8 @@ func (s *System) SessionStartHook(binary, database string) (document, note strin
 	}
 	return hook.Document(), hook.Note, nil
 }
+
+// SessionStartHook is Current().SessionStartHook: the hooks file `troy guide --hook` prints.
+func SessionStartHook(binary, database string) (document, note string, err error) {
+	return Current().SessionStartHook(binary, database)
+}

@@ -299,7 +299,10 @@ func (r hookRules) writtenByTroy(command, binary string) bool {
 	if !isWindowsAbsolute(binary) || strings.Contains(binary, `\`) {
 		return false
 	}
-	return command == binary+" context --quiet" || command == `"`+binary+`" context --quiet`
+	if windowsBare(binary) {
+		return command == binary+" context --quiet"
+	}
+	return command == `"`+binary+`" context --quiet`
 }
 
 // execRunsTroy is runsTroy for an exec-form hook: the executable is some `troy` and the

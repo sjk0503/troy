@@ -42,6 +42,8 @@ type System struct {
 
 	shellOnce sync.Once
 	shellEnv  map[string]string
+	// prober replaces the file system for the lookups Files makes; nil means the disk.
+	prober prober
 }
 
 var (
@@ -182,7 +184,7 @@ func (s *System) sameFile(a, b string) bool {
 // folderFromEnv is a folder named in the environment, without a separator at its end. Empty
 // when the variable is not set or blank.
 func (s *System) folderFromEnv(env map[string]string, name string) string {
-	custom := strings.Trim(lookupEnv(s.OS, env, name), " ")
+	custom := trimHorizontal(lookupEnv(s.OS, env, name))
 	if custom == "" {
 		return ""
 	}

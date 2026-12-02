@@ -125,10 +125,10 @@ func jsonString(value string) string {
 			out.WriteString(`\r`)
 		case '\t':
 			out.WriteString(`\t`)
-		case ' ':
-			out.WriteString(` `)
-		case ' ':
-			out.WriteString(` `)
+		case '\u2028':
+			out.WriteString(`\u2028`)
+		case '\u2029':
+			out.WriteString(`\u2029`)
 		default:
 			if r < 0x20 || r == 0x7F {
 				fmt.Fprintf(&out, `\u%04x`, r)
