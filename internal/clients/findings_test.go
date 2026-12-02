@@ -146,10 +146,10 @@ func TestFindingWithoutAHomeFolderNothingIsWrittenIntoTheCurrentFolder(t *testin
 
 // Foundation's sortedKeys order: without regard to case, digits by value.
 func TestFindingKeysAreInFoundationsOrder(t *testing.T) {
-	keys := []string{"Theme", "mcpServers", "server10", "server9", "GitHub", "filesystem", "troy", "A", "a", "b"}
+	keys := []string{"Theme", "mcpServers", "server10", "server9", "GitHub", "filesystem", "troy", "A", "a", "b", "x01", "x1", "Ab", "aB", "B"}
 	sort.Slice(keys, func(i, j int) bool { return foundationLess(keys[i], keys[j]) })
 	// The macOS CI run of TestDarwinFoundationWritesJSONLikePrettyJSON showed this order.
-	if got := strings.Join(keys, ","); got != "a,A,b,filesystem,GitHub,mcpServers,server9,server10,Theme,troy" {
+	if got := strings.Join(keys, ","); got != "a,A,aB,Ab,b,B,filesystem,GitHub,mcpServers,server9,server10,Theme,troy,x1,x01" {
 		t.Errorf("order %s", got)
 	}
 }

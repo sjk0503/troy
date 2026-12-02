@@ -325,23 +325,42 @@ func unpairedSurrogate(data []byte) bool {
 // with the options numeric, caseInsensitive and forcedOrdering (swift-corelibs-foundation
 // JSONSerialization.swift, and swift-foundation JSONWriter.swift for the framework build).
 // Letters compare without regard to case, a run of digits by its value. Keys that are still
-// equal are told apart at their first difference: a lower-case letter before its capital (as
-// macOS orders "a" before "A", seen on the CI Mac), otherwise by code point.
+// equal are told apart at their first difference, as the CI Mac orders them: a lower-case
+// letter before its capital ("a" before "A"), a run of digits without leading zeros before the
+// same number with them ("x1" before "x01"), otherwise by code point.
 func foundationLess(a, b string) bool {
 	if c := compareFolded(a, b); c != 0 {
 		return c < 0
 	}
 	x, y := []rune(a), []rune(b)
-	for i := 0; i < len(x) && i < len(y); i++ {
-		if x[i] == y[i] {
+	i, j := 0, 0
+	for i < len(x) && j < len(y) {
+		if isASCIIDigit(x[i]) && isASCIIDigit(y[j]) {
+			si, sj := i, j
+			for i < len(x) && isASCIIDigit(x[i]) {
+				i++
+			}
+			for j < len(y) && isASCIIDigit(y[j]) {
+				j++
+			}
+			if i-si != j-sj {
+				return i-si < j-sj
+			}
+			if n, m := string(x[si:i]), string(y[sj:j]); n != m {
+				return n < m
+			}
 			continue
 		}
-		if foldRune(x[i]) == foldRune(y[i]) {
-			return unicode.IsLower(x[i])
+		if x[i] != y[j] {
+			if foldRune(x[i]) == foldRune(y[j]) {
+				return unicode.IsLower(x[i])
+			}
+			return x[i] < y[j]
 		}
-		return x[i] < y[i]
+		i++
+		j++
 	}
-	return len(x) < len(y)
+	return len(x)-i < len(y)-j
 }
 
 func compareFolded(a, b string) int {
