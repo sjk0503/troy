@@ -106,7 +106,7 @@ func TestReplaceASaveByTheClientDuringTheEditStaysAndTroyBacksOff(t *testing.T) 
 	saved := `{"mcpServers":{"other":{"command":"x"},"fresh":{"command":"y"}}}`
 	path := settingsFile(t, ptr(`{"mcpServers":{"other":{"command":"x"}}}`))
 	writeText(t, path+".troy-backup", "earlier backup")
-	err := s.edit(path, path, jsonGuide(path, "mcpServers"), func(root map[string]any) error {
+	_, err := s.edit(path, path, jsonGuide(path, "mcpServers"), func(root map[string]any) error {
 		// The client saves its settings after Troy has read them.
 		writeText(t, path, saved)
 		root["mcpServers"] = map[string]any{"troy": map[string]any{"command": "/bin/troy"}}
@@ -140,7 +140,7 @@ func TestReplaceAFileThatAppearsDuringTheEditIsNotReplaced(t *testing.T) {
 	s := testSystem(t)
 	saved := `{"mcpServers":{"fresh":{"command":"y"}}}`
 	path := settingsFile(t, nil)
-	err := s.edit(path, path, jsonGuide(path, "mcpServers"), func(root map[string]any) error {
+	_, err := s.edit(path, path, jsonGuide(path, "mcpServers"), func(root map[string]any) error {
 		writeText(t, path, saved)
 		root["mcpServers"] = map[string]any{"troy": map[string]any{"command": "/bin/troy"}}
 		return nil

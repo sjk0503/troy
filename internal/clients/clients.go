@@ -313,7 +313,7 @@ func (s *System) AddHookNoted(place HooksPlace, binary string) (HookChange, Hook
 	}
 	// A hook runs in whatever folder a session starts in, so only a full path names one binary.
 	if !isAbsoluteOn(s.OS, binary) {
-		return 0, Hook{}, failure("the troy binary's full path is not known (got \"" + binary + "\"), and a hook needs it.")
+		return 0, Hook{}, "", failure("the troy binary's full path is not known (got \"" + binary + "\"), and a hook needs it.")
 	}
 	hook, err := s.HookFor(binary, "", place.Exec)
 	if err != nil {
