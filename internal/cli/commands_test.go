@@ -289,8 +289,9 @@ func TestGuidePrintsTheSectionAndTheHook(t *testing.T) {
 	equal(t, succeeded(t, troy(t, "guide", "--hook", "--db=/other/troy.db")), document("/usr/local/bin/troy --db /other/troy.db context --quiet"))
 }
 
-// A made-up machine: a home folder of its own, nothing on PATH and no login shell, so no
-// client's own tool is ever started and no real settings file is read.
+// A made-up machine: a home folder of its own, nothing on PATH and no login shell, so no real
+// settings file is read. A client's own tool may still be found in a system folder of the
+// machine the tests run on, so the tests only ever connect a client that has none.
 func madeUpClients(t *testing.T) *clients.System {
 	t.Helper()
 	system := &clients.System{OS: runtime.GOOS, Home: workFolder(t), Env: map[string]string{}}
@@ -304,10 +305,18 @@ func TestConnectListsTheClientsAndRegistersOne(t *testing.T) {
 	system := madeUpClients(t)
 	listing := succeeded(t, troy(t, "connect"))
 	lines := strings.Split(listing, "\n")
-	equal(t, lines[0], "claude-code  Claude Code  (not installed, not connected, no session-start hook)")
+	// Whether a client is installed depends on the machine; nothing is connected in the made-up home.
+	first := regexp.MustCompile(`^claude-code  Claude Code  \((installed|not installed), not connected, no session-start hook\)$`)
+	expect(t, first.MatchString(lines[0]), "the first client: %s", lines[0])
 	expect(t, strings.HasPrefix(lines[1], "    ") && strings.Contains(lines[1], "claude mcp add"), "how to connect by hand: %s", lines[1])
-	for _, id := range []string{"codex  Codex  (", "claude-desktop  Claude Desktop  (", "cursor  Cursor  (", "vscode  VS Code  (", "gemini  Gemini CLI  ("} {
-		contains(t, listing, "\n"+id)
+	for _, client := range []string{
+		`codex  Codex  \((installed|not installed), not connected, no session-start hook\)`,
+		`claude-desktop  Claude Desktop  \((installed|not installed), not connected\)`,
+		`cursor  Cursor  \((installed|not installed), not connected\)`,
+		`vscode  VS Code  \((installed|not installed), (not connected|unknown)\)`,
+		`gemini  Gemini CLI  \((installed|not installed), not connected\)`,
+	} {
+		expect(t, regexp.MustCompile(`(?m)^`+client+`$`).MatchString(listing), "the listing has no line like %s:\n%s", client, listing)
 	}
 	expect(t, strings.HasSuffix(listing, "\n\nConnect one with: troy connect <client>\n"), "the last line: %q", listing[max(0, len(listing)-60):])
 
@@ -328,7 +337,4 @@ func TestConnectListsTheClientsAndRegistersOne(t *testing.T) {
 	contains(t, succeeded(t, troy(t, "connect")), "\ncursor  Cursor  (installed, connected)\n")
 	succeeded(t, troy(t, "connect", "cursor", "--remove"))
 	contains(t, succeeded(t, troy(t, "connect")), "\ncursor  Cursor  (installed, not connected)\n")
-	// A client whose own tool is not there fails with words for the person, and status 1.
-	run := troy(t, "connect", "codex")
-	expect(t, run.status == 1 && strings.HasPrefix(run.stderr, "troy: ") && run.stdout == "", "connecting without the client's tool: %d %q %q", run.status, run.stdout, run.stderr)
 }

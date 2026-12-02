@@ -31,7 +31,8 @@ import (
 type Event struct {
 	// Session: one per server process, or per run of the session-start hook.
 	Session string
-	// Host: the client process that started this one, as "pid@startSeconds"; empty when unknown.
+	// Host: the client process that started this one, as "pid@startSeconds" (on Linux
+	// "pid@<boot>+<seconds since boot>"); empty when unknown. Only compared for equality.
 	// The hook and the MCP server of one client session share it.
 	Host   string
 	Agent  string

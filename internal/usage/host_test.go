@@ -138,8 +138,8 @@ func TestHostOfThisProcessIsAnAncestorThatIsNotAShell(t *testing.T) {
 	if isLauncher(facts.Name) {
 		t.Errorf("the host %q is a launcher", facts.Name)
 	}
-	if strconv.FormatInt(facts.StartSeconds, 10) != parts[1] {
-		t.Errorf("start %d, host %q", facts.StartSeconds, hostName)
+	if facts.startText() != parts[1] {
+		t.Errorf("start %q, host %q", facts.startText(), hostName)
 	}
 	// It is an ancestor of this process.
 	current := int32(os.Getppid())
