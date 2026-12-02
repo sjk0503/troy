@@ -186,8 +186,8 @@ func surfaceText(surface surfaceReport) string {
 	lines := []string{
 		"SURFACE (what this build adds to a session, measured from the build; estimated tokens)",
 		"Instructions: " + size(surface.Instructions),
-		"Definitions loaded up front (" + strings.Join(surface.AlwaysLoadedTools, ", ") + "): " + size(surface.AlwaysLoaded),
-		"All " + n(surface.ToolCount) + " definitions, for clients that load every tool: " + size(surface.AllTools),
+		"Tool definitions loaded up front (" + strings.Join(surface.AlwaysLoadedTools, ", ") + "): " + size(surface.AlwaysLoaded),
+		"All " + n(surface.ToolCount) + " tool definitions, for clients that load every tool: " + size(surface.AllTools),
 	}
 	if surface.SessionStart != nil {
 		lines = append(lines, "Session start in this folder (project "+surface.Project+"): "+size(*surface.SessionStart))

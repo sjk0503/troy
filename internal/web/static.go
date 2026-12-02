@@ -12,7 +12,7 @@ import (
 )
 
 // The web app: plain HTML, CSS and ES modules, embedded in the binary and served at `/`.
-// The files hold no data, so they are served without the session cookie.
+// The files hold no data, so they are served without signing in.
 
 //go:embed all:assets
 var embeddedFiles embed.FS

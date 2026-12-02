@@ -12,5 +12,6 @@
 // the new file and the old one trade places in one step (renamex_np on macOS, renameat2 on
 // Linux; on Windows, which has no exchange, ReplaceFileW and a rename), what came out is compared with what was read, and a save
 // by the client in between is put back and reported. The previous file is kept as
-// `<name>.troy-backup`.
+// `<name>.troy-backup`; when it cannot take that name it stays under the name it came out
+// with, and the success reply says which file that is.
 package clients

@@ -713,11 +713,13 @@ prints depends on `source`:
 - `startup`, `clear`, `compact`, `fork`, or anything else: the session start above.
 - `resume`: the earlier output is still in the conversation. With
   `seconds_since_last_response` in the payload and nothing in the project changed since then,
-  it prints nothing. Changed means: the project itself, a record of the project written, or a
-  link created that touches a record the state lists; when a read fails it counts as changed.
-  (A record moved in or out keeps its time, and deleted records and removed links leave no
-  trace, so those are not seen yet.) When the project changed, the same text opens with one
-  more line:
+  it prints nothing. Changed means: the project itself, a record of the project written, a
+  link created that touches a record of the project, or a record moved into the project or
+  out of it (a move keeps the record's time, so it is read from the record's history, which
+  notes the project it came from); when a read fails it counts as changed
+  (`Store.ProjectChangedSince`). Deleted records and removed links leave no trace in the
+  file, so those are not seen; neither is a move whose history entry was pruned (50 are
+  kept per record). When the project changed, the same text opens with one more line:
 
       The project changed while this session was away. Its state now:
 
@@ -746,8 +748,10 @@ under `Watch out:`. Several records are separated by a line holding `---`. A bod
     Saved #20 [decision/open] in project #1 Mango Notes (demo). Linked: part of #12.
 
 The reply does not repeat the title the agent just wrote. Similar records are shown only when
-they score 0.45 or more, at most three, with titles cut to 60 code points. A batch, here with a
-reference to the first record of the same call:
+they score 0.45 or more, at most three, with titles cut to 60 code points. A record the new
+one is linked to, or one saved earlier in the same call, is never among them: the agent just
+named or wrote it, and the next best takes its place. A batch, here with a reference to the
+first record of the same call:
 
     Saved 3 records in project #1 Mango Notes (demo):
     #21 [task/open]; linked: part of #6
@@ -758,7 +762,6 @@ reference to the first record of the same call:
     - #6 [task/doing by claude-code/a3f, 2h] touches the same paths: App/Sync/Push.swift
     About #23:
     Similar records already exist. Link them with troy_link, or reuse one instead of duplicating:
-    - #12 [task/doing by claude-code/29d, 0m] Offline indicator in the toolbar (76%)
     - #1 [task/open] Ship offline mode (46%)
 
 A batch that stops part of the way:
@@ -854,9 +857,10 @@ request, but they are paid in every request, written to the cache again after ea
 or idle expiry, and paid again by every sub-agent that loads the server
 ([RESEARCH.md](RESEARCH.md) has the cost model). So their size is held by a test
 (`TestSurfaceStaysSmall` in `internal/mcp/surface_test.go`): the instructions at most 1,100
-bytes, the whole `tools/list` result at most 6,500, the always-loaded definitions at most
-2,950, every input schema at most 4,000 (Codex refuses a tool whose schema is over 5,000), the
-always-loaded tools exactly `troy_save` and `troy_update`, and the order of the tools fixed.
+bytes, the whole `tools/list` result as it is sent at most 6,500, the two definitions loaded
+up front as a model is given them at most 2,600, every input schema at most 4,000 (Codex
+refuses a tool whose schema is over 5,000), the always-loaded tools exactly `troy_save` and
+`troy_update`, and the order of the tools fixed.
 Each ceiling is a little above what was achieved. Raise one only on purpose, with the reason
 in the commit. Another test keeps the em dash and the middle dot out of everything the server
 sends before work starts.
@@ -865,15 +869,16 @@ sends before work starts.
 
     SURFACE (what this build adds to a session, measured from the build; estimated tokens)
     Instructions: 1,030 characters, ~368 tokens
-    Definitions loaded up front (troy_save, troy_update): 2,868 characters, ~1,024 tokens
-    All 8 definitions, for clients that load every tool: 6,360 characters, ~2,271 tokens
+    Tool definitions loaded up front (troy_save, troy_update): 2,533 characters, ~905 tokens
+    All 8 tool definitions, for clients that load every tool: 5,258 characters, ~1,878 tokens
     Session start in this folder (project #1 Mango Notes (demo)): 1,483 characters, ~531 tokens
 
-Those definitions are counted as the client receives them, title and annotations included.
-[RESEARCH.md](RESEARCH.md) compares 0.2 and 0.3 by name, description and schema: the
-instructions went from 1,650 to 1,030 characters, the fixed block where the client defers the
-other tools from about 1,670 to about 1,300 tokens, the example project's session start from
-1,842 to 1,487 characters, its upper limit from 6,000 to 2,400, and a resumed session in which
+A definition is counted as a model is given it: its name, its description and its input
+schema. The title, the annotations and `_meta` of the listing are for the client and are
+not counted. [RESEARCH.md](RESEARCH.md) compares 0.2 and 0.3 the same way: the instructions
+went from 1,650 to 1,030 characters, the fixed block where the client defers the other tools
+from about 1,670 to about 1,300 tokens, the example project's session start from 1,813 to
+1,483 characters, its upper limit from 6,000 to 2,400, and a resumed session in which
 nothing changed now gets nothing. These are sizes, measured exactly. What they do to whole
 sessions has not been measured.
 
@@ -1082,7 +1087,9 @@ system. A settings file is edited under these rules:
 - A link is followed, so settings kept in a dotfiles folder stay linked.
 - The new file and the old one trade places, and what came out is compared with what was
   read. If the client saved in between, its version goes back and nothing of Troy's is
-  written. The file that was replaced becomes `<name>.troy-backup`.
+  written. The file that was replaced becomes `<name>.troy-backup`. When it cannot take
+  that name (something else holds it), it stays under the name it has and the reply says
+  which file that is.
 - A client cannot be locked out of its own file, so for the instant between the exchange
   and the exchange back a reader finds Troy's version, and a client that reads it then may
   save on top of it, during the exchanges or after them. The rule that covers it: once the

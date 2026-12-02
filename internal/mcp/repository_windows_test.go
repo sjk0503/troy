@@ -61,6 +61,10 @@ func TestRepositoryBehindASubstDriveIsARepository(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(folder, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// Every git dir has a HEAD; a `.git` folder without one is looked past.
+	if err := os.WriteFile(filepath.Join(folder, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(filepath.Join(folder, "src"), 0o755); err != nil {
 		t.Fatal(err)
 	}

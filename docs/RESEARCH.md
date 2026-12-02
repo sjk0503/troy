@@ -68,17 +68,20 @@ about 2 to 3.
 
 Sizes are characters of the text a model is given, measured on the built binaries of 0.2 (the
 Go port at parity with the Swift version) and 0.3, with the example project (`troy demo`).
-Tokens are estimated at 2.8 characters per token for this mostly English text.
+A tool definition is counted as its name, its description and its input schema, which is how
+`troy stats` counts it, so the 0.3 column can be read from any build. Tokens are estimated at
+2.8 characters per token for this mostly English text.
 
 | What | 0.2 | 0.3 | Change |
 |---|---|---|---|
 | Server instructions | 1,650 | 1,030 | 38% less |
-| Tool definitions loaded up front (name, description, schema) | 2,959 (three tools) | 2,530 (two tools) | 14% less |
-| Fixed block where the client defers the other tools (Claude Code) | 4,667, about 1,670 tokens | 3,630, about 1,300 tokens | 22% less |
-| Fixed block where the client loads every tool | 7,317, about 2,610 tokens | 6,279, about 2,240 tokens | 14% less |
-| Session-start text, example project | 1,842 | 1,487 | 19% less |
+| Tool definitions loaded up front | 2,963 (three tools) | 2,533 (two tools) | 15% less |
+| All eight tool definitions | 5,676 | 5,258 | 7% less |
+| Fixed block where the client defers the other tools (Claude Code): instructions, the definitions loaded up front, the names of the rest | 4,679, about 1,670 tokens | 3,643, about 1,300 tokens | 22% less |
+| Fixed block where the client loads every tool: instructions and all definitions | 7,326, about 2,620 tokens | 6,288, about 2,250 tokens | 14% less |
+| Session-start text, example project | 1,813 | 1,483 | 18% less |
 | Session-start text, upper limit for a large project | 6,000 | 2,400 | 60% less |
-| Session-start text when a session resumes and nothing changed | 1,842 | 0 | all of it |
+| Session-start text when a session resumes and nothing changed | 1,813 | 0 | all of it |
 | Tool calls to save three related records | 3, plus calls to link them | 1 | at least 2 fewer round trips |
 | Tool calls to take over a task whose session ended | 2 (refused, then again with takeover) | 1 | 1 fewer round trip |
 

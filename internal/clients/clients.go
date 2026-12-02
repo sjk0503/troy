@@ -156,7 +156,8 @@ func (s *System) sameBinary(registered, binary string) bool {
 
 // Connect registers the server and returns a one-line description of what was done. A JSON
 // file is rewritten with the entry merged in; the previous file is kept next to it with the
-// extension `troy-backup`. For a client with hooks it also adds the session-start hook.
+// extension `troy-backup` (when it cannot take that name, the reply says where it is). For a
+// client with hooks it also adds the session-start hook.
 func (s *System) Connect(guide Guide, binary string) (string, error) {
 	guide = s.settled(guide, s.Env, s.clientEnvironment)
 	switch guide.Method.Kind {

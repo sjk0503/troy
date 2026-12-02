@@ -250,7 +250,7 @@ These are warnings, never locks on your work. A session that crashed cannot bloc
 
 ![The Now screen in the dark theme](docs/images/now-dark.png)
 
-The app runs on this computer only. The server listens on 127.0.0.1 and answers only requests addressed to a loopback name (`127.0.0.1`, `localhost` or `[::1]`). The address `troy ui` opens carries a sign-in code that works once. The server trades it for a cookie that only this server's pages send. Every change also needs a header that other web pages cannot add, and the page allows scripts only from Troy itself. The details are in [docs/HTTP-API.md](docs/HTTP-API.md).
+The app runs on this computer only. The server listens on 127.0.0.1 and answers only requests addressed to a loopback name (`127.0.0.1`, `localhost` or `[::1]`). The address `troy ui` opens carries a sign-in code that works once. The server trades it for a secret that the page keeps for that browser tab and sends with every request. No cookie is used. Every change also needs a header that other web pages cannot add, and the page allows scripts only from Troy itself. The details are in [docs/HTTP-API.md](docs/HTTP-API.md).
 
 `troy ui` runs until you stop it with Ctrl+C. `troy ui --detach` starts it in the background, where it stops by itself about ten minutes after its last window is closed; the launcher the installer makes runs exactly that. A second `troy ui` for the same database opens the server that is already running instead of starting another.
 

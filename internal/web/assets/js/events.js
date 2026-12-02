@@ -92,6 +92,7 @@ export function openEventStream({
 }) {
   let closed = false;
   let controller = null;
+  let reader = null;
   let retryTimer = null;
   let silenceTimer = null;
   let failures = 0;
@@ -109,9 +110,15 @@ export function openEventStream({
     }, wait());
   }
 
+  // Ends the stream that is open, if any: the request is aborted and the reading stops.
+  function cutOff() {
+    controller?.abort();
+    reader?.cancel().catch(() => {});
+  }
+
   function quietFor(limit) {
     clearTimeout(silenceTimer);
-    silenceTimer = setTimeout(() => controller?.abort(), limit);
+    silenceTimer = setTimeout(cutOff, limit);
   }
 
   async function attempt() {
@@ -142,7 +149,7 @@ export function openEventStream({
     }
     failures = 0;
     onOpen();
-    const reader = response.body.getReader();
+    reader = response.body.getReader();
     const decoder = new TextDecoder();
     const parser = new EventParser();
     quietFor(silence);
@@ -162,6 +169,7 @@ export function openEventStream({
       clearTimeout(silenceTimer);
       silenceTimer = null;
       reader.cancel().catch(() => {});
+      reader = null;
     }
     if (!closed) later('dropped');
   }
@@ -174,7 +182,7 @@ export function openEventStream({
       clearTimeout(retryTimer);
       clearTimeout(silenceTimer);
       retryTimer = null;
-      controller?.abort();
+      cutOff();
     },
     get closed() {
       return closed;

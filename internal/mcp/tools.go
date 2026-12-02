@@ -357,6 +357,7 @@ func (r *ToolRuntime) save(arguments Arguments) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	saved.Result = r.withoutKnownSimilar(saved.Result, nil)
 	result, project := saved.Result, saved.Project
 	r.Usage.setProject(project.ID)
 	r.Usage.Set("id", JSONInt(result.Record.ID))
@@ -475,6 +476,51 @@ func (r *ToolRuntime) store(draft core.RecordDraft, target saveTarget) (savedRec
 	return savedRecord{Result: saved.Result, Project: saved.Project, CreatedProject: saved.CreatedProject}, nil
 }
 
+// withoutKnownSimilar takes out of a save's similar records the ones the agent cannot have
+// missed: the records saved earlier in the same call and the ones the new record is linked
+// to. "Similar records already exist. Link them..." is wrong about both. The others are
+// asked for again without them, so that a record the agent may really have missed is not
+// pushed off the short list by one it just wrote.
+func (r *ToolRuntime) withoutKnownSimilar(result core.SaveResult, sameCall []int64) core.SaveResult {
+	if result.Deduplicated || len(result.Similar) == 0 {
+		return result
+	}
+	known := map[int64]bool{}
+	excluding := []int64{result.Record.ID}
+	note := func(id int64) {
+		if id != result.Record.ID && !known[id] {
+			known[id] = true
+			excluding = append(excluding, id)
+		}
+	}
+	for _, id := range sameCall {
+		note(id)
+	}
+	for _, link := range result.Links {
+		note(link.SourceID)
+		note(link.TargetID)
+	}
+	listed := false
+	for _, item := range result.Similar {
+		listed = listed || known[item.Record.ID]
+	}
+	if !listed {
+		return result
+	}
+	similar, err := r.Store.Similar(result.Record.Title, result.Record.Tags, result.Record.ProjectID, excluding, core.DefaultSimilarLimit)
+	if err != nil {
+		// The record is saved; a list that cannot be read again is cut down to what is left of it.
+		similar = nil
+		for _, item := range result.Similar {
+			if !known[item.Record.ID] {
+				similar = append(similar, item)
+			}
+		}
+	}
+	result.Similar = similar
+	return result
+}
+
 // createdProjectLines open the reply of the save that created its project.
 func (r *ToolRuntime) createdProjectLines(project core.Project, target saveTarget) []string {
 	linked := ""
@@ -590,6 +636,7 @@ func (r *ToolRuntime) saveBatch(arguments Arguments) (string, error) {
 			// The project exists now: the records after the first go into it.
 			target = saveTarget{project: record.Project}
 		}
+		record.Result = r.withoutKnownSimilar(record.Result, ids)
 		saved = append(saved, record)
 		ids = append(ids, record.Result.Record.ID)
 	}

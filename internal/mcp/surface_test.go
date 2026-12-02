@@ -10,8 +10,8 @@ import (
 // reason in the commit.
 const (
 	ceilingInstructions = 1_100
-	ceilingToolsList    = 6_500 // the whole `tools/list` result of the handshake protocol
-	ceilingAlwaysLoaded = 2_950
+	ceilingToolsList    = 6_500 // the whole `tools/list` result of the handshake protocol, as sent
+	ceilingAlwaysLoaded = 2_600 // the two definitions loaded up front, as a model is given them
 	// Codex refuses a tool whose input schema is over 5,000 bytes.
 	ceilingSchema = 4_000
 )
@@ -33,7 +33,14 @@ func TestSurfaceStaysSmall(t *testing.T) {
 		names = append(names, tool.Name)
 	}
 	equal(t, strings.Join(names, ","), "troy_context,troy_save,troy_update,troy_link,troy_search,troy_read,troy_projects,troy_new_project")
-	expect(t, surface.ToolCount == 8 && surface.AllTools.Bytes == len(ToolListing().Text()), "every definition is measured")
+	var views []JSON
+	for _, tool := range Tools() {
+		views = append(views, tool.ModelView())
+	}
+	expect(t, surface.ToolCount == 8 && surface.AllTools.Bytes == len(JSONArray(views).Text()), "every definition is measured")
+	// What a model is given is the name, the description and the schema, nothing else.
+	view := Tools()[1].ModelView().Text()
+	expect(t, strings.Contains(view, `"input_schema"`) && !strings.Contains(view, "annotations") && !strings.Contains(view, "alwaysLoad"), "the model's view of a tool: %s", view)
 }
 
 // No em dash and no middle dot in anything the server sends before work starts.

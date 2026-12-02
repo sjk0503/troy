@@ -380,6 +380,7 @@ type memoryFS struct {
 	accessOK   bool
 	failRound  int // the exchange with this number (1 = first) fails with an error; 0 none
 	exchanges  int
+	failRename string // a rename to this name fails with an error; "" none
 }
 
 func newMemoryFS() *memoryFS { return &memoryFS{files: map[string][]byte{}, accessOK: true} }
@@ -426,6 +427,9 @@ func (m *memoryFS) read(path string) ([]byte, bool) {
 }
 func (m *memoryFS) exists(path string) bool { _, ok := m.files[path]; return ok }
 func (m *memoryFS) rename(from, to string) error {
+	if to == m.failRename {
+		return &os.LinkError{Op: "rename", Old: from, New: to, Err: os.ErrPermission}
+	}
 	m.files[to] = m.files[from]
 	delete(m.files, from)
 	return nil

@@ -134,6 +134,56 @@ func TestImprovementsSimilarRecordsAreFewAndShort(t *testing.T) {
 	contains(t, text, "- #5 [task/open] "+core.Prefix(title, 59)+"… (")
 }
 
+// A record the agent wrote in the same call, or linked the new record to, is not one it has
+// to be told about: only records it may have missed are listed as similar.
+func TestImprovementsSimilarLeavesOutRecordsOfTheSameCallAndLinkedOnes(t *testing.T) {
+	h := newHarness(t, harnessOptions{})
+	project := h.newProject("Known")
+	h.save(project, "task", "Checkout page redesign", nil)
+	text := h.ok("troy_save", args{"project": project, "records": list{
+		args{"kind": "task", "title": "Checkout page redesign: payment form"},
+		args{"kind": "task", "title": "Checkout page redesign: payment form validation", "parent": "@1"},
+		args{"kind": "decision", "title": "Checkout page redesign: use the hosted payment form", "links": list{args{"to": "@1", "relation": "relates_to"}}},
+	}})
+	equal(t, text, strings.Join([]string{
+		"Saved 3 records in project #1 Known:",
+		"#2 [task/open]",
+		"#3 [task/open]; linked: part of #2",
+		"#4 [decision/open]; linked: relates to #2",
+		"About #2:",
+		"Similar records already exist. Link them with troy_link, or reuse one instead of duplicating:",
+		"- #1 [task/open] Checkout page redesign (81%)",
+		"About #3:",
+		"Similar records already exist. Link them with troy_link, or reuse one instead of duplicating:",
+		"- #1 [task/open] Checkout page redesign (67%)",
+		"About #4:",
+		"Similar records already exist. Link them with troy_link, or reuse one instead of duplicating:",
+		"- #1 [task/open] Checkout page redesign (69%)",
+	}, "\n"))
+
+	// A single save: the parent it names is left out, and the next best takes its place.
+	single := h.ok("troy_save", args{"project": project, "kind": "task", "title": "Checkout page redesign: address form", "parent": 1})
+	equal(t, single, strings.Join([]string{
+		"Saved #5 [task/open] in project #1 Known. Linked: part of #1.",
+		"Similar records already exist. Link them with troy_link, or reuse one instead of duplicating:",
+		"- #2 [task/open] Checkout page redesign: payment form (82%)",
+		"- #4 [decision/open] Checkout page redesign: use the hosted payment form (71%)",
+		"- #3 [task/open] Checkout page redesign: payment form validation (69%)",
+	}, "\n"))
+
+	// Nothing is said when every similar record is one of the call.
+	fresh := h.newProject("Fresh")
+	alone := h.ok("troy_save", args{"project": fresh, "records": list{
+		args{"kind": "task", "title": "Rotate the signing keys"},
+		args{"kind": "task", "title": "Rotate the signing keys on staging"},
+	}})
+	equal(t, alone, strings.Join([]string{
+		"Saved 2 records in project #2 Fresh:",
+		"#6 [task/open]",
+		"#7 [task/open]",
+	}, "\n"))
+}
+
 // MARK: The lean session start
 
 func TestImprovementsTheSessionStartIsLean(t *testing.T) {

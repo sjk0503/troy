@@ -59,8 +59,8 @@ func sampleSurface() surfaceReport {
 var sampleSurfaceLines = []string{
 	"SURFACE (what this build adds to a session, measured from the build; estimated tokens)",
 	"Instructions: 1,030 characters, ~368 tokens",
-	"Definitions loaded up front (troy_save, troy_update): 2,868 characters, ~1,024 tokens",
-	"All 8 definitions, for clients that load every tool: 6,360 characters, ~2,271 tokens",
+	"Tool definitions loaded up front (troy_save, troy_update): 2,868 characters, ~1,024 tokens",
+	"All 8 tool definitions, for clients that load every tool: 6,360 characters, ~2,271 tokens",
 }
 
 func TestStatsTextInFull(t *testing.T) {

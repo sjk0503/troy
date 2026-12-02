@@ -653,11 +653,14 @@ func TestRepositoryToolsFillTheUsageNote(t *testing.T) {
 	notedProject(t, note, 1)
 	noted(t, note, args{"id": 1, "kind": "task", "links": 0, "similar": 0, "advisories": list{}, "deduplicated": false, "created_project": true})
 
+	// The parent is similar too, but a record the new one is linked to is not counted.
 	note = run("troy_save", args{"project": 1, "kind": "task", "title": "Export the graph twice", "parent": 1, "paths": list{"src"}})
-	noted(t, note, args{"created_project": false, "links": 1, "similar": 1})
+	noted(t, note, args{"created_project": false, "links": 1, "similar": 0})
+	note = run("troy_save", args{"project": 1, "kind": "note", "title": "Export the graph thrice"})
+	noted(t, note, args{"id": 3, "links": 0, "similar": 2})
 
 	note = run("troy_context", nil)
-	noted(t, note, args{"state": "project", "records": 2, "doing": 0, "advisories": 0})
+	noted(t, note, args{"state": "project", "records": 3, "doing": 0, "advisories": 0})
 	notedProject(t, note, 1)
 
 	note = run("troy_update", args{"id": 1, "status": "doing"})

@@ -188,7 +188,8 @@ def run_generation(binary, workdir, modern):
         "links": [{"to": 1, "relation": "relates_to", "note": "format"}]})
     check("Linked: relates to #1." in text, f"save with links: {text!r}")
     text = call("troy_save", {"project": 1, "kind": "task", "title": "Write the exporter docs", "parent": "#1", "tags": "docs, cli"})
-    check(text.startswith("Saved #4 ") and "Linked: part of #1." in text and "Similar records" in text, f"save with parent: {text!r}")
+    # The parent resembles the new record, but a record it is linked to is not listed as similar.
+    check(text.startswith("Saved #4 ") and "Linked: part of #1." in text and "Similar records" not in text, f"save with parent: {text!r}")
 
     text = call("troy_update", {"id": 1, "status": "doing"})
     check("status open → doing" in text and "by smoke/" in text, f"claim: {text!r}")
@@ -219,6 +220,10 @@ def run_generation(binary, workdir, modern):
         {"kind": "note", "title": "Pipes broke a table", "links": [{"to": ["@1", "@2"], "relation": "relates_to"}]},
     ]})
     check(text.startswith(f"Saved 3 records in project #1 {repo}:\n#5 [decision/open]\n#6 [task/open]; linked: part of #5\n#7 [note/open]; linked: relates to #5, relates to #6"), f"batch save: {text!r}")
+    # Records of the same call are not each other's similar records; one that was there before is.
+    check("Similar records" not in text, f"batch save lists its own records as similar: {text!r}")
+    text = call("troy_save", {"project": 1, "kind": "note", "title": "Escape the pipes in tables"})
+    check(text.startswith("Saved #8 ") and "Similar records already exist." in text and "- #5 [decision/open] Escape pipes in tables" in text, f"save of a similar record: {text!r}")
     for forbidden in ("\u2014", "\u00b7"):
         check(forbidden not in call("troy_context", {"project": 1}), f"context contains {forbidden!r}")
 
