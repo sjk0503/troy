@@ -98,3 +98,50 @@ func TestReplaceLinuxOwnerAndModeAreKept(t *testing.T) {
 		t.Error("content")
 	}
 }
+
+// A file that may not be replaced is left as it is, and that is reported (the middle step of
+// Swift theFilesAccessRulesAreKept; on Linux an immutable file, which only root can mark).
+func TestReplaceLinuxAFileThatMayNotBeReplacedIsLeftAlone(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("only root marks a file immutable")
+	}
+	s := testSystem(t)
+	file := filepath.Join(t.TempDir(), "hooks.json")
+	writeText(t, file, "{}")
+	if change, _, err := s.AddHook(HooksPlace{File: file}, testBinary("x")); err != nil || change != HookAdded {
+		t.Fatal(change, err)
+	}
+	handle, err := os.Open(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	flags, err := unix.IoctlGetInt(int(handle.Fd()), unix.FS_IOC_GETFLAGS)
+	if err == nil {
+		err = unix.IoctlSetPointerInt(int(handle.Fd()), unix.FS_IOC_SETFLAGS, flags|fsImmutableFlag)
+	}
+	_ = handle.Close()
+	if err != nil {
+		t.Skip("this file system marks no file immutable:", err)
+	}
+	defer func() {
+		if handle, err := os.Open(file); err == nil {
+			_ = unix.IoctlSetPointerInt(int(handle.Fd()), unix.FS_IOC_SETFLAGS, flags)
+			_ = handle.Close()
+		}
+	}()
+	before := readText(t, file)
+	_, _, err = s.RemoveHook(HooksPlace{File: file})
+	if !isFailure(err) || err.Error() != file+" could not be written: Operation not permitted." {
+		t.Errorf("%v", err)
+	}
+	if readText(t, file) != before {
+		t.Error("changed")
+	}
+	matches, _ := filepath.Glob(file + ".troy-*-*")
+	if len(matches) != 0 {
+		t.Errorf("left behind: %v", matches)
+	}
+}
+
+// fsImmutableFlag is FS_IMMUTABLE_FL from <linux/fs.h>; golang.org/x/sys/unix does not define it.
+const fsImmutableFlag = 0x00000010
