@@ -49,10 +49,11 @@ function SignedOut() {
           '이 브라우저는 아직 Troy에 로그인되지 않았습니다. 데이터를 지키기 위해 Troy는 "troy ui"가 여는 주소로 브라우저를 로그인하며, 그 주소는 한 번만 쓸 수 있습니다. 데이터는 그대로입니다.')),
       h('p', { class: 'start-lead' }, L('Run this in a terminal. Troy opens a fresh page that is signed in, and if Troy is already running it opens that same Troy:',
         '터미널에서 이 명령을 실행하면 로그인된 새 화면이 열립니다. Troy가 이미 실행 중이면 그 Troy가 열립니다:')),
-      h('p', { class: 'start-note' }, L('Once this browser is signed in again, this page comes back by itself.',
-        '이 브라우저가 다시 로그인되면 이 화면도 저절로 돌아옵니다.')),
       h('button', { class: 'code-chip is-large', type: 'button', title: L('Copy this command', '이 명령 복사'), onClick: () => copy('troy ui', L('Command copied', '명령을 복사했습니다')) },
-        h('code', null, 'troy ui'), icon('copy', { size: 14 }))));
+        h('code', null, 'troy ui'), icon('copy', { size: 14 })),
+      h('p', { class: 'start-note' }, lostSession
+        ? L('Once this browser is signed in again, this page comes back by itself.', '이 브라우저가 다시 로그인되면 이 화면도 저절로 돌아옵니다.')
+        : L('Once this browser is signed in, this page comes back by itself.', '이 브라우저가 로그인되면 이 화면도 저절로 돌아옵니다.'))));
 }
 
 function View(route, every) {

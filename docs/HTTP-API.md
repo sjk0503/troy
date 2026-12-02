@@ -28,22 +28,29 @@ Everything is JSON unless noted. Field names are camelCase. Times are integer mi
     does a `HEAD`, which does not use a good code up. The answer is not stored (`Cache-Control: no-store`).
   - Before its router reads the address, the app removes the browser secret from the address
     with `history.replaceState`, so history does not keep it and the address bar does not
-    show it, and keeps it in `localStorage` under `troy.session`. localStorage belongs to the
-    origin, port included: every tab and window of that browser at the server's address is
-    signed in (a reload, a link opened in a new tab, a copied link, a bookmark), and pages of
-    any other port or site cannot read it. When storage does not work (a private window,
-    blocked site data) the secret is kept in memory for that page alone. A page reads the
-    secret from storage for each request, so it never holds a copy of its own that could go
-    stale.
+    show it. The page signs its own requests in with it, and once the server has accepted one
+    of them the app keeps it in `localStorage` under `troy.session`. localStorage belongs to
+    the origin, port included: every tab and window of that browser at the server's address
+    is signed in (a reload, a link opened in a new tab, a copied link) for as long as that
+    server runs, and pages of any other port or site cannot read it. A secret that no answer
+    has proven is never stored, so a link that ends in `#s=` and something made up cannot
+    replace the secret the other tabs use. The next run has a free port of its own unless
+    `--port` names one, and new secrets in any case, so what an earlier run left in storage
+    signs nothing in. A private window has storage of its own and signs in on its own. When
+    storage does not work (site data is blocked or switched off) a proven secret is kept in
+    memory for that page alone. A page reads the stored secret for each request, so it never
+    holds a copy of its own that could go stale.
   - Every `/api/` request needs `Authorization: Bearer <secret>`: a browser secret or the run
     secret. Nothing else signs a request in: no cookie, no query parameter. Without a known
     secret the answer is 401 with the error shape below. The app then forgets the secret that
-    request was made with, but only if storage still holds that very secret: if another tab
-    signed in meanwhile, the request is made once more with the newer secret instead.
+    request was made with, and storage loses it only if it still holds that very secret: if
+    the browser holds another one (another tab signed in meanwhile, or the refused secret
+    came from a made-up address), the request is made once more with that one instead.
     Otherwise the page shows how to open Troy again, and comes back by itself (its data, its
     route and the event stream) as soon as another tab of the browser signs in, which it
-    learns from the `storage` event. A browser secret lives in the server's memory only: it is never
-    written to the state file, a log line or an error message, and it ends with the server.
+    learns from the `storage` event. A browser secret lives in the server's memory only: it
+    is never written to the state file, a log line or an error message, and it ends with the
+    server.
   - The app reads `/api/events` with `fetch` and a stream reader (EventSource cannot send the
     header), and fetches downloads (`/api/backup`, the exports) with the header and saves them
     through a temporary object URL under the name the server sends.

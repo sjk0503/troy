@@ -240,9 +240,9 @@ func (s *Store) Stats(projectID int64) (ProjectStats, error) {
 //   - a record of the project was created or updated;
 //   - a link touching a record of the project was created;
 //   - the project itself was updated (renamed, its summary, paths or status changed);
-//   - a record of another project that a record of this project depends on was updated. Its
-//     status decides whether the task that waits on it is ready or blocked, and that is the
-//     one thing the overview of a project reads from the records of another;
+//   - a record of another project that an open or doing task of this project depends on was
+//     updated. Its status decides whether the task that waits on it is ready or blocked, and
+//     that is the one thing the overview of a project reads from the records of another;
 //   - a record was moved into the project or out of it. A move that changes nothing else
 //     keeps the record's updated_at, so moves are read from the history the version trigger
 //     writes: a version row holds the previous project and the time of the move. Moved out is

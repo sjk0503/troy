@@ -117,6 +117,28 @@ func TestProjectChangedSince_DependencyInAnotherProject(t *testing.T) {
 	done := c.advance()
 	update(t, c.store, cart.ID, RecordPatch{Status: Ptr(StatusDone)})
 	changedAt(t, c.store, shop, done)
+
+	// The cart task is finished and keeps its link. What it once waited on is read for no
+	// section of the shop's state any more, so an edit to it is not news there.
+	later := c.advance()
+	update(t, c.store, prices.ID, RecordPatch{Title: Ptr("Serve prices in cents")})
+	expect(t, !must(c.store.ProjectChangedSince(shop.ID, later))(t), "an edit to what a finished task waited on is not news")
+	changedAt(t, c.store, api, later)
+
+	// A note that depends on a record elsewhere shows in no section either.
+	rounding := add(t, c.store, shop, "Totals are rounded once", RecordDraft{Kind: KindNote})
+	link(t, c.store, rounding.ID, prices.ID, DependsOn)
+	again := c.advance()
+	update(t, c.store, prices.ID, RecordPatch{Title: Ptr("Serve prices")})
+	expect(t, !must(c.store.ProjectChangedSince(shop.ID, again))(t), "what a note depends on is not news")
+
+	// A task that is in progress and waits is listed under BLOCKED: it counts like an open one.
+	basket := add(t, c.store, shop, "Show the basket")
+	link(t, c.store, basket.ID, format.ID, DependsOn)
+	update(t, c.store, basket.ID, RecordPatch{Status: Ptr(StatusDoing)})
+	changed := c.advance()
+	update(t, c.store, format.ID, RecordPatch{Title: Ptr("Prices are sent in cents")})
+	changedAt(t, c.store, shop, changed)
 }
 
 // What the read costs, read from SQLite's own plan: the test for records is one step into an

@@ -67,9 +67,10 @@ func (s *Store) projectStats(db *sqlitedb.DB, projectID int64) (ProjectStats, er
 // (insertRecord, applyPatch), so the one test covers a new record and a changed one, and the
 // index records_project_updated answers it without reading the project's records.
 //
-// Records of other projects: the overview reads one thing from them, whether the record a
-// task waits on is finished (buildOverview, `waits`). So a record elsewhere counts when a
-// record of this project depends on it.
+// Records of other projects: the overview reads one thing from them, whether the record an
+// open or doing task waits on is finished (buildOverview, `waits`). So a record elsewhere
+// counts when such a task of this project depends on it, and not once the task is finished:
+// a finished task keeps its links, and what it once waited on may be edited for years.
 //
 // Moves: a version row's changed text is the previous values of the fields that changed, so
 // projectID is there only for a move. json_valid keeps one damaged row from failing the read.
@@ -83,7 +84,8 @@ const changedSinceQuery = "" +
 	"      OR target_id IN (SELECT id FROM records WHERE project_id = ?1)))\n" +
 	"  OR EXISTS (SELECT 1 FROM links l JOIN records t ON t.id = l.target_id\n" +
 	"    WHERE l.relation = 'depends_on' AND t.project_id <> ?1 AND t.updated_at >= ?2\n" +
-	"      AND l.source_id IN (SELECT id FROM records WHERE project_id = ?1))\n" +
+	"      AND l.source_id IN (SELECT id FROM records\n" +
+	"        WHERE project_id = ?1 AND kind = 'task' AND status IN ('open', 'doing')))\n" +
 	"  OR EXISTS (SELECT 1 FROM record_versions v\n" +
 	"    WHERE v.created_at >= ?2 AND json_valid(v.changed)\n" +
 	"      AND json_extract(v.changed, '$.projectID') IS NOT NULL\n" +

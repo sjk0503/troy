@@ -307,11 +307,11 @@ func (s *server) signedIn(r *http.Request) bool {
 
 // signIn answers GET /?t=<code>. A sign-in code that is still good is used up, and the
 // browser is sent on to /#s=<session>: a secret of its own, in the fragment, which a browser
-// never sends to any server. The app moves it into localStorage and takes it out of the
-// address before anything else reads the address. With a wrong, used or expired code (or
-// with HEAD, which must not use a code up) the browser is sent on to / without a secret: the
-// app loads, finds it is not signed in and says how to open Troy again. Either way the code
-// does not stay in the address bar.
+// never sends to any server. The app takes it out of the address before anything else reads
+// the address, and keeps it in localStorage once a request made with it has been accepted.
+// With a wrong, used or expired code (or with HEAD, which must not use a code up) the
+// browser is sent on to / without a secret: the app loads, finds it is not signed in and
+// says how to open Troy again. Either way the code does not stay in the address bar.
 func (s *server) signIn(w http.ResponseWriter, r *http.Request) {
 	location := "/"
 	if r.Method == http.MethodGet && s.takeSignInCode(r.URL.Query().Get("t")) {

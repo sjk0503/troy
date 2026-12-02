@@ -1,16 +1,17 @@
 // Talking to the local Troy server, as docs/HTTP-API.md describes it.
 //
 // Every request carries `Authorization: Bearer <secret>`, the secret this browser signed in
-// with, read from storage as the request is made (session.js), and `X-Troy: 1` (the server
-// requires it on writes). No cookie is sent: the server neither sets nor reads one. A 401
-// forgets the secret the request was made with; if another tab has signed in meanwhile, the
-// request is made once more with that newer secret instead of signing the page out.
-// A failure becomes
-// an ApiError whose `kind` is the server's: notFound, invalid, conflict, database,
-// unauthorized or forbidden, or `network` when the server did not answer at all.
+// with, read as the request is made (session.js), and `X-Troy: 1` (the server requires it on
+// writes). No cookie is sent: the server neither sets nor reads one. An answer that is not an
+// error proves a secret this page took from its address, and from then on it is kept for the
+// other tabs too. A 401 forgets the secret the request was made with; if the browser holds
+// another one (a newer sign-in made in another tab, or the one a made-up address did not get
+// to replace), the request is made once more with that one instead of signing the page out.
+// A failure becomes an ApiError whose `kind` is the server's: notFound, invalid, conflict,
+// database, unauthorized or forbidden, or `network` when the server did not answer at all.
 
 import { L } from './i18n.js';
-import { adoptSecret, forgetSecret, onSecretStored, secret, signInHeaders } from './session.js';
+import { adoptSecret, confirmSecret, forgetSecret, onSecretStored, secret, signInHeaders } from './session.js';
 
 export class ApiError extends Error {
   /**
@@ -33,6 +34,8 @@ let whenSignedIn = () => {};
 /** True while this page is signed out: it had no secret, or the server refused the one it had. */
 let out = false;
 let stopWatching = () => {};
+/** The window this page signs in for: the one startSession was given. */
+let home = globalThis;
 
 /** Runs `listener` when the server says this page is not signed in (a 401), once until it signs in again. */
 export function onSignedOut(listener) {
@@ -62,6 +65,7 @@ export function signedOut(error) {
  * true when the page starts signed in. Call it before anything reads the address.
  */
 export function startSession(scope = globalThis) {
+  home = scope;
   out = adoptSecret(scope) == null;
   stopWatching();
   stopWatching = onSecretStored(() => {
@@ -98,7 +102,7 @@ export async function failure(response) {
 }
 
 async function send(method, path, body, signal, accept = 'application/json', again = true) {
-  const used = secret();
+  const used = secret(home);
   const headers = { ...signInHeaders(used), 'X-Troy': '1', Accept: accept };
   const init = { method, headers, signal, cache: 'no-store', credentials: 'omit' };
   if (body !== undefined) {
@@ -115,13 +119,15 @@ async function send(method, path, body, signal, accept = 'application/json', aga
   if (!response.ok) {
     const error = await failure(response);
     if (response.status === 401) {
-      // Forgotten only if storage still holds the secret this request was made with.
-      const newer = forgetSecret(used);
-      if (again && newer && newer !== used) return send(method, path, body, signal, accept, false);
+      // Storage forgets it only if it still holds the secret this request was made with.
+      const other = forgetSecret(used, home);
+      if (again && other && other !== used) return send(method, path, body, signal, accept, false);
       signedOut(error);
     }
     throw error;
   }
+  // An answer that is not an error proves the secret: from now on every tab may use it.
+  confirmSecret(used, home);
   return response;
 }
 

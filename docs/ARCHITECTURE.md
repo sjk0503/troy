@@ -714,11 +714,12 @@ prints depends on `source`:
 - `resume`: the earlier output is still in the conversation. With
   `seconds_since_last_response` in the payload and nothing in the project changed since then,
   it prints nothing. Changed means: the project itself, a record of the project written, a
-  link created that touches a record of the project, a record of another project that one
-  of this project depends on written (when it is finished, the task that waited on it moves
-  from BLOCKED to READY), or a record moved into the project or out of it (a move keeps the
-  record's time, so it is read from the record's history, which notes the project it came
-  from); when a read fails it counts as changed (`Store.ProjectChangedSince`). Deleted
+  link created that touches a record of the project, a record of another project written
+  that an open or doing task of this project depends on (when it is finished, the task that
+  waited on it moves from BLOCKED to READY), or a record moved into the project or out of it
+  (a move keeps the record's time, so it is read from the record's history, which notes the
+  project it came from); when a read fails it counts as changed
+  (`Store.ProjectChangedSince`). Deleted
   records and removed links leave no trace in the file, so those are not seen; neither is a
   move whose history entry was pruned (50 are kept per record). When the project changed,
   the same text opens with one more line:
@@ -1181,15 +1182,17 @@ kept in `ui.json`, proves that a request comes from the troy command line of the
 carries a sign-in code that works once and expires after ten minutes, because an address ends
 up in the browser's command line and history. The server trades the code for a new secret for
 that browser and redirects to `/#s=<secret>`: a fragment is never sent to a server, and the
-app takes the secret out of the address at once and keeps it in `localStorage`. That storage
-belongs to the server's origin, port included: every tab and window of that browser at that
-address is signed in (a link opened in a new tab, a copied link, a bookmark), and pages of
-other ports or sites cannot read it. A secret left from an earlier run is harmless, since the
-server keeps its secrets in memory only; a page that is refused shows how to open Troy again
-and comes back by itself when another tab signs in. The app sends the secret as
-`Authorization: Bearer`. No cookie is used, because a browser sends the cookies of 127.0.0.1
-to every server there, whatever its port. Every `/api/` request needs a browser's secret or
-the run secret. A
+app takes the secret out of the address at once, and keeps it in `localStorage` once the
+server has accepted a request made with it (a made-up secret in a link therefore never
+replaces a good one). That storage belongs to the server's origin, port included: every tab
+and window of that browser at that address is signed in (a link opened in a new tab, a copied
+link) while that server runs, and pages of other ports or sites cannot read it. A secret left
+from an earlier run is harmless: the server keeps its secrets in memory only, and the next
+run has a free port of its own unless `--port` names one. A page that is refused shows how
+to open Troy again and comes back by itself when another tab signs in. The app sends the
+secret as `Authorization: Bearer`. No cookie is used, because a browser sends the cookies of
+127.0.0.1 to every server there, whatever its port. Every `/api/` request needs a browser's
+secret or the run secret. A
 request that a browser says comes from another origin is refused, writes also need the header
 `X-Troy: 1`, which a form or a link cannot set, and preflights are refused without CORS
 headers, so a page of another site can neither read nor write. The app's pages carry a

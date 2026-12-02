@@ -64,8 +64,9 @@ token:
 
 These are estimates from text sizes, not measurements of real sessions, and the round trips of
 the 0.3 row assume that agents do batch their saves. The point is the shape: most of the cost
-is round trips, then the fixed block. The fixed block shrank by a fifth; the round trips are
-where the design can save the most, and only use will show whether it does.
+is round trips, then the fixed block. The instructions and the definitions loaded up front
+shrank by a fifth (the measured table below); the round trips are where the design can save
+the most, and only use will show whether it does.
 
 **Break-even.** Under the same assumptions, and taking one exploration round trip (a file
 read, a search) as a 2,000-token result, the 0.2 design has to spare the agent about 7 to 11

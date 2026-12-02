@@ -1,7 +1,8 @@
 // The request layer: how a page gets its secret out of the address, keeps it in localStorage
-// for every tab of the browser, signs every request in with it (Authorization: Bearer), how a
-// 401 signs the page out without destroying a newer sign-in of another tab, and how a sign-in
-// in another tab brings a signed-out page back. The server is a stub; no browser is needed.
+// for every tab of the browser once the server has accepted it, signs every request in with
+// it (Authorization: Bearer), how a 401 signs the page out without destroying the sign-in of
+// another tab, and how a sign-in in another tab brings a signed-out page back. The server is
+// a stub; no browser is needed.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -14,7 +15,7 @@ class FakeStorage {
   removeItem(key) { this.items.delete(key); }
 }
 
-/** Storage that refuses every access, as in a private window or with blocked site data. */
+/** Storage that refuses every access, as when site data is blocked or switched off. */
 const BROKEN = {
   getItem() { throw new Error('denied'); },
   setItem() { throw new Error('denied'); },
@@ -47,6 +48,8 @@ function fakeWindow(hash, { storage = new FakeStorage(), history = true } = {}) 
 
 const SECRET = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90';
 const NEWER = 'f0e1d2c3b4a5968778695a4b3c2d1e0ff0e1d2c3b4a5968778695a4b3c2d1e0f';
+/** Well formed, and no server ever issued it: what anyone can put behind #s= in a link. */
+const MADE_UP = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 
 // The app's own window, for api.js, which uses the global scope.
 const page = fakeWindow('');
@@ -63,41 +66,56 @@ globalThis.fetch = async (path, init = {}) => {
   return answer(path, init);
 };
 
-const { adoptSecret, secret, forgetSecret, signInHeaders, onSecretStored } = await import('../assets/js/session.js');
+const { adoptSecret, secret, confirmSecret, forgetSecret, signInHeaders, onSecretStored } = await import('../assets/js/session.js');
 const { api, onSignedOut, onSignedIn, isSignedOut, startSession, attachmentName, ApiError } = await import('../assets/js/api.js');
 
 const unauthorized = () => new Response(JSON.stringify({ error: { kind: 'unauthorized', message: 'This page is not signed in. Run "troy ui" to open Troy again.' } }), { status: 401 });
 
-/** Signs the app's page in with `value`, as the sign-in address does. */
+/** Opens the app's page at the sign-in address: the secret is the page's own, not proven yet. */
 function signIn(value = SECRET) {
   page.location.hash = `#s=${value}`;
   return startSession(page);
 }
 
+/** Signs the app's page in and lets the server accept one request, so the secret is stored. */
+async function signedIn(value = SECRET) {
+  signIn(value);
+  await api.get('/api/meta');
+  assert.equal(page.localStorage.getItem('troy.session'), value);
+  received = [];
+}
+
 test.beforeEach(() => {
   page.localStorage.items.clear();
-  forgetSecret(SECRET, page);
-  forgetSecret(NEWER, page);
+  for (const value of [SECRET, NEWER, MADE_UP]) forgetSecret(value, page);
   received = [];
   answer = () => new Response('{}', { status: 200 });
   onSignedOut(() => {});
   onSignedIn(() => {});
 });
 
-test('the secret moves from the fragment into localStorage and leaves the address', () => {
+test('the secret leaves the address at once and moves into localStorage when the server has accepted it', () => {
   const scope = fakeWindow(`#s=${SECRET}`);
   assert.equal(adoptSecret(scope), SECRET);
   assert.equal(scope.location.hash, '', 'the address no longer shows it');
   assert.deepEqual(scope.replaced, [{ state: { scroll: 0 }, address: '/' }], 'replaced in place, not pushed: history never keeps it');
-  assert.equal(scope.localStorage.getItem('troy.session'), SECRET);
-  assert.equal(secret(scope), SECRET);
+  assert.equal(secret(scope), SECRET, 'the page signs its own requests in with it');
+  assert.equal(scope.localStorage.getItem('troy.session'), null, 'not proven yet: the other tabs do not get it');
   assert.deepEqual(signInHeaders(secret(scope)), { Authorization: `Bearer ${SECRET}` });
   assert.deepEqual(signInHeaders(null), {});
+
+  confirmSecret(NEWER, scope);
+  assert.equal(scope.localStorage.getItem('troy.session'), null, 'an answer for another secret proves nothing');
+  confirmSecret(SECRET, scope);
+  assert.equal(scope.localStorage.getItem('troy.session'), SECRET);
+  assert.equal(secret(scope), SECRET);
 });
 
 test('every tab of the browser shares the secret: a reload, a new tab, a copied link', () => {
   const storage = new FakeStorage();
-  adoptSecret(fakeWindow(`#s=${SECRET}`, { storage }));
+  const first = fakeWindow(`#s=${SECRET}`, { storage });
+  adoptSecret(first);
+  confirmSecret(SECRET, first);
   const other = fakeWindow('#/p/3/now/r/12', { storage });
   assert.equal(adoptSecret(other), SECRET);
   assert.equal(other.location.hash, '#/p/3/now/r/12', 'an ordinary address is left alone');
@@ -121,18 +139,77 @@ test('without working storage the secret is kept in memory for this page, and th
   assert.equal(adoptSecret(scope), SECRET);
   assert.equal(scope.location.hash, '', 'location.hash is the fallback when replaceState refuses');
   assert.equal(secret(scope), SECRET);
+  confirmSecret(SECRET, scope);
+  assert.equal(secret(scope), SECRET, 'proven, and storage refused it: memory keeps it');
   assert.equal(forgetSecret(SECRET, scope), null);
   assert.equal(secret(scope), null);
 
   const missing = fakeWindow(`#s=${SECRET}`);
   Object.defineProperty(missing, 'localStorage', { get() { throw new Error('blocked'); } });
   assert.equal(adoptSecret(missing), SECRET, 'a localStorage that cannot even be reached');
+  confirmSecret(SECRET, missing);
+  assert.equal(secret(missing), SECRET);
   assert.equal(forgetSecret(SECRET, missing), null);
+
+  // What one page holds in memory is its own: another window knows nothing of it.
+  const one = fakeWindow(`#s=${SECRET}`, { storage: BROKEN });
+  adoptSecret(one);
+  assert.equal(secret(fakeWindow('', { storage: BROKEN })), null);
 });
 
-test('the secret is read from storage for each request, not kept from the start', async () => {
+test('a made-up secret in an address does not replace the one the other tabs are signed in with', async () => {
+  // In storage terms: the page that opened the made-up address uses it alone.
+  const storage = new FakeStorage();
+  const good = fakeWindow(`#s=${SECRET}`, { storage });
+  adoptSecret(good);
+  confirmSecret(SECRET, good);
+  const lured = fakeWindow(`#s=${MADE_UP}`, { storage });
+  assert.equal(adoptSecret(lured), MADE_UP);
+  assert.equal(storage.getItem('troy.session'), SECRET, 'the other tabs still read the good secret');
+  assert.equal(secret(good), SECRET);
+  assert.equal(forgetSecret(MADE_UP, lured), SECRET, 'refused: the page falls back on the stored one');
+  assert.equal(storage.getItem('troy.session'), SECRET);
+
+  // In the app: the page that was sent to the made-up address asks again with the stored secret.
+  await signedIn(SECRET);
+  const reasons = [];
+  onSignedOut((error) => reasons.push(error));
+  signIn(MADE_UP);
+  answer = (_path, init) => (init.headers.Authorization === `Bearer ${SECRET}` ? new Response('{"ok":true}', { status: 200 }) : unauthorized());
+  assert.deepEqual(await api.get('/api/now'), { ok: true });
+  assert.deepEqual(received.map((item) => item.headers.Authorization), [`Bearer ${MADE_UP}`, `Bearer ${SECRET}`]);
+  assert.equal(page.localStorage.getItem('troy.session'), SECRET);
+  assert.equal(reasons.length, 0);
+  assert.equal(isSignedOut(), false);
+});
+
+test('a made-up secret in a browser that is not signed in is simply refused', async () => {
+  const reasons = [];
+  onSignedOut((error) => reasons.push(error));
+  assert.equal(signIn(MADE_UP), true, 'it looks like a sign-in until the server answers');
+  answer = unauthorized;
+  await assert.rejects(api.get('/api/now'), (error) => error.kind === 'unauthorized');
+  assert.equal(received.length, 1);
+  assert.equal(reasons.length, 1);
+  assert.equal(secret(page), null);
+  assert.equal(page.localStorage.getItem('troy.session'), null);
+});
+
+test('only an answer that is not an error proves a secret', async () => {
+  signIn(SECRET);
+  answer = () => new Response(JSON.stringify({ error: { kind: 'notFound', message: 'No record #9.' } }), { status: 404 });
+  await assert.rejects(api.get('/api/records/9'), (error) => error.kind === 'notFound');
+  assert.equal(page.localStorage.getItem('troy.session'), null, 'an error says nothing certain about the secret');
+  answer = () => new Response('{}', { status: 200 });
+  await api.get('/api/now');
+  assert.equal(page.localStorage.getItem('troy.session'), SECRET);
+  assert.deepEqual(received.map((item) => item.headers.Authorization), [`Bearer ${SECRET}`, `Bearer ${SECRET}`]);
+});
+
+test('a proven secret is read from storage for each request, not kept from the start', async () => {
   signIn(SECRET);
   await api.get('/api/now');
+  assert.equal(page.localStorage.getItem('troy.session'), SECRET, 'the first answer stored it');
   page.localStorage.setItem('troy.session', NEWER); // another tab signed in
   await api.get('/api/now');
   page.localStorage.removeItem('troy.session'); // another tab was signed out
@@ -141,7 +218,7 @@ test('the secret is read from storage for each request, not kept from the start'
 });
 
 test('every request carries the Bearer header, X-Troy, and no cookie', async () => {
-  signIn();
+  await signedIn();
   await api.get('/api/now');
   await api.post('/api/projects', { name: 'Shop' });
   await api.patch('/api/records/3', { title: 'x' });
@@ -163,6 +240,7 @@ test('a page without a secret sends no Authorization header', async () => {
 
 test('a 401 for the stored secret removes it and signs the page out, once', async () => {
   assert.equal(signIn(), true);
+  await signedIn();
   const reasons = [];
   onSignedOut((error) => reasons.push(error));
   answer = unauthorized;
@@ -176,7 +254,7 @@ test('a 401 for the stored secret removes it and signs the page out, once', asyn
 });
 
 test('a 401 for an old secret keeps a newer stored one and retries once with it', async () => {
-  signIn(SECRET);
+  await signedIn(SECRET);
   const reasons = [];
   onSignedOut((error) => reasons.push(error));
   answer = (_path, init) => {
@@ -196,7 +274,7 @@ test('a 401 for an old secret keeps a newer stored one and retries once with it'
 });
 
 test('the retry with a newer secret happens once: a second 401 removes that one and signs out', async () => {
-  signIn(SECRET);
+  await signedIn(SECRET);
   const reasons = [];
   onSignedOut((error) => reasons.push(error));
   answer = (_path, init) => {
@@ -212,6 +290,7 @@ test('the retry with a newer secret happens once: a second 401 removes that one 
 test('forgetSecret removes only the secret it is given', () => {
   const scope = fakeWindow(`#s=${SECRET}`);
   adoptSecret(scope);
+  confirmSecret(SECRET, scope);
   scope.localStorage.setItem('troy.session', NEWER);
   assert.equal(forgetSecret(SECRET, scope), NEWER);
   assert.equal(scope.localStorage.getItem('troy.session'), NEWER);
@@ -220,7 +299,7 @@ test('forgetSecret removes only the secret it is given', () => {
 });
 
 test('a sign-in in another tab brings a signed-out page back', async () => {
-  signIn(SECRET);
+  await signedIn(SECRET);
   let back = 0;
   onSignedIn(() => { back += 1; });
   answer = unauthorized;
