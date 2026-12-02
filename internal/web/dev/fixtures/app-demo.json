@@ -1,0 +1,209 @@
+{
+  "comment": "The example project of Sources/TroyCore/DemoData.swift as data, in English and Korean, with made-up ages so the screens look alive. Record order decides the record numbers.",
+  "name": { "en": "Mango Notes (demo)", "ko": "망고 노트 (예시)" },
+  "summary": {
+    "en": "A note-taking app getting an offline mode. Example data: edit or delete it freely.",
+    "ko": "오프라인 모드를 만드는 노트 앱. 예시 데이터이니 자유롭게 고치거나 지우세요."
+  },
+  "paths": ["/Users/me/dev/mango"],
+  "age": "9d",
+  "records": [
+    {
+      "key": "offline", "kind": "task", "by": "claude-code/a3f", "created": "9d", "updated": "2d",
+      "title": { "en": "Ship offline mode", "ko": "오프라인 모드 출시" },
+      "body": {
+        "en": "Notes must stay editable with no network and sync when it returns.\n\nDone when a note edited on a plane shows up on the laptop after landing, with nothing lost.",
+        "ko": "네트워크가 없어도 노트를 고칠 수 있고, 연결되면 동기화되어야 한다.\n\n완료 조건: 비행기에서 고친 노트가 착륙 뒤 노트북에 빠짐없이 나타난다."
+      },
+      "tags": ["offline", "v2"]
+    },
+    {
+      "key": "benchmark", "kind": "note", "by": "codex/7c1", "created": "8d", "updated": "8d",
+      "title": { "en": "Benchmark: SQLite against one file per note", "ko": "벤치마크: SQLite 대 노트별 파일" },
+      "body": {
+        "en": "10,000 notes on an iPhone 13.\n\n| | open app | search |\n|---|---|---|\n| SQLite (WAL) | 180 ms | 12 ms |\n| JSON files | 2.4 s | 900 ms |",
+        "ko": "iPhone 13, 노트 10,000개.\n\n| | 앱 열기 | 검색 |\n|---|---|---|\n| SQLite (WAL) | 180 ms | 12 ms |\n| JSON 파일 | 2.4초 | 900 ms |"
+      },
+      "tags": ["storage", "benchmark"]
+    },
+    {
+      "key": "jsonFiles", "kind": "decision", "by": "app", "created": "9d", "updated": "9d",
+      "title": { "en": "Store each note as a JSON file", "ko": "노트마다 JSON 파일로 저장" },
+      "body": { "en": "Simple to inspect and to back up.", "ko": "들여다보기 쉽고 백업도 쉽다." },
+      "tags": ["storage"]
+    },
+    {
+      "key": "sqlite", "kind": "decision", "by": "claude-code/a3f", "created": "8d", "updated": "7d",
+      "title": { "en": "Use SQLite with WAL for local storage", "ko": "로컬 저장소는 SQLite WAL 사용" },
+      "body": {
+        "en": "One file, atomic writes, and full-text search for free. The benchmark settled it: opening the app is 13 times faster.",
+        "ko": "파일 하나, 원자적 쓰기, 전문 검색까지 덤으로 얻는다. 벤치마크가 결론을 냈다: 앱 열기가 13배 빠르다."
+      },
+      "tags": ["storage"],
+      "links": [
+        { "to": "benchmark", "relation": "derived_from" },
+        { "to": "jsonFiles", "relation": "supersedes", "note": { "en": "too slow at 10,000 notes", "ko": "노트 10,000개에서 너무 느림" } }
+      ]
+    },
+    {
+      "key": "pickDatabase", "kind": "task", "by": "codex/7c1", "created": "9d", "parent": "offline",
+      "title": { "en": "Pick the local database", "ko": "로컬 데이터베이스 선정" },
+      "tags": ["storage"],
+      "links": [{ "to": "sqlite", "relation": "relates_to" }],
+      "start": {
+        "status": "open",
+        "body": {
+          "en": "Compare SQLite with one JSON file per note at 10,000 notes.",
+          "ko": "노트 10,000개 기준으로 SQLite와 노트별 JSON 파일을 비교한다."
+        }
+      },
+      "steps": [
+        { "ago": "8.5d", "by": "codex/7c1", "patch": { "status": "doing" } },
+        { "ago": "7d", "by": "codex/7c1", "patch": {
+          "status": "done",
+          "body": { "en": "Outcome: SQLite with WAL. See the decision and the benchmark.", "ko": "결과: SQLite WAL. 결정과 벤치마크 참고." }
+        } }
+      ]
+    },
+    {
+      "key": "sync", "kind": "task", "by": "claude-code/a3f", "created": "6d", "parent": "offline", "claimed": "2h",
+      "tags": ["sync"], "paths": ["App/Sync"],
+      "links": [{ "to": "pickDatabase", "relation": "depends_on" }],
+      "title": { "en": "Sync engine", "ko": "동기화 엔진" },
+      "start": {
+        "status": "open",
+        "body": {
+          "en": "Every device writes to its own database first and exchanges changes later.\n\n- [ ] change log table\n- [ ] push and pull\n- [ ] retry with backoff",
+          "ko": "기기마다 자기 데이터베이스에 먼저 쓰고 변경분을 나중에 주고받는다.\n\n- [ ] 변경 기록 테이블\n- [ ] 올리기와 내려받기\n- [ ] 간격을 늘려 가며 재시도"
+        }
+      },
+      "steps": [
+        { "ago": "5d", "by": "claude-code/a3f", "patch": { "title": { "en": "Local-first sync engine", "ko": "로컬 우선 동기화 엔진" } } },
+        { "ago": "2h", "by": "claude-code/a3f", "patch": { "status": "doing" } },
+        { "ago": "50m", "by": "claude-code/a3f", "patch": {
+          "body": {
+            "en": "Every device writes to its own database first and exchanges changes later.\n\n- [x] change log table\n- [ ] push and pull\n- [ ] retry with backoff",
+            "ko": "기기마다 자기 데이터베이스에 먼저 쓰고 변경분을 나중에 주고받는다.\n\n- [x] 변경 기록 테이블\n- [ ] 올리기와 내려받기\n- [ ] 간격을 늘려 가며 재시도"
+          }
+        } }
+      ]
+    },
+    {
+      "key": "fieldWins", "kind": "decision", "by": "claude-code/a3f", "created": "5d", "updated": "5d",
+      "title": { "en": "Last writer wins per field, not per note", "ko": "노트 단위가 아니라 필드 단위로 마지막 쓰기 우선" },
+      "body": {
+        "en": "Two devices changing different fields of one note must both keep their change.",
+        "ko": "두 기기가 한 노트의 서로 다른 필드를 고쳤다면 둘 다 살아남아야 한다."
+      },
+      "tags": ["sync", "conflicts"]
+    },
+    {
+      "key": "askUser", "kind": "decision", "by": "codex/7c1", "created": "4d", "updated": "4d",
+      "title": { "en": "Keep both versions and ask the user", "ko": "두 버전을 모두 남기고 사용자에게 묻기" },
+      "body": { "en": "Never drop text silently; show a merge sheet.", "ko": "글을 말없이 버리지 않는다. 병합 화면을 띄운다." },
+      "tags": ["sync", "conflicts"],
+      "links": [
+        { "to": "fieldWins", "relation": "conflicts_with", "note": { "en": "pick one before the resolver is written", "ko": "충돌 해결기를 쓰기 전에 하나로 정해야 함" } }
+      ]
+    },
+    {
+      "key": "observation", "kind": "note", "by": "app", "created": "6d", "updated": "6d",
+      "title": {
+        "en": "People edit the same note on phone and laptop within minutes",
+        "ko": "사용자는 몇 분 간격으로 휴대폰과 노트북에서 같은 노트를 고친다"
+      },
+      "body": {
+        "en": "From 12 support threads in October. Conflicts are the normal case, not an edge case.",
+        "ko": "10월 고객 문의 12건에서 확인. 충돌은 예외가 아니라 일상이다."
+      },
+      "tags": ["research"],
+      "links": [{ "to": "fieldWins", "relation": "relates_to" }]
+    },
+    {
+      "key": "resolver", "kind": "task", "status": "doing", "by": "codex/7c1", "created": "4d", "claimed": "40m", "parent": "offline",
+      "title": { "en": "Resolve edits made offline on two devices", "ko": "두 기기에서 오프라인으로 고친 내용 병합" },
+      "body": { "en": "Needs the change log from the sync engine.", "ko": "동기화 엔진의 변경 기록이 필요하다." },
+      "tags": ["sync", "conflicts"], "paths": ["App/Sync/ConflictResolver.swift"],
+      "links": [
+        { "to": "sync", "relation": "depends_on" },
+        { "to": "askUser", "relation": "derived_from" },
+        { "to": "observation", "relation": "relates_to" }
+      ]
+    },
+    {
+      "key": "queue", "kind": "task", "by": "claude-code/a3f", "created": "4d", "updated": "4d", "parent": "offline",
+      "title": { "en": "Queue writes while offline", "ko": "오프라인 중 쓰기 대기열" },
+      "tags": ["sync"], "paths": ["App/Sync/WriteQueue.swift"],
+      "links": [{ "to": "sync", "relation": "depends_on" }]
+    },
+    {
+      "key": "indicator", "kind": "task", "by": "claude-code/a3f", "created": "3d", "updated": "3d", "parent": "offline",
+      "title": { "en": "Offline indicator in the toolbar", "ko": "툴바에 오프라인 표시" },
+      "body": {
+        "en": "A small cloud with a slash; tapping it explains what will sync.",
+        "ko": "빗금 친 작은 구름. 누르면 무엇이 동기화될지 알려 준다."
+      },
+      "tags": ["ui"], "paths": ["App/Toolbar"]
+    },
+    {
+      "key": "protocol", "kind": "result", "by": "claude-code/a3f", "created": "1d", "updated": "5h",
+      "title": { "en": "Sync protocol draft v1", "ko": "동기화 프로토콜 초안 v1" },
+      "body": {
+        "en": "```\nPUSH  since=<cursor>  changes=[…]\nPULL  since=<cursor>  -> changes, cursor\n```\nOpen question: how long does the server keep tombstones?",
+        "ko": "```\nPUSH  since=<cursor>  changes=[…]\nPULL  since=<cursor>  -> changes, cursor\n```\n남은 질문: 서버는 삭제 표식을 얼마나 오래 보관하는가?"
+      },
+      "tags": ["sync"],
+      "links": [{ "to": "sync", "relation": "derived_from" }]
+    },
+    {
+      "key": "search", "kind": "task", "by": "claude-code/a3f", "created": "3d", "updated": "3d",
+      "title": { "en": "Search across all notes", "ko": "노트 전체 검색" },
+      "tags": ["search"]
+    },
+    {
+      "key": "fts", "kind": "task", "by": "claude-code/a3f", "created": "3d", "updated": "2d", "parent": "search",
+      "title": { "en": "Index note bodies with FTS5", "ko": "FTS5로 노트 본문 색인" },
+      "tags": ["search", "storage"], "paths": ["App/Search"],
+      "links": [{ "to": "pickDatabase", "relation": "depends_on" }]
+    },
+    {
+      "key": "trigram", "kind": "note", "by": "codex/7c1", "created": "2d", "updated": "2d",
+      "title": { "en": "The trigram index misses two-character Korean words", "ko": "trigram 색인은 두 글자 한글 낱말을 놓친다" },
+      "body": {
+        "en": "결제, 검색 and 토큰 are all two characters. Fall back to LIKE for short terms.",
+        "ko": "결제, 검색, 토큰은 모두 두 글자다. 짧은 검색어는 LIKE로 처리한다."
+      },
+      "tags": ["search"],
+      "links": [{ "to": "fts", "relation": "relates_to" }]
+    },
+    {
+      "key": "reviewPrompt", "kind": "prompt", "by": "app", "created": "2d", "updated": "1d",
+      "title": { "en": "Review a sync change for data loss", "ko": "동기화 변경의 데이터 손실 점검" },
+      "body": {
+        "en": "Read the diff and list every path where a write made on one device can be lost or applied twice. For each, name the test that would catch it.",
+        "ko": "변경 내용을 읽고, 한 기기의 쓰기가 사라지거나 두 번 적용될 수 있는 경로를 모두 적어 줘. 경로마다 그것을 잡아낼 테스트를 알려 줘."
+      },
+      "tags": ["review"],
+      "links": [{ "to": "resolver", "relation": "relates_to" }]
+    },
+    {
+      "key": "icloud", "kind": "task", "by": "app", "created": "9d",
+      "title": { "en": "Sync through iCloud Drive", "ko": "iCloud Drive로 동기화" },
+      "tags": ["sync"],
+      "links": [{ "to": "sync", "relation": "relates_to" }],
+      "start": { "status": "open", "body": { "en": "", "ko": "" } },
+      "steps": [
+        { "ago": "6d", "by": "app", "patch": {
+          "status": "dropped",
+          "body": { "en": "Dropped: no way to merge two edits of the same file.", "ko": "중단: 같은 파일을 두 번 고친 것을 합칠 방법이 없다." }
+        } }
+      ]
+    },
+    {
+      "key": "ci", "kind": "task", "status": "done", "by": "codex/7c1", "created": "9d", "updated": "8d",
+      "title": { "en": "Set up CI", "ko": "CI 구성" },
+      "body": { "en": "Outcome: build and tests run on every push.", "ko": "결과: 푸시할 때마다 빌드와 테스트가 돈다." },
+      "tags": ["infra"]
+    }
+  ]
+}

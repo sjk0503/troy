@@ -29,11 +29,12 @@ jobs:
       - name: Toolchain
         run: go version
 
-      - name: Vet
-        run: go vet ./...
-
+      # Tests first: every package that builds reports its own result, also when another one is broken.
       - name: Test
         run: go test ./...
+
+      - name: Vet
+        run: go vet ./...
 
       - name: Web app tests
         run: node --test "internal/web/jstest/**/*.test.mjs"

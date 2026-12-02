@@ -51,7 +51,13 @@ func (diskFS) moveNew(spare, file string) error {
 
 func (diskFS) newSpare(spare string, data []byte, like string) (bool, error) {
 	if like != "" {
-		if err := unix.Clonefile(like, spare, unix.CLONE_NOFOLLOW|cloneACL); err == nil {
+		err := unix.Clonefile(like, spare, unix.CLONE_NOFOLLOW|cloneACL)
+		if errors.Is(err, unix.EINVAL) {
+			// A system that does not know CLONE_ACL: a plain clone carries the access list as
+			// one of the file's attributes.
+			err = unix.Clonefile(like, spare, unix.CLONE_NOFOLLOW)
+		}
+		if err == nil {
 			if overwrite(spare, data) == nil {
 				return true, nil
 			}
