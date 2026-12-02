@@ -60,6 +60,52 @@ jobs:
           "$bin" --db "$db" projects
           "$bin" --db "$db" doctor
 
+      # Starts the real server, signs in the way the browser does and reads the state.
+      - name: Web app smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin=build/troy
+          [ "$RUNNER_OS" = "Windows" ] && bin=build/troy.exe
+          db="$RUNNER_TEMP/troy-ui.db"
+          "$bin" --db "$db" demo
+          "$bin" --db "$db" ui --no-open --port 48733 > ui.log 2>&1 &
+          for attempt in $(seq 1 100); do grep -q "Troy is running at" ui.log && break; sleep 0.2; done
+          url="$(grep -o 'http://[^ ]*' ui.log | head -n 1)"
+          curl -fsS -c cookies.txt -o /dev/null "$url"
+          curl -fsS -b cookies.txt "http://127.0.0.1:48733/api/now" | grep -q '"doing"'
+          curl -fsS "http://127.0.0.1:48733/" | grep -q "<title>Troy</title>"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:48733/api/now)" = "401"
+          kill %1 || true
+
+      - name: Install script (macOS and Linux)
+        if: runner.os != 'Windows'
+        run: |
+          set -euo pipefail
+          export HOME="$RUNNER_TEMP/troy-home"
+          export PREFIX_BIN="$HOME/.local/bin"
+          mkdir -p "$HOME"
+          sh Scripts/install.sh build/troy
+          "$PREFIX_BIN/troy" version
+          sh Scripts/install.sh --uninstall
+          test ! -e "$PREFIX_BIN/troy"
+
+      - name: Install script (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "TroyInstall"
+          ./Scripts/install.ps1 -Source build/troy.exe -InstallDir $dir
+          & (Join-Path $dir "troy.exe") version
+          if ($LASTEXITCODE -ne 0) { throw "the installed troy.exe does not run" }
+          $shortcut = Join-Path ([Environment]::GetFolderPath("Programs")) "Troy.lnk"
+          if (-not (Test-Path -LiteralPath $shortcut)) { throw "no Start Menu shortcut" }
+          $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+          if ($userPath -notlike "*$dir*") { throw "the install folder is not on the user PATH" }
+          ./Scripts/install.ps1 -InstallDir $dir -Uninstall
+          if (Test-Path -LiteralPath (Join-Path $dir "troy.exe")) { throw "troy.exe is still there after uninstall" }
+          if (Test-Path -LiteralPath $shortcut) { throw "the shortcut is still there after uninstall" }
+
   dist:
     name: Cross-compile
     runs-on: ubuntu-latest
