@@ -240,7 +240,10 @@ func (s *System) guides(binary string, env map[string]string) []Guide {
 	snippet := func(key, entry string) string {
 		return "{\n  \"" + key + "\": {\n    \"troy\": " + entry + "\n  }\n}"
 	}
-	shell := func(argv []string) string { return shellLine(s.OS, argv) }
+	shell := func(argv []string) string {
+		line, _ := shellLine(s.OS, argv)
+		return line
+	}
 
 	claudeCode := []string{"claude", "mcp", "add", "--transport", "stdio", "--scope", "user", ServerName, "--", binary, "mcp"}
 	codex := []string{"codex", "mcp", "add", ServerName, "--", binary, "mcp"}
@@ -302,9 +305,10 @@ func escapeJSON(text string) string {
 
 // settled is the guide with its files where the client's own command will look for them.
 // Only a guide that points where this process would look is re-aimed; one that was built to
-// point elsewhere keeps its files. process is this process's environment, shell the one the
-// client's command sees (the login shell's, on macOS and Linux).
-func (s *System) settled(guide Guide, process, shell map[string]string) Guide {
+// point elsewhere keeps its files. process is this process's environment, shell gives the one
+// the client's command sees (the login shell's, on macOS and Linux); it is asked only for a
+// guide that has hooks and points where this process would look, as in the Swift version.
+func (s *System) settled(guide Guide, process map[string]string, shell func() map[string]string) Guide {
 	place := guide.Hooks
 	if place == nil {
 		return guide
@@ -324,7 +328,7 @@ func (s *System) settled(guide Guide, process, shell map[string]string) Guide {
 	if !ok || status != guide.StatusFile || hooks != place.File {
 		return guide
 	}
-	status, hooks, inline, _ := files(shell)
+	status, hooks, inline, _ := files(shell())
 	settled := guide
 	settled.StatusFile = status
 	settled.Hooks = &HooksPlace{File: hooks, InlineFile: inline, Note: place.Note, Exec: place.Exec}

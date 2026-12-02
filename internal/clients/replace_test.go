@@ -164,6 +164,9 @@ func TestReplaceTheReplacedFileBecomesTheBackupAndItsPermissionsCarryOver(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
+	// On Windows a FileInfo reads the file's identity by its path the first time SameFile asks;
+	// asked now, it is the identity of the file that is about to be replaced.
+	os.SameFile(before, before)
 	if _, err := s.Connect(jsonGuide(path, "mcpServers"), testBinary("bin")); err != nil {
 		t.Fatal(err)
 	}

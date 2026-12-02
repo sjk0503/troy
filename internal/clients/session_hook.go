@@ -314,7 +314,8 @@ func (r hookRules) execRunsTroy(command string, args any) bool {
 
 // execKind tells an exec-form hook (one with `args`) apart, on Windows only. Troy's own has the
 // keys type, command, args and timeout and nothing else, the full path of a troy binary, and
-// the arguments `context --quiet`, with `--db <path>` in front where Troy writes it.
+// the arguments `context --quiet` and nothing else. With `--db` it is the person's own, as the
+// string form with `--db` is: connecting never writes a database into the hook.
 func (r hookRules) execKind(hook map[string]any) (hookKind, bool) {
 	if _, has := hook["args"]; !has {
 		return hookKind{}, false
@@ -334,9 +335,7 @@ func (r hookRules) execKind(hook map[string]any) (hookKind, bool) {
 	if !ok || !isWindowsAbsolute(command) || !r.isTroy(command) {
 		return custom, true
 	}
-	plain := len(args) == 2 && args[0] == "context" && args[1] == "--quiet"
-	withDatabase := len(args) == 4 && args[0] == "--db" && args[1] != "" && args[2] == "context" && args[3] == "--quiet"
-	if !plain && !withDatabase {
+	if len(args) != 2 || args[0] != "context" || args[1] != "--quiet" {
 		return custom, true
 	}
 	return hookKind{tag: kindStandard, hook: Hook{Command: command, Args: args}}, true
@@ -684,7 +683,7 @@ func declaresHooksInline(toml string) bool {
 	}
 	table := "" // the table the current line belongs to; empty at the top of the file
 	text := ""  // the mark that ends the multi-line string the current line is in
-	for _, raw := range splitLines(toml) {
+	for _, raw := range splitLines(withoutMark(toml)) {
 		// What stands in a multi-line string is text, not a table or a key, whatever it looks like.
 		if text != "" {
 			if strings.Contains(raw, text) {
@@ -727,6 +726,10 @@ func declaresHooksInline(toml string) bool {
 	}
 	return false
 }
+
+// withoutMark is text without one byte order mark in front. A Windows editor may write one, and
+// it is not white space, so the first line would not be read for what it is.
+func withoutMark(text string) string { return strings.TrimPrefix(text, "\uFEFF") }
 
 // splitLines splits text at every newline character Swift's Character.isNewline knows, with
 // "\r\n" as one, and drops empty lines, as `split(whereSeparator: \.isNewline)` does.

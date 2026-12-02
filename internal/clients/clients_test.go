@@ -283,19 +283,19 @@ func TestClientsTheHookGoesToTheProfileTheClientsCommandUses(t *testing.T) {
 	mac := &System{OS: "darwin", Home: "/Users/me"}
 	shell := map[string]string{"CLAUDE_CONFIG_DIR": "/work/claude", "CODEX_HOME": "/work/codex"}
 	guides := mac.guides("/x/troy", map[string]string{})
-	claude := mac.settled(guides[0], map[string]string{}, shell)
+	claude := mac.settled(guides[0], map[string]string{}, func() map[string]string { return shell })
 	if claude.StatusFile != "/work/claude/.claude.json" || claude.Hooks.File != "/work/claude/settings.json" {
 		t.Errorf("Claude Code %s %+v", claude.StatusFile, claude.Hooks)
 	}
 	if claude.Hooks.Note != guides[0].Hooks.Note || claude.Manual != guides[0].Manual {
 		t.Error("note or manual changed")
 	}
-	codex := mac.settled(guides[1], map[string]string{}, shell)
+	codex := mac.settled(guides[1], map[string]string{}, func() map[string]string { return shell })
 	if codex.StatusFile != "/work/codex/config.toml" || codex.Hooks.File != "/work/codex/hooks.json" || codex.Hooks.InlineFile != "/work/codex/config.toml" {
 		t.Errorf("Codex %s %+v", codex.StatusFile, codex.Hooks)
 	}
 	// Nothing to learn from the shell: as it was.
-	if same := mac.settled(guides[0], map[string]string{}, map[string]string{}); same.StatusFile != guides[0].StatusFile || *same.Hooks != *guides[0].Hooks {
+	if same := mac.settled(guides[0], map[string]string{}, func() map[string]string { return map[string]string{} }); same.StatusFile != guides[0].StatusFile || *same.Hooks != *guides[0].Hooks {
 		t.Error("changed without a reason")
 	}
 	// A guide that was built to point somewhere else keeps its files, as does a client without hooks.
@@ -303,10 +303,10 @@ func TestClientsTheHookGoesToTheProfileTheClientsCommandUses(t *testing.T) {
 	place := *elsewhere.Hooks
 	place.File = "/tmp/elsewhere/settings.json"
 	elsewhere.Hooks = &place
-	if kept := mac.settled(elsewhere, map[string]string{}, shell); kept.Hooks.File != "/tmp/elsewhere/settings.json" || kept.StatusFile != guides[0].StatusFile {
+	if kept := mac.settled(elsewhere, map[string]string{}, func() map[string]string { return shell }); kept.Hooks.File != "/tmp/elsewhere/settings.json" || kept.StatusFile != guides[0].StatusFile {
 		t.Error("a guide pointing elsewhere was re-aimed")
 	}
-	if kept := mac.settled(guides[2], map[string]string{}, shell); kept.StatusFile != guides[2].StatusFile {
+	if kept := mac.settled(guides[2], map[string]string{}, func() map[string]string { return shell }); kept.StatusFile != guides[2].StatusFile {
 		t.Error("Claude Desktop was re-aimed")
 	}
 }
@@ -331,14 +331,15 @@ func TestClientsTheRegisteredCommandIsReadFromEitherKindOfSettingsFile(t *testin
 		t.Error("missing file")
 	}
 	// A Windows path as a TOML basic string and as a literal string (not in the Swift tests).
-	windows := &System{OS: "windows", Home: s.Home}
-	writeText(t, toml, "[mcp_servers.troy]\ncommand = \"C:\\\\Program Files\\\\Troy\\\\troy.exe\"\n")
-	if command, ok := windows.registeredCommand(codex); !ok || command != `C:\Program Files\Troy\troy.exe` {
+	windows := &System{OS: "windows", Home: `C:\Users\me`}
+	if command, ok := registeredInTOML("windows", "[mcp_servers.troy]\ncommand = \"C:\\\\Program Files\\\\Troy\\\\troy.exe\"\n"); !ok || command != `C:\Program Files\Troy\troy.exe` {
 		t.Errorf("basic string: %q", command)
 	}
-	writeText(t, toml, "[mcp_servers.troy]\ncommand = 'C:\\Program Files\\Troy\\troy.exe'\n")
-	if command, ok := windows.registeredCommand(codex); !ok || command != `C:\Program Files\Troy\troy.exe` {
+	if command, ok := registeredInTOML("windows", "[mcp_servers.troy]\ncommand = 'C:\\Program Files\\Troy\\troy.exe'\n"); !ok || command != `C:\Program Files\Troy\troy.exe` {
 		t.Errorf("literal string: %q", command)
+	}
+	if _, ok := registeredInTOML("darwin", "[mcp_servers.troy]\ncommand = '/x/troy'\n"); ok {
+		t.Error("a literal string on macOS (the Swift version reads none)")
 	}
 	if !windows.sameBinary(`c:/program files/troy/TROY.EXE`, `C:\Program Files\Troy\troy.exe`) || s.OS != "windows" && s.sameBinary("/X/troy", "/x/troy") {
 		t.Error("sameBinary")

@@ -15,7 +15,7 @@ func windowsSystem() *System {
 	return &System{OS: "windows", Home: `C:\Users\me`, Env: map[string]string{
 		"APPDATA": `C:\Users\me\AppData\Roaming`, "LOCALAPPDATA": `C:\Users\me\AppData\Local`,
 		"ProgramFiles": `C:\Program Files`,
-	}, prober: fakeProbe{}}
+	}, prober: fakeProbe{}, shortNames: func(string) string { return "" }}
 }
 
 // fakeProbe answers what is on a made-up disk.
@@ -122,11 +122,12 @@ func TestPlatformGuidesPerSystem(t *testing.T) {
 	if strings.Join(ids, ",") != "claude-code,codex,claude-desktop,cursor,vscode,gemini" {
 		t.Errorf("ids %v", ids)
 	}
-	// What to type by hand is for PowerShell there: `--` quoted, a path with spaces in single quotes.
-	if guides[0].Manual != `claude mcp add --transport stdio --scope user troy '--' C:\Users\me\AppData\Local\Programs\Troy\troy.exe mcp` {
+	// What to type by hand reads the same in PowerShell and Command Prompt: double quotes,
+	// `--` quoted for PowerShell's sake.
+	if guides[0].Manual != `claude mcp add --transport stdio --scope user troy "--" C:\Users\me\AppData\Local\Programs\Troy\troy.exe mcp` {
 		t.Errorf("Claude Code manual %q", guides[0].Manual)
 	}
-	if got := windows.Guides(`C:\Program Files\Troy\troy.exe`)[1].Manual; got != `codex mcp add troy '--' 'C:\Program Files\Troy\troy.exe' mcp` {
+	if got := windows.Guides(`C:\Program Files\Troy\troy.exe`)[1].Manual; got != `codex mcp add troy "--" "C:\Program Files\Troy\troy.exe" mcp` {
 		t.Errorf("Codex manual %q", got)
 	}
 	// VS Code's file is edited on Windows; its entry gets the type VS Code expects.
@@ -234,7 +235,6 @@ func TestPlatformWindowsHookRecognition(t *testing.T) {
 		`{ "type": "command", "command": "troy context --quiet", "timeout": 10 }`,
 		`{ "type": "command", "command": "C:/Users/me/bin/Troy-1.2.EXE context --quiet", "timeout": 10 }`,
 		`{ "type": "command", "command": "C:\\Program Files\\Troy\\troy.exe", "args": ["context", "--quiet"], "timeout": 10 }`,
-		`{ "type": "command", "command": "C:\\Program Files\\Troy\\troy.exe", "args": ["--db", "D:\\team.db", "context", "--quiet"], "timeout": 10 }`,
 	}
 	for _, hook := range standard {
 		if windowsRules.kind(group(hook)).tag != kindStandard {
@@ -249,7 +249,8 @@ func TestPlatformWindowsHookRecognition(t *testing.T) {
 		`{ "type": "command", "command": "C:/Users/me/bin/troy.exe context --quiet", "timeout": 60 }`,
 		`{ "type": "command", "command": "./troy.exe context --quiet", "timeout": 10 }`,
 		`{ "type": "command", "command": "& \"C:/Program Files/Troy/troy.exe\" context --quiet", "timeout": 10 }`,
-		// Exec forms Troy does not write.
+		// Exec forms Troy does not write. Another database is the person's own, as in the string form.
+		`{ "type": "command", "command": "C:\\Program Files\\Troy\\troy.exe", "args": ["--db", "D:\\team.db", "context", "--quiet"], "timeout": 10 }`,
 		`{ "type": "command", "command": "C:\\Troy\\troy.exe", "args": ["context", "--quiet", "--max-chars", "900"], "timeout": 10 }`,
 		`{ "type": "command", "command": "C:\\Troy\\troy.exe", "args": ["context", "--quiet"] }`,
 		`{ "type": "command", "command": "C:\\Troy\\troy.exe", "args": ["context", "--quiet"], "timeout": 10, "shell": "bash" }`,
@@ -309,14 +310,26 @@ func TestPlatformWindowsHookIsNotRewrittenWhenItIsAlreadyRight(t *testing.T) {
 
 func TestPlatformQuotingForPowerShellAndBatchFiles(t *testing.T) {
 	cases := map[string]string{
-		"mcp": "mcp", "--": "'--'", "--scope": "--scope", `C:\x\troy.exe`: `C:\x\troy.exe`,
-		`C:\Program Files\troy.exe`: `'C:\Program Files\troy.exe'`, "it's": "'it''s'", "": "''", "@x": "'@x'",
-		`{"a":1}`: `'{"a":1}'`, "a;b": "'a;b'", "$HOME": "'$HOME'",
+		"mcp": "mcp", "--": `"--"`, "--scope": "--scope", `C:\x\troy.exe`: `C:\x\troy.exe`,
+		`C:\Program Files\troy.exe`: `"C:\Program Files\troy.exe"`, "it's": `"it's"`, "": `""`, "@x": `"@x"`,
+		"a;b": `"a;b"`, `C:\dir\`: `C:\dir\`,
 	}
 	for word, want := range cases {
-		if got := quotePowerShell(word); got != want {
-			t.Errorf("quotePowerShell(%q) = %q, want %q", word, got, want)
+		if got, only := quoteWindows(word); got != want || only {
+			t.Errorf("quoteWindows(%q) = %q %v, want %q", word, got, only, want)
 		}
+	}
+	// What only PowerShell reads in single quotes, and the message then says so.
+	for word, want := range map[string]string{"$HOME": "'$HOME'", `{"a":1}`: `'{"a":1}'`, "100%": "'100%'", `C:\my dir\`: `'C:\my dir\'`, "it's $x": "'it''s $x'"} {
+		if got, only := quoteWindows(word); got != want || !only {
+			t.Errorf("quoteWindows(%q) = %q %v, want %q for PowerShell", word, got, only, want)
+		}
+	}
+	if got := byHand("windows", []string{"code", "--add-mcp", `{"a":1}`}); got != "run this yourself in PowerShell:\ncode --add-mcp '{\"a\":1}'" {
+		t.Errorf("byHand %q", got)
+	}
+	if got := byHand("windows", []string{"codex", "mcp", "add", "troy", "--", `C:\Program Files\troy.exe`}); got != "run this yourself:\ncodex mcp add troy \"--\" \"C:\\Program Files\\troy.exe\"" {
+		t.Errorf("byHand %q", got)
 	}
 	line, err := batchCommandLine(`C:\Users\me\AppData\Roaming\npm\claude.cmd`, []string{"mcp", "add", "--", `C:\Program Files (x86)\Troy\troy.exe`, `C:\dir\`, "a&b"})
 	want := `/d /v:off /s /c ""C:\Users\me\AppData\Roaming\npm\claude.cmd" "mcp" "add" "--" "C:\Program Files (x86)\Troy\troy.exe" "C:\dir\\" "a&b""`

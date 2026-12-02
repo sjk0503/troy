@@ -20,6 +20,9 @@ const (
 	opExist
 	// The volume cannot do this in one step (ENOTSUP, EINVAL from renameat2, ...).
 	opUnsupported
+	// The exchange happened only in part (Windows, where it takes two steps): the error says
+	// where the content that came out of the file is. Nothing is to be removed or compared.
+	opStranded
 )
 
 type opError struct {
@@ -205,6 +208,9 @@ func replaceFile(fs replaceFS, file string, data, expected []byte, existed bool,
 
 	for round := 0; round < 6; round++ {
 		if err := fs.exchange(file, spare, strict); err != nil {
+			if kindOf(err) == opStranded {
+				return steppedBack(shown+" was not edited to the end: "+err.Error()+".", unseen, spareTroysVersion)
+			}
 			if round > 0 {
 				// The client's newest save is in the spare file and could not go back in place.
 				return steppedBack(shown+" changed while Troy was editing it and could not be restored ("+reason(err)+").",
@@ -270,4 +276,57 @@ func replaceByRename(fs replaceFS, file string, data, expected []byte, existed b
 		return failure(shown + " could not be written: " + reason(err) + ".")
 	}
 	return nil
+}
+
+// twoStepExchange is the exchange where the system has none (Windows): replace puts spare's
+// content in place of file and leaves file's old content under backup, and move then gives the
+// backup the spare's name. Afterwards file and spare have traded contents, as after renamex_np
+// with RENAME_SWAP, but in two steps, with an instant between them in which the old content
+// has neither name. A rename that fails for a moment (another program has the file open) is
+// tried again. When the second step cannot be done the exchange has still happened, so the
+// error is opStranded and names the file that holds what came out.
+type twoStepExchange struct {
+	replace   func(file, spare, backup string) error
+	move      func(from, to string) error
+	retryable func(error) bool
+	pause     func()
+}
+
+// stepsTried is how often a rename is tried before it is given up.
+const stepsTried = 20
+
+func (t twoStepExchange) exchange(file, spare string) error {
+	// A name of the spare's length: the spare's name ends in "-0".
+	backup := spare[:len(spare)-1] + "x"
+	if err := t.replace(file, spare, backup); err != nil {
+		return err
+	}
+	var err error
+	for attempt := 0; attempt < stepsTried; attempt++ {
+		if err = t.move(backup, spare); err == nil {
+			return nil
+		}
+		if !t.retryable(err) {
+			break
+		}
+		t.pause()
+	}
+	return &opError{kind: opStranded, err: errors.New("Troy's version is in place, and what was in its place is kept as " + backup + " (" + reason(err) + ")")}
+}
+
+// putBack moves the old content back to the file's name after a replacement that stopped
+// half way (ERROR_UNABLE_TO_MOVE_REPLACEMENT_2: nothing is at the file's name). When that
+// fails too the error says where the content is.
+func (t twoStepExchange) putBack(backup, file string, cause error) error {
+	var err error
+	for attempt := 0; attempt < stepsTried; attempt++ {
+		if err = t.move(backup, file); err == nil {
+			return &opError{kind: opOther, err: cause}
+		}
+		if !t.retryable(err) {
+			break
+		}
+		t.pause()
+	}
+	return &opError{kind: opStranded, err: errors.New("nothing is at its name now; its content is kept as " + backup + " (" + reason(err) + ")")}
 }

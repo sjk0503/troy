@@ -36,14 +36,18 @@ func (s *System) parent(path string) string {
 // command line tool is found, or it has a settings folder of its own.
 func (s *System) IsInstalled(guide Guide) bool {
 	for _, app := range guide.AppPaths {
-		if fileExists(s.expand(app)) {
+		if path, err := s.place(app); err == nil && fileExists(path) {
 			return true
 		}
 	}
 	if guide.Method.Kind == ByCommand && len(guide.Method.Argv) > 0 && s.Locate(guide.Method.Argv[0]) != "" {
 		return true
 	}
-	folder := s.parent(s.expand(guide.StatusFile))
+	status, err := s.place(guide.StatusFile)
+	if err != nil {
+		return false
+	}
+	folder := s.parent(status)
 	// A settings folder directly under the home folder (~/.codex, ~/.cursor) means the client ran here.
 	return !s.sameFile(folder, s.Home) && fileExists(folder)
 }
@@ -51,7 +55,10 @@ func (s *System) IsInstalled(guide Guide) bool {
 // IsConnected reports whether the client already has a server named "troy". known is false
 // when the file is there and cannot be read as expected.
 func (s *System) IsConnected(guide Guide) (connected, known bool) {
-	path := s.expand(guide.StatusFile)
+	path, err := s.place(guide.StatusFile)
+	if err != nil {
+		return false, false
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		// No file: not connected. A file that is there and cannot be read: not known.
@@ -61,7 +68,7 @@ func (s *System) IsConnected(guide Guide) (connected, known bool) {
 		return false, true
 	}
 	if guide.StatusKey == "" {
-		for _, line := range splitLines(string(data)) {
+		for _, line := range splitLines(withoutMark(string(data))) {
 			if isServerHeader(line) {
 				return true, true
 			}
@@ -92,7 +99,11 @@ func isServerHeader(line string) bool {
 // registeredCommand is the command the client has registered under the server's name, and
 // whether it could be told.
 func (s *System) registeredCommand(guide Guide) (string, bool) {
-	data, err := os.ReadFile(s.expand(guide.StatusFile))
+	path, err := s.place(guide.StatusFile)
+	if err != nil {
+		return "", false
+	}
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return "", false
 	}
@@ -103,8 +114,13 @@ func (s *System) registeredCommand(guide Guide) (string, bool) {
 		command, ok := entry["command"].(string)
 		return command, ok
 	}
+	return registeredInTOML(s.OS, string(data))
+}
+
+// registeredInTOML is the command of the server's table in a Codex config.toml.
+func registeredInTOML(goos, text string) (string, bool) {
 	inside := false
-	for _, raw := range splitLines(string(data)) {
+	for _, raw := range splitLines(withoutMark(text)) {
 		line := trimHorizontal(raw)
 		if strings.HasPrefix(line, "[") {
 			inside = isServerHeader(line)
@@ -120,7 +136,7 @@ func (s *System) registeredCommand(guide Guide) (string, bool) {
 				return list[0], true
 			}
 			// A literal string, which a Windows path may be written as: no escapes in it.
-			if s.OS == "windows" && len(value) >= 2 && strings.HasPrefix(value, "'") && strings.HasSuffix(value, "'") && !strings.HasPrefix(value, "'''") {
+			if goos == "windows" && len(value) >= 2 && strings.HasPrefix(value, "'") && strings.HasSuffix(value, "'") && !strings.HasPrefix(value, "'''") {
 				return value[1 : len(value)-1], true
 			}
 			return "", false
@@ -142,7 +158,7 @@ func (s *System) sameBinary(registered, binary string) bool {
 // file is rewritten with the entry merged in; the previous file is kept next to it with the
 // extension `troy-backup`. For a client with hooks it also adds the session-start hook.
 func (s *System) Connect(guide Guide, binary string) (string, error) {
-	guide = s.settled(guide, s.Env, s.clientEnvironment())
+	guide = s.settled(guide, s.Env, s.clientEnvironment)
 	switch guide.Method.Kind {
 	case ByCommand:
 		text := guide.Name + ": registered the server \"" + ServerName + "\"."
@@ -162,7 +178,11 @@ func (s *System) Connect(guide Guide, binary string) (string, error) {
 		return text + s.hookAdded(guide, binary), nil
 	default:
 		path, key := guide.Method.Path, guide.Method.Key
-		err := s.edit(s.expand(path), path, guide, func(root map[string]any) error {
+		file, err := s.place(path)
+		if err != nil {
+			return "", err
+		}
+		err = s.edit(file, path, guide, func(root map[string]any) error {
 			servers := map[string]any{}
 			if existing, has := root[key]; has {
 				// A list, or anything else that is not a name-to-server table, is a format Troy does not know.
@@ -198,7 +218,7 @@ func (s *System) Connect(guide Guide, binary string) (string, error) {
 // Disconnect removes the registration, and the session-start hook Troy wrote, and returns a
 // one-line description of what was done.
 func (s *System) Disconnect(guide Guide) (string, error) {
-	guide = s.settled(guide, s.Env, s.clientEnvironment())
+	guide = s.settled(guide, s.Env, s.clientEnvironment)
 	if guide.RemoveArgv != nil {
 		if err := s.run(guide.RemoveArgv); err != nil {
 			// The server is gone already, as after a removal that stopped half way: the hook
@@ -223,10 +243,14 @@ func (s *System) Disconnect(guide Guide) (string, error) {
 		return "", failure("Remove the [mcp_servers." + ServerName + "] section from " + guide.StatusFile + " by hand.")
 	}
 	missing := failure(guide.Name + " has no server named \"" + ServerName + "\" in " + guide.StatusFile + ".")
-	if !fileExists(s.expand(guide.StatusFile)) {
+	status, err := s.place(guide.StatusFile)
+	if err != nil {
+		return "", err
+	}
+	if !fileExists(status) {
 		return "", missing
 	}
-	err := s.edit(s.expand(guide.StatusFile), guide.StatusFile, guide, func(root map[string]any) error {
+	err = s.edit(status, guide.StatusFile, guide, func(root map[string]any) error {
 		servers, ok := root[key].(map[string]any)
 		if !ok {
 			return missing
@@ -270,7 +294,11 @@ func (s *System) rules() hookRules { return hookRules{windows: s.OS == "windows"
 // meant to write (its Note may say something about the form).
 func (s *System) AddHook(place HooksPlace, binary string) (HookChange, Hook, error) {
 	if place.InlineFile != "" {
-		if settings, err := os.ReadFile(s.expand(place.InlineFile)); err == nil && declaresHooksInline(string(settings)) {
+		inline, err := s.place(place.InlineFile)
+		if err != nil {
+			return 0, Hook{}, err
+		}
+		if settings, err := os.ReadFile(inline); err == nil && declaresHooksInline(string(settings)) {
 			return 0, Hook{}, failure(place.InlineFile + " declares hooks itself, and a second place for them makes the client warn at every start. Add Troy's hook there by hand: `troy guide --hook` prints the command.")
 		}
 	}
@@ -356,7 +384,11 @@ func (s *System) HasHook(guide Guide) (has, known bool) {
 // hooksFile is the hooks file itself rather than a link to it, what it holds now, and that as
 // text (nil: no file).
 func (s *System) hooksFile(place HooksPlace) (string, []byte, *string, error) {
-	file := resolveLinks(s.expand(place.File))
+	expanded, err := s.place(place.File)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	file := resolveLinks(expanded)
 	before, err := os.ReadFile(file)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {

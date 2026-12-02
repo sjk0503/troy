@@ -2,19 +2,22 @@ package clients
 
 import (
 	"errors"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
 // Windows has no exchange of two files. ReplaceFileW puts the replacement file's content in
-// place of the replaced file in one step, keeps the replaced file's security descriptor,
+// place of the replaced file (Microsoft: it "combines several steps within a single function",
+// so it is not one step of the file system as renamex_np is), keeps the replaced file's security descriptor,
 // attributes and identity on the result, and leaves the replaced file's old content under a
 // backup name. exchange is ReplaceFileW followed by renaming that backup to the spare file's
 // name: afterwards the file holds what the spare held and the spare what the file held, which
 // is the state renamex_np with RENAME_SWAP leaves, so replaceFile's comparing and putting back
 // work unchanged. In strict mode ACL errors are not ignored: a security descriptor that cannot
-// be carried over makes ReplaceFileW fail and nothing is written.
+// be carried over makes ReplaceFileW fail and nothing is written. The exchange is therefore
+// two steps (twoStepExchange in replace.go), and what happens when the second fails is there.
 // Source: learn.microsoft.com/windows/win32/api/winbase/nf-winbase-replacefilew.
 
 var procReplaceFileW = windows.NewLazySystemDLL("kernel32.dll").NewProc("ReplaceFileW")
@@ -82,27 +85,38 @@ func classifyWindows(err error) error {
 	return &opError{kind: opOther, err: err}
 }
 
-func (diskFS) exchange(file, spare string, strict bool) error {
-	// A name of the spare's length for the backup ReplaceFileW leaves: the spare's name ends in "-0".
-	backup := spare[:len(spare)-1] + "x"
+func windowsSteps(strict bool) twoStepExchange {
 	flags := uint32(replaceFileIgnoreMergeErrors | replaceFileIgnoreACLErrors)
 	if strict {
 		flags = 0
 	}
-	if err := replaceFileW(file, spare, backup, flags); err != nil {
-		if errors.Is(err, errorUnableToMoveReplacement2) {
-			// The old file is under the backup name and nothing is at the file's: put it back.
-			_ = moveFile(backup, file, 0)
-		}
-		if errors.Is(err, errorUnableToRemoveReplaced) || errors.Is(err, errorUnableToMoveReplacement) || errors.Is(err, errorUnableToMoveReplacement2) {
-			return &opError{kind: opOther, err: err}
-		}
-		return classifyWindows(err)
+	var steps twoStepExchange
+	steps = twoStepExchange{
+		replace: func(file, spare, backup string) error {
+			err := replaceFileW(file, spare, backup, flags)
+			switch {
+			case err == nil:
+				return nil
+			case errors.Is(err, errorUnableToMoveReplacement2):
+				// The old file is under the backup name and nothing is at the file's: put it back.
+				return steps.putBack(backup, file, err)
+			case errors.Is(err, errorUnableToRemoveReplaced), errors.Is(err, errorUnableToMoveReplacement):
+				// Nothing changed.
+				return &opError{kind: opOther, err: err}
+			}
+			return classifyWindows(err)
+		},
+		move: func(from, to string) error { return moveFile(from, to, windows.MOVEFILE_REPLACE_EXISTING) },
+		retryable: func(err error) bool {
+			return errors.Is(err, windows.ERROR_ACCESS_DENIED) || errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_LOCK_VIOLATION)
+		},
+		pause: func() { time.Sleep(25 * time.Millisecond) },
 	}
-	if err := moveFile(backup, spare, windows.MOVEFILE_REPLACE_EXISTING); err != nil {
-		return &opError{kind: opOther, err: err}
-	}
-	return nil
+	return steps
+}
+
+func (diskFS) exchange(file, spare string, strict bool) error {
+	return windowsSteps(strict).exchange(file, spare)
 }
 
 func (diskFS) moveNew(spare, file string) error {

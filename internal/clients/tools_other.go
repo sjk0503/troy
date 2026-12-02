@@ -8,3 +8,6 @@ import "os/exec"
 func (s *System) batchCommand(line string) *exec.Cmd {
 	return exec.Command(s.comspec(), "/d", "/s", "/c", line)
 }
+
+// shortPathName exists on Windows only.
+func shortPathName(path string) string { return "" }

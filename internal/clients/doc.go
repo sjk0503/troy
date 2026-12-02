@@ -10,7 +10,7 @@
 //
 // Settings files are replaced so that a save by the client at the same moment is never lost:
 // the new file and the old one trade places in one step (renamex_np on macOS, renameat2 on
-// Linux, ReplaceFileW on Windows), what came out is compared with what was read, and a save
+// Linux; on Windows, which has no exchange, ReplaceFileW and a rename), what came out is compared with what was read, and a save
 // by the client in between is put back and reported. The previous file is kept as
 // `<name>.troy-backup`.
 package clients

@@ -2,6 +2,7 @@ package clients
 
 import (
 	"os"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -44,6 +45,8 @@ type System struct {
 	shellEnv  map[string]string
 	// prober replaces the file system for the lookups Files makes; nil means the disk.
 	prober prober
+	// shortNames replaces Windows' 8.3 short names (tests); nil means asking Windows.
+	shortNames func(string) string
 }
 
 var (
@@ -54,19 +57,39 @@ var (
 // Current is the System this process runs on, with its own environment and the login shell.
 func Current() *System {
 	currentOnce.Do(func() {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			home = ""
-		}
+		current = &System{OS: runtime.GOOS, Home: homeFolder(), LoginShell: runtime.GOOS != "windows"}
 		env := map[string]string{}
 		for _, pair := range os.Environ() {
 			if equals := strings.IndexByte(pair, '='); equals > 0 {
 				env[pair[:equals]] = pair[equals+1:]
 			}
 		}
-		current = &System{OS: runtime.GOOS, Home: home, Env: env, LoginShell: runtime.GOOS != "windows"}
+		current.Env = env
 	})
 	return current
+}
+
+// homeFolder is the person's home folder: $HOME (%USERPROFILE%), else the user database, as
+// NSHomeDirectory reads it. Empty when neither knows it; then no file under `~` is used.
+func homeFolder() string {
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return home
+	}
+	if account, err := user.Current(); err == nil && account.HomeDir != "" {
+		return account.HomeDir
+	}
+	return ""
+}
+
+// place is the file a path names, with `~` expanded. A path that is not absolute then (the
+// home folder is not known, or the path was relative) is refused: taken from the current
+// folder it would be another program's project settings.
+func (s *System) place(path string) (string, error) {
+	expanded := s.expand(path)
+	if !isAbsoluteOn(s.OS, expanded) {
+		return "", failure(path + " is not a full path (the home folder is not known), so Troy will not use it.")
+	}
+	return expanded, nil
 }
 
 // getenv is the value of an environment variable, or "".

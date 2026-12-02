@@ -36,6 +36,17 @@ func DefaultBinary() string {
 // an app started from Finder or a desktop launcher gets a short PATH. On macOS they are the
 // Swift version's list.
 func (s *System) extraFolders() []string {
+	var absolute []string
+	for _, folder := range s.usualFolders() {
+		// Without a home folder some are relative, and a tool is never taken from the current folder.
+		if isAbsoluteOn(s.OS, folder) {
+			absolute = append(absolute, folder)
+		}
+	}
+	return absolute
+}
+
+func (s *System) usualFolders() []string {
 	home := s.Home
 	switch s.OS {
 	case "windows":
@@ -254,10 +265,9 @@ func (s *System) run(argv []string) error {
 		return failure("Nothing to run.")
 	}
 	tool := argv[0]
-	manual := shellLine(s.OS, argv)
 	path := s.Locate(tool)
 	if path == "" {
-		return failure("The command \"" + tool + "\" was not found. Install it, or run this yourself:\n" + manual)
+		return failure("The command \"" + tool + "\" was not found. Install it, or " + byHand(s.OS, argv))
 	}
 	var cmd *exec.Cmd
 	switch {
@@ -269,11 +279,11 @@ func (s *System) run(argv []string) error {
 		case ".cmd", ".bat":
 			line, err := batchCommandLine(path, argv[1:])
 			if err != nil {
-				return failure("\"" + tool + "\" is a batch file (" + path + "), and these arguments cannot be passed to one safely. Run this yourself:\n" + manual)
+				return failure("\"" + tool + "\" is a batch file (" + path + "), and these arguments cannot be passed to one safely. R" + byHand(s.OS, argv)[1:])
 			}
 			cmd = s.batchCommand(line)
 		default:
-			return failure("\"" + tool + "\" (" + path + ") is not a program Troy can start. Run this yourself:\n" + manual)
+			return failure("\"" + tool + "\" (" + path + ") is not a program Troy can start. R" + byHand(s.OS, argv)[1:])
 		}
 	case s.LoginShell:
 		words := make([]string, len(argv))

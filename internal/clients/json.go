@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -19,11 +20,16 @@ import (
 var byteOrderMark = []byte{0xEF, 0xBB, 0xBF}
 
 // parseJSON reads one JSON document. A UTF-8 byte order mark in front is allowed, as
-// Foundation's JSONSerialization allows it; text that is not valid UTF-8 is refused, as there.
+// Foundation's JSONSerialization allows it; text that is not valid UTF-8 is refused, as there,
+// and so is a string that spells half of a surrogate pair (encoding/json would read it as
+// U+FFFD, and a file written back would then say something else).
 func parseJSON(data []byte) (any, error) {
 	data = bytes.TrimPrefix(data, byteOrderMark)
 	if !utf8.Valid(data) {
 		return nil, errors.New("not UTF-8")
+	}
+	if unpairedSurrogate(data) {
+		return nil, errors.New("half of a surrogate pair")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.UseNumber()
@@ -163,7 +169,7 @@ func writePretty(out *strings.Builder, value any, indent string) {
 		for key := range v {
 			keys = append(keys, key)
 		}
-		sort.Strings(keys)
+		sort.Slice(keys, func(i, j int) bool { return foundationLess(keys[i], keys[j]) })
 		out.WriteString("{\n")
 		for i, key := range keys {
 			if i > 0 {
@@ -269,3 +275,112 @@ func (s textStyle) apply(text string) []byte {
 	}
 	return []byte(text)
 }
+
+// unpairedSurrogate reports whether a string literal in a JSON text has a \uD800-\uDBFF escape
+// not followed directly by a \uDC00-\uDFFF escape, or a \uDC00-\uDFFF escape alone.
+func unpairedSurrogate(data []byte) bool {
+	escape := func(i int) (rune, bool) {
+		if i+6 > len(data) || data[i] != '\\' || data[i+1] != 'u' {
+			return 0, false
+		}
+		value, err := strconv.ParseUint(string(data[i+2:i+6]), 16, 32)
+		return rune(value), err == nil
+	}
+	inString := false
+	for i := 0; i < len(data); i++ {
+		c := data[i]
+		if !inString {
+			if c == '"' {
+				inString = true
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inString = false
+		case '\\':
+			r, ok := escape(i)
+			if !ok {
+				i++ // the escaped character
+				continue
+			}
+			switch {
+			case r >= 0xD800 && r <= 0xDBFF:
+				low, ok := escape(i + 6)
+				if !ok || low < 0xDC00 || low > 0xDFFF {
+					return true
+				}
+				i += 11
+			case r >= 0xDC00 && r <= 0xDFFF:
+				return true
+			default:
+				i += 5
+			}
+		}
+	}
+	return false
+}
+
+// foundationLess is the order JSONSerialization's sortedKeys gives keys: NSString's compare
+// with the options numeric, caseInsensitive and forcedOrdering (swift-corelibs-foundation
+// JSONSerialization.swift, and swift-foundation JSONWriter.swift for the framework build).
+// Letters compare without regard to case, a run of digits by its value, and keys that are
+// still equal then compare as they are spelled.
+func foundationLess(a, b string) bool {
+	if c := compareFolded(a, b); c != 0 {
+		return c < 0
+	}
+	return a < b
+}
+
+func compareFolded(a, b string) int {
+	x, y := []rune(a), []rune(b)
+	i, j := 0, 0
+	for i < len(x) && j < len(y) {
+		if isASCIIDigit(x[i]) && isASCIIDigit(y[j]) {
+			si := i
+			for i < len(x) && isASCIIDigit(x[i]) {
+				i++
+			}
+			sj := j
+			for j < len(y) && isASCIIDigit(y[j]) {
+				j++
+			}
+			n := strings.TrimLeft(string(x[si:i]), "0")
+			m := strings.TrimLeft(string(y[sj:j]), "0")
+			if len(n) != len(m) {
+				if len(n) < len(m) {
+					return -1
+				}
+				return 1
+			}
+			if n != m {
+				if n < m {
+					return -1
+				}
+				return 1
+			}
+			continue
+		}
+		p, q := foldRune(x[i]), foldRune(y[j])
+		if p != q {
+			if p < q {
+				return -1
+			}
+			return 1
+		}
+		i++
+		j++
+	}
+	switch {
+	case len(x)-i < len(y)-j:
+		return -1
+	case len(x)-i > len(y)-j:
+		return 1
+	}
+	return 0
+}
+
+func isASCIIDigit(r rune) bool { return r >= '0' && r <= '9' }
+
+func foldRune(r rune) rune { return unicode.ToLower(unicode.ToUpper(r)) }

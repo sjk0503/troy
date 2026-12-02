@@ -6,8 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"golang.org/x/sys/unix"
 )
 
 func runTool(t *testing.T, tool string, args ...string) string {
@@ -17,7 +15,8 @@ func runTool(t *testing.T, tool string, args ...string) string {
 }
 
 // An access rule set on the file itself goes to the file that replaces it (Swift
-// theFilesAccessRulesAreKept). Here the spare file is a clone, made with CLONE_ACL.
+// theFilesAccessRulesAreKept), and so does one the file inherited from a rule its folder no
+// longer has, while a rule the folder hands to new files does not reach the replacement.
 func TestReplaceDarwinTheFilesAccessRulesAreKept(t *testing.T) {
 	s := testSystem(t)
 	home := t.TempDir()
@@ -67,23 +66,16 @@ func TestReplaceDarwinTheFilesAccessRulesAreKept(t *testing.T) {
 	}
 }
 
-// The clone carries the file's extended attributes and a mode its owner may not write.
-func TestReplaceDarwinExtendedAttributesAndModeAreKept(t *testing.T) {
+// The spare is a new file, as in the Swift version: it takes the old file's mode, also one
+// its owner may not write.
+func TestReplaceDarwinModeIsKept(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "settings.json")
 	writeText(t, file, "old")
-	if err := unix.Setxattr(file, "com.example.note", []byte("kept"), 0); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.Chmod(file, 0o400); err != nil {
 		t.Fatal(err)
 	}
 	if err := replaceFile(diskFS{}, file, []byte("new"), []byte("old"), true, "f", true, nil); err != nil {
 		t.Fatal(err)
-	}
-	buffer := make([]byte, 16)
-	n, err := unix.Getxattr(file, "com.example.note", buffer)
-	if err != nil || string(buffer[:n]) != "kept" {
-		t.Errorf("attribute %q %v", buffer[:n], err)
 	}
 	if info, _ := os.Stat(file); info.Mode().Perm() != 0o400 {
 		t.Errorf("mode %v", info.Mode())
@@ -91,4 +83,47 @@ func TestReplaceDarwinExtendedAttributesAndModeAreKept(t *testing.T) {
 	if readText(t, file) != "new" {
 		t.Error("content")
 	}
+}
+
+// An entry the file inherited from its folder, whose rule the folder no longer has, stays:
+// the replacement has neither less nor more than the old file.
+func TestReplaceDarwinAnInheritedRuleStays(t *testing.T) {
+	s := testSystem(t)
+	home := t.TempDir()
+	runTool(t, "/bin/chmod", "+a", "everyone allow read,file_inherit", home)
+	file := filepath.Join(home, "hooks.json")
+	writeText(t, file, "{}")
+	runTool(t, "/bin/chmod", "-N", home)
+	before := runTool(t, "/bin/ls", "-le", file)
+	if !strings.Contains(before, "inherited allow read") {
+		t.Skip("this volume keeps no access lists: " + before)
+	}
+	if change, _, err := s.AddHook(HooksPlace{File: file}, testBinary("x")); err != nil || change != HookAdded {
+		t.Fatal(change, err)
+	}
+	after := runTool(t, "/bin/ls", "-le", file)
+	if !strings.Contains(after, "everyone inherited allow read") {
+		t.Errorf("the inherited rule is gone:\n%s", after)
+	}
+	list, err := readFilesec(file)
+	if err != nil || aclPart(list) == nil {
+		t.Errorf("getattrlist reads no list: %v", err)
+	}
+}
+
+// What JSONSerialization writes on this Mac with prettyPrinted, sortedKeys and
+// withoutEscapingSlashes, asked through JavaScript for Automation, is what prettyJSON writes.
+func TestDarwinFoundationWritesJSONLikePrettyJSON(t *testing.T) {
+	input := `{"Theme":"dark","mcpServers":{"server10":{},"server9":{"args":["mcp"],"command":"/x/troy"},"GitHub":{"env":{}},"filesystem":{"n":1.5},"A":true,"a":null},"list":[],"b":"/x\u00e9\n\t\u0001"}`
+	script := `ObjC.import('Foundation'); function run(argv) { var d = $(argv[0]).dataUsingEncoding($.NSUTF8StringEncoding); var o = $.NSJSONSerialization.JSONObjectWithDataOptionsError(d, 0, null); var out = $.NSJSONSerialization.dataWithJSONObjectOptionsError(o, 1 | 2 | 8, null); return $.NSString.alloc.initWithDataEncoding(out, $.NSUTF8StringEncoding).js; }`
+	output, err := exec.Command("/usr/bin/osascript", "-l", "JavaScript", "-e", script, input).Output()
+	if err != nil {
+		t.Skip("osascript:", err)
+	}
+	foundation := strings.TrimSuffix(string(output), "\n")
+	root, _ := parseObject([]byte(input))
+	if got := prettyJSON(root); got != foundation {
+		t.Errorf("Foundation writes\n%s\nprettyJSON writes\n%s", foundation, got)
+	}
+	t.Logf("Foundation:\n%s", foundation)
 }

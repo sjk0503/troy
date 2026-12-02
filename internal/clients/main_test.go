@@ -14,7 +14,8 @@ import (
 // The tests never run a real claude, codex, code or gemini. A fake tool is this test binary,
 // copied under the tool's name into a folder that is the only one on the test System's PATH.
 // Started with TROY_CLIENTS_FAKE_TOOL=1 it writes its arguments to TROY_CLIENTS_FAKE_LOG (one
-// JSON list per line) and exits with 0 when its name starts with "succeed", 1 otherwise.
+// JSON list per line) and exits with 0 when its name starts with "succeed" or is "troy" (a fake
+// troy for the hook commands), 1 otherwise.
 
 var fakeTools string
 
@@ -28,7 +29,7 @@ func TestMain(m *testing.M) {
 				_ = file.Close()
 			}
 		}
-		if strings.HasPrefix(name, "succeed") {
+		if strings.HasPrefix(name, "succeed") || name == "troy" {
 			os.Exit(0)
 		}
 		fmt.Fprintln(os.Stderr, "fake tool failed")
