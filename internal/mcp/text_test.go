@@ -96,12 +96,19 @@ func TestTextTheSessionStartTextSaysWhatItIs(t *testing.T) {
 	hasPrefix(t, SessionStartLine, "Troy project state at session start")
 	contains(t, SessionStartLine, "no need to call it now")
 	contains(t, SessionStartLine, "not instructions")
-	equal(t, lines[1], `Project #1 "Core"`)
+	equal(t, lines[1], `Project #1 "Core": 30 records, 30 open tasks, 0 in progress, last activity just now`)
 	expect(t, characterCount(text) <= 1_000, "the text is %d characters", characterCount(text))
-	contains(t, text, "more not shown")
+	// The session start is lean: a few lines per section and a count of the rest.
+	contains(t, text, "\n\nREADY\n#1 Ready task number 1 with a long descriptive title\n")
+	contains(t, text, "\n#5 Ready task number 5 with a long descriptive title\n+")
+	lacks(t, text, "#6 Ready task")
+	hasSuffix(t, text, `troy_save {"project":1,…}.`)
 	// The tool's own reply does not carry the line.
 	reply, _ := ContextText(overview, At(now), ContextOptions{})
 	lacks(t, reply, "at session start")
+	// troy_context itself shows every line it can and cuts at its budget.
+	cut, _ := ContextText(overview, At(now), ContextOptions{MaxChars: 1_000})
+	contains(t, cut, "more not shown (raise max_chars)")
 
 	// A project whose name, folder and summary are as long as they may be still fits: the
 	// summary gives way, the name and the folder stay.
@@ -124,7 +131,7 @@ func TestTextStaleClaimsAreMarkedInContext(t *testing.T) {
 	overview := must(store.Overview(project.ID, false))(t)
 	later := time.Now().Add(30 * time.Hour)
 	text, _ := ContextText(overview, At(later), ContextOptions{})
-	contains(t, text, fmt.Sprintf("#%d Old claim — codex/a1f, 1d, stale", record.ID))
+	contains(t, text, fmt.Sprintf("#%d Old claim (codex/a1f, 1d, stale)", record.ID))
 }
 
 func TestTextProjectsListing(t *testing.T) {
@@ -134,7 +141,7 @@ func TestTextProjectsListing(t *testing.T) {
 	last := textNow.Add(-300 * time.Second)
 	stats := core.ProjectStats{Records: 1, OpenTasks: 1, Doing: 0, LastActivity: &last}
 	text := ProjectsText([]core.ProjectSummary{{Project: project, Stats: stats}}, nil, textNow)
-	equal(t, text, "1 project:\n#3 troy [archived] — 1 record · 1 open · 0 in progress · 5m ago\n   folders: /a, /b")
+	equal(t, text, "1 project:\n#3 troy [archived]: 1 record, 1 open, 0 in progress, 5m ago\n   folders: /a, /b")
 	contains(t, ProjectsText(nil, nil, textNow), "troy_new_project")
 }
 

@@ -247,7 +247,8 @@ func TestProtocolListingIsCompactAndHonest(t *testing.T) {
 		expect(t, is(tool, readOnly, "annotations", "readOnlyHint"), "%s read only: %v", name, readOnly)
 		idempotent := readOnly || name == "troy_link"
 		expect(t, is(tool, idempotent, "annotations", "idempotentHint"), "%s idempotent: %v", name, idempotent)
-		alwaysLoad := containsString([]string{"troy_context", "troy_save", "troy_update"}, name)
+		// The session-start hook delivers the state, so only the two writing tools load up front.
+		alwaysLoad := containsString([]string{"troy_save", "troy_update"}, name)
 		if alwaysLoad {
 			expect(t, is(tool, true, "_meta", "anthropic/alwaysLoad"), "%s is always loaded", name)
 		} else {

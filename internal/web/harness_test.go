@@ -318,7 +318,7 @@ func wantKeys(t *testing.T, object map[string]any, names ...string) {
 var (
 	summaryKeys = []string{
 		"id", "projectId", "kind", "status", "title", "headline", "preview", "tags", "paths", "source",
-		"assignee", "claimedAt", "stale", "isSuperseded", "linkCount", "createdAt", "updatedAt",
+		"assignee", "claimedAt", "stale", "holder", "isSuperseded", "linkCount", "createdAt", "updatedAt",
 	}
 	recordKeys  = append(append([]string{}, summaryKeys...), "body", "rev")
 	projectKeys = []string{"id", "name", "summary", "paths", "status", "createdAt", "updatedAt"}

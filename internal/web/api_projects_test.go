@@ -319,9 +319,9 @@ func TestBriefIsWhatAnAgentIsShown(t *testing.T) {
 	if number(t, brief, "chars") != int64(utf8.RuneCountInString(text)) {
 		t.Errorf("chars %v, want %d (characters, not bytes)", brief["chars"], utf8.RuneCountInString(text))
 	}
-	// The rule of `troy stats`: 22 ASCII characters by four, 8 Korean ones by one and a half.
-	if number(t, brief, "tokens") != 11 {
-		t.Errorf("tokens %v, want 11", brief["tokens"])
+	// The one estimate (usage.EstimateTokens): 21 ASCII characters by 2.8, 8 Korean ones at 0.8.
+	if number(t, brief, "tokens") != 14 {
+		t.Errorf("tokens %v, want 14", brief["tokens"])
 	}
 
 	start := h.get(path + "?sessionStart=1").ok().object()
@@ -372,18 +372,20 @@ func TestBriefWithItsOwnTokenEstimateAndFailures(t *testing.T) {
 }
 
 func TestEstimateTokens(t *testing.T) {
+	// The one estimate Troy uses everywhere (usage.EstimateTokens): ASCII characters at 1/2.8
+	// token, every other code point at 0.8, rounded.
 	for text, want := range map[string]int{
-		"":                        0,
-		"abcd":                    1,
-		"abcdefgh":                2,
-		"ab":                      1, // half a token rounds up
-		"a":                       0,
-		"결제":                      1, // two characters by one and a half
-		"결제 웹훅 중복":                5, // six Korean characters (4) and two spaces (0.5)
-		strings.Repeat("a", 4000): 1000,
-		strings.Repeat("가", 3000): 2000,
-		"é":                      1, // one ASCII letter and a two-byte mark: 0.25 + 0.33 rounds to 1
-		"\U0001F469‍\U0001F4BB":   3,
+		"":                           0,
+		"abcd":                       1, // 1.43
+		"abcdefgh":                   3, // 2.86
+		"ab":                         1, // 0.71 rounds up
+		"a":                          0, // 0.36
+		"결제":                         2, // two characters at 0.8
+		"결제 웹훅 중복":                   6, // six Korean characters (4.8) and two spaces (0.71)
+		strings.Repeat("a", 4000):    1429,
+		strings.Repeat("가", 3000):    2400,
+		"e\u0301":                    1, // one ASCII letter and a combining mark: 0.36 + 0.8
+		"\U0001F469\u200d\U0001F4BB": 2, // three code points at 0.8
 	} {
 		if got := estimateTokens(text); got != want {
 			t.Errorf("estimateTokens(%q) = %d, want %d", text, got, want)

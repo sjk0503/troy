@@ -42,22 +42,22 @@ func TestCommandsFromAnEmptyDatabaseToAnExport(t *testing.T) {
 
 	listing := succeeded(t, db("projects"))
 	contains(t, listing, "3 projects:\n")
-	contains(t, listing, "#1 Shop Docs — 0 records · 0 open · 0 in progress\n   folders: "+linked+"\n")
-	contains(t, listing, "#2 Mango Notes (demo) — ")
+	contains(t, listing, "#1 Shop Docs: 0 records, 0 open, 0 in progress\n   folders: "+linked+"\n")
+	contains(t, listing, "#2 Mango Notes (demo): ")
 
 	state := succeeded(t, db("context", "--project", "2"))
-	expect(t, strings.HasPrefix(state, "Project #2 \"Mango Notes (demo)\"\n"), "the state of the demo project: %s", state)
+	expect(t, strings.HasPrefix(state, "Project #2 \"Mango Notes (demo)\": 19 records, "), "the state of the demo project: %s", state)
 	contains(t, state, "\nIN PROGRESS\n")
 	contains(t, state, "\nDECISIONS IN EFFECT\n")
 	expect(t, strings.HasSuffix(state, "Read bodies with troy_read {\"ids\":[…]}.\n"), "the last line: %s", state)
 	// By name, by folder, and cut to a budget.
 	expect(t, strings.HasPrefix(succeeded(t, db("context", "--project", "mango")), "Project #2 "), "a part of the name is enough for reading")
-	expect(t, strings.HasPrefix(succeeded(t, db("context", "--project", linked)), "Project #1 \"Shop Docs\" — "+linked+"\n"), "a folder names its project")
+	expect(t, strings.HasPrefix(succeeded(t, db("context", "--project", linked)), "Project #1 \"Shop Docs\": 0 records, 0 open tasks, 0 in progress, no activity yet\nFolders: "+linked+"\n"), "a folder names its project")
 	small := succeeded(t, db("context", "--project=2", "--max-chars=1000"))
 	expect(t, len([]rune(small)) <= 1001 && strings.Contains(small, "Left out to stay within max_chars"), "the budget is kept: %d characters", len([]rune(small)))
 
 	found := succeeded(t, db("search", "offline", "mode", "--project", "2"))
-	expect(t, strings.HasPrefix(found, "1 result for \"offline mode\" in project #2 Mango Notes (demo):\n1. #1 [task/open] Ship offline mode · 0m\n   Notes must stay editable"), "search: %s", found)
+	expect(t, strings.HasPrefix(found, "1 result for \"offline mode\" in project #2 Mango Notes (demo):\n1. #1 [task/open] Ship offline mode, 10d\n   Notes must stay editable"), "search: %s", found)
 	limited := succeeded(t, db("search", "sync", "--project", "2", "--limit", "1"))
 	expect(t, strings.HasPrefix(limited, "1 result for \"sync\" in project #2 Mango Notes (demo):\n"), "search with a limit: %s", limited)
 	contains(t, limited, "\nThere may be more results. Narrow the query, or raise limit (now 1, at most 50).\n")
@@ -65,7 +65,7 @@ func TestCommandsFromAnEmptyDatabaseToAnExport(t *testing.T) {
 	contains(t, everywhere, " in all projects:\n")
 
 	both := succeeded(t, db("read", "1,", "#2", "--max-chars", "200"))
-	expect(t, strings.HasPrefix(both, "#1 [task/open] Ship offline mode\nproject #2 Mango Notes (demo) · tags: offline, v2 · created "), "read: %s", both)
+	expect(t, strings.HasPrefix(both, "#1 [task/open] Ship offline mode\nproject #2 Mango Notes (demo); tags: offline, v2; created "), "read: %s", both)
 	contains(t, both, "\n\n---\n\n#2 [note/open] Benchmark: SQLite against one file per note\n")
 	equal(t, failed(t, db("read", "999"), 1), "troy: #999 does not exist.\n")
 	equal(t, failed(t, db("read", "abc"), 1), "troy: \"id\" must be a record number such as 42 or \"#42\"; got \"abc\".\n")
@@ -111,7 +111,7 @@ func TestBackupWritesACompleteCopyOnce(t *testing.T) {
 	printed := succeeded(t, troy(t, "--db", database, "backup", target))
 	equal(t, printed, "Wrote "+strconv.FormatInt(info(target), 10)+" bytes to "+target+".\n")
 	// The copy is a database of its own, with the same content.
-	contains(t, succeeded(t, troy(t, "--db", target, "projects")), "#1 Mango Notes (demo) — ")
+	contains(t, succeeded(t, troy(t, "--db", target, "projects")), "#1 Mango Notes (demo): ")
 	// A name that is taken is not replaced.
 	again := failed(t, troy(t, "--db", database, "backup", target), 1)
 	equal(t, again, "troy: "+target+" already exists. Choose another name, or remove it first.\n")
@@ -209,9 +209,11 @@ func TestTheHookNeverFailsAndNeverCreatesTheDatabase(t *testing.T) {
 	state := succeeded(t, troy(t, "--db", database, "context", "--quiet"))
 	lines := strings.Split(state, "\n")
 	equal(t, lines[0], mcp.SessionStartLine)
-	equal(t, lines[1], "Project #2 \"Shop\" — "+repo)
-	// The plain command prints the same state without that line.
-	equal(t, succeeded(t, troy(t, "--db", database, "context")), strings.TrimPrefix(state, mcp.SessionStartLine+"\n"))
+	equal(t, lines[1], "Project #2 \"Shop\": 0 records, 0 open tasks, 0 in progress, no activity yet")
+	// The plain command prints the full state, with the folders, and without that line.
+	full := succeeded(t, troy(t, "--db", database, "context"))
+	expect(t, strings.HasPrefix(full, lines[1]+"\nFolders: "+repo+"\n"), "the full state: %s", full)
+	expect(t, !strings.Contains(full, mcp.SessionStartLine), "the plain command does not say it is a session start")
 	// A project that does not exist is an error for the command and silence for the hook.
 	equal(t, succeeded(t, troy(t, "--db", database, "context", "--quiet", "--project", "nope")), "")
 	expect(t, troy(t, "--db", database, "context", "--project", "nope").status == 1, "the plain command fails")
@@ -229,7 +231,7 @@ func TestTheHookNeverFailsAndNeverCreatesTheDatabase(t *testing.T) {
 		expect(t, e.Source == "hook" && e.Event == "context" && e.Agent == "troy-cli" && e.OK, "a hook row: %+v", e)
 		states = append(states, e.Detail)
 	}
-	equal(t, strings.Join(states, " "), `{"state":"pending"} {"state":"pending"} {"state":"project"} {"state":"none"} {"state":"none"}`)
+	equal(t, strings.Join(states, " "), `{"state":"pending","printed":true} {"state":"pending","printed":true} {"state":"project","printed":true} {"state":"none","printed":false} {"state":"none","printed":false}`)
 	logged := hookRows(t, database)
 	expect(t, logged[2].Event.ProjectID != nil && *logged[2].Event.ProjectID == 2, "the row names the project shown")
 	expect(t, logged[2].Event.ResponseBytes == len(strings.TrimSuffix(state, "\n")), "and the size of what was printed")
@@ -242,30 +244,35 @@ func TestTheHookInAWorkFolderThatIsNoRepository(t *testing.T) {
 	work := filepath.Join(home, "dev", "notes")
 	check(t, os.MkdirAll(work, 0o755))
 	missing := filepath.Join(home, "absent", "troy.db")
-	text, projectID, state := hookText(missing, "", nil, map[string]string{}, work, home)
+	output := hookText(missing, "", nil, map[string]string{}, work, home, hookPayload{})
+	text, projectID, state := output.text, output.projectID, output.state
 	equal(t, text, "No project yet for this folder: "+work+"\n"+
 		"Record this session's work without being asked: troy_save each decision (with its reason), finding and finished piece of work as it happens. The first save with \"project\": "+mcp.JSONString(work).Text()+" creates the project, named after the folder and linked to it.\n"+
 		"There are no projects yet.")
 	expect(t, projectID == nil && state == "pending", "pending: %v %s", projectID, state)
 	// The folders right in the home folder hold projects and get none.
-	text, _, state = hookText(missing, "", nil, map[string]string{}, filepath.Dir(work), home)
+	output = hookText(missing, "", nil, map[string]string{}, filepath.Dir(work), home, hookPayload{})
+	text, state = output.text, output.state
 	expect(t, text == "" && state == "none", "a folder that holds projects: %q %s", text, state)
 	// A project named in the environment is not looked for without a database.
-	text, _, state = hookText(missing, "", nil, map[string]string{"TROY_PROJECT": " notes "}, work, home)
+	output = hookText(missing, "", nil, map[string]string{"TROY_PROJECT": " notes "}, work, home, hookPayload{})
+	text, state = output.text, output.state
 	expect(t, text == "" && state == "none", "TROY_PROJECT without a database: %q %s", text, state)
 
 	// With a database the same folder is pending until its first save, then it has a state.
 	database := filepath.Join(home, "data", "troy.db")
 	store, err := core.Open(database, core.Options{Agent: "tester/1"})
 	check(t, err)
-	text, _, state = hookText(database, "", nil, map[string]string{}, work, home)
+	output = hookText(database, "", nil, map[string]string{}, work, home, hookPayload{})
+	text, state = output.text, output.state
 	expect(t, strings.HasPrefix(text, "No project yet for this folder: "+work+"\n") && state == "pending", "pending with a database: %q %s", text, state)
 	_, err = store.SaveCreatingProject(core.RecordDraft{Kind: core.KindNote, Title: "First"}, []string{work}, nil, nil, nil, work)
 	check(t, err)
 	check(t, store.Close())
 	budget := 1_000
-	text, projectID, state = hookText(database, "", &budget, map[string]string{}, work, home)
-	expect(t, strings.HasPrefix(text, mcp.SessionStartLine+"\nProject #1 \"notes\" — "+work+"\n") && state == "project", "the state: %q %s", text, state)
+	output = hookText(database, "", &budget, map[string]string{}, work, home, hookPayload{})
+	text, projectID, state = output.text, output.projectID, output.state
+	expect(t, strings.HasPrefix(text, mcp.SessionStartLine+"\nProject #1 \"notes\": 1 record, 0 open tasks, 0 in progress, last activity just now\n") && state == "project", "the state: %q %s", text, state)
 	expect(t, projectID != nil && *projectID == 1, "the project shown: %v", projectID)
 }
 

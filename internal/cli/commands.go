@@ -3,16 +3,19 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjk0503/troy/internal/clients"
 	"github.com/sjk0503/troy/internal/core"
 	"github.com/sjk0503/troy/internal/mcp"
+	"github.com/sjk0503/troy/internal/sessions"
 	"github.com/sjk0503/troy/internal/usage"
 )
 
@@ -20,7 +23,7 @@ import (
 // added here.
 func Commands() []Command {
 	return []Command{
-		mcpCommand, uiCommand, contextCommand, searchCommand, readCommand, projectsCommand, newProjectCommand,
+		mcpCommand, uiCommand, nowCommand, contextCommand, searchCommand, readCommand, projectsCommand, newProjectCommand,
 		exportCommand, backupCommand, statsCommand, guideCommand, connectCommand, demoCommand,
 		doctorCommand, versionCommand,
 	}
@@ -61,7 +64,7 @@ func withRuntime(context Context, writes bool, body func(runtime *mcp.ToolRuntim
 		return err
 	}
 	defer closeStore(store, writes)
-	return body(mcp.NewRuntime(store, mcp.RuntimeOptions{}))
+	return body(mcp.NewRuntime(store, mcp.RuntimeOptions{HolderEnded: holderEnded(store.Path())}))
 }
 
 // closeStore closes a store: with `PRAGMA optimize` after writing, without it after reading.
@@ -78,16 +81,32 @@ func fileExists(path string) bool {
 	return err == nil
 }
 
-// hookText returns what the session-start hook prints, the project it showed and the state
-// for the usage log ("project", "pending" or "none"). A hook must never break a session, and
+// hookOutput is what one run of the session-start hook printed and what the usage log notes
+// about it.
+type hookOutput struct {
+	text      string
+	projectID *int64
+	// state is "project" (the project's state was considered), "pending" (a folder whose
+	// first save creates its project) or "none".
+	state string
+	// listed are the records the text names.
+	listed []int64
+}
+
+// hookText returns what the session-start hook prints. A hook must never break a session, and
 // must not create a database as a side effect: without the file, a folder whose first save
 // would create a project gets the hint and nothing is opened.
+//
+// What it prints depends on why the session started (payload.Source): a resumed session
+// still has the earlier output in its conversation, so it gets nothing when the project did
+// not change while it was away, and otherwise the state with a line that says it changed.
+// Every other start gets the lean state.
 //
 // environment nil is the environment of this process, and an empty workingDirectory or home
 // the folder it runs in and the person's home folder.
 func hookText(
-	path, project string, maxChars *int, environment map[string]string, workingDirectory, home string,
-) (text string, projectID *int64, state string) {
+	path, project string, maxChars *int, environment map[string]string, workingDirectory, home string, payload hookPayload,
+) hookOutput {
 	folder := workingDirectory
 	if folder == "" {
 		folder = mcp.CurrentDirectory()
@@ -96,20 +115,31 @@ func hookText(
 	if environment != nil {
 		named = environment["TROY_PROJECT"]
 	}
+	options := mcp.ContextOptions{SessionStart: true}
+	if maxChars != nil {
+		options.MaxChars = *maxChars
+	}
+	if after, ok := payload.resumedAfter(time.Now()); ok {
+		options.ResumedAfter = &after
+	}
 	explicit := strings.TrimSpace(project) != "" || strings.TrimSpace(named) != ""
 	if !fileExists(path) {
 		if explicit {
-			return "", nil, "none"
+			return hookOutput{state: "none"}
 		}
 		root, isRepository, ok := mcp.FirstSaveRoot(folder, home)
 		if !ok {
-			return "", nil, "none"
+			return hookOutput{state: "none"}
 		}
-		return mcp.PendingText(root, isRepository, nil), nil, "pending"
+		if options.ResumedAfter != nil {
+			// The hint was printed when the session started, and nothing was saved since.
+			return hookOutput{state: "pending"}
+		}
+		return hookOutput{text: mcp.PendingText(root, isRepository, nil), state: "pending"}
 	}
 	store, err := core.Open(path, core.Options{Agent: cliAgent})
 	if err != nil {
-		return "", nil, "none"
+		return hookOutput{state: "none"}
 	}
 	// The hook only reads: it must not take the write lock, nor change data_version under the
 	// sessions and the app that watch it.
@@ -117,18 +147,150 @@ func hookText(
 	note := mcp.NewUsageNote()
 	runtime := mcp.NewRuntime(store, mcp.RuntimeOptions{
 		Environment: environment, WorkingDirectory: folder, Home: home, Usage: note,
+		HolderEnded: holderEnded(path),
 	})
-	text, err = runtime.Context(project, maxChars, true)
+	text, err := runtime.Context(project, options)
 	if err != nil {
-		return "", nil, "none"
+		return hookOutput{state: "none"}
 	}
-	state = "project"
+	output := hookOutput{text: text, projectID: note.ProjectID, state: "project", listed: notedIDs(note)}
 	if noted, ok := note.Field("state"); ok {
 		if value, _ := noted.StringValue(); value == "pending" {
-			state = "pending"
+			output.state = "pending"
 		}
 	}
-	return text, note.ProjectID, state
+	return output
+}
+
+// holderEnded answers from the session registry next to the database whether the session
+// that holds records under a label has ended.
+func holderEnded(databasePath string) func(label string) bool {
+	registry := sessions.Open(databasePath)
+	if !registry.Enabled() {
+		return nil
+	}
+	return func(label string) bool { return registry.State(label) == sessions.Ended }
+}
+
+// notedIDs are the record numbers a call noted for the usage log ("ids").
+func notedIDs(note *mcp.UsageNote) []int64 {
+	value, ok := note.Field("ids")
+	if !ok {
+		return nil
+	}
+	items, _ := value.ArrayValue()
+	var ids []int64
+	for _, item := range items {
+		if id, ok := item.IntValue(); ok {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// hookPayload is what Claude Code and Codex write to a session-start hook's standard input.
+type hookPayload struct {
+	// Source is why the session started: "startup", "resume", "clear", "compact" or "fork".
+	Source string
+	// SecondsAway: on resume, newer Claude Code versions say how long ago the last response
+	// was. nil when not given.
+	SecondsAway *float64
+}
+
+// resumedAfter is the moment a resumed session went quiet, when the payload says so.
+func (p hookPayload) resumedAfter(now time.Time) (time.Time, bool) {
+	if p.Source != "resume" || p.SecondsAway == nil || *p.SecondsAway < 0 {
+		return time.Time{}, false
+	}
+	return now.Add(-time.Duration(*p.SecondsAway * float64(time.Second))), true
+}
+
+// hookPayloadWait is how long the hook waits for its payload. A client writes it at once;
+// one that writes nothing must not hold the session up.
+const hookPayloadWait = 200 * time.Millisecond
+
+// readHookPayload reads the payload from standard input when that is not a terminal. It never
+// blocks for longer than hookPayloadWait, and anything that is not a JSON object counts as no
+// payload.
+func readHookPayload(input io.Reader) hookPayload {
+	if input == nil {
+		return hookPayload{}
+	}
+	if file, ok := input.(*os.File); ok {
+		if info, err := file.Stat(); err != nil || info.Mode()&os.ModeCharDevice != 0 {
+			return hookPayload{}
+		}
+	}
+	type chunk struct {
+		data []byte
+		done bool
+	}
+	chunks := make(chan chunk, 16)
+	go func() {
+		buffer := make([]byte, 16*1024)
+		total := 0
+		for {
+			count, err := input.Read(buffer)
+			if count > 0 {
+				chunks <- chunk{data: append([]byte(nil), buffer[:count]...)}
+				total += count
+			}
+			// A payload is a few hundred bytes; a stream that goes on is not one.
+			if err != nil || total > 1<<20 {
+				chunks <- chunk{done: true}
+				return
+			}
+		}
+	}()
+	var received []byte
+	deadline := time.After(hookPayloadWait)
+	for {
+		select {
+		case next := <-chunks:
+			if next.done {
+				return parseHookPayload(received)
+			}
+			received = append(received, next.data...)
+			// A client that keeps its end open has written the whole object by now.
+			if payload, ok := completeHookPayload(received); ok {
+				return payload
+			}
+		case <-deadline:
+			return parseHookPayload(received)
+		}
+	}
+}
+
+func completeHookPayload(data []byte) (hookPayload, bool) {
+	value, ok := mcp.ParseJSON(string(data))
+	if !ok {
+		return hookPayload{}, false
+	}
+	if _, isObject := value.ObjectValue(); !isObject {
+		return hookPayload{}, false
+	}
+	return payloadFrom(value), true
+}
+
+func parseHookPayload(data []byte) hookPayload {
+	payload, _ := completeHookPayload(data)
+	return payload
+}
+
+func payloadFrom(value mcp.JSON) hookPayload {
+	var payload hookPayload
+	if source, ok := value.Member("source"); ok {
+		payload.Source, _ = source.StringValue()
+	}
+	if seconds, ok := value.Member("seconds_since_last_response"); ok {
+		if number, ok := seconds.IntValue(); ok {
+			away := float64(number)
+			payload.SecondsAway = &away
+		} else if number, ok := seconds.DoubleValue(); ok {
+			payload.SecondsAway = &number
+		}
+	}
+	return payload
 }
 
 var mcpCommand = Command{
@@ -154,22 +316,27 @@ var contextCommand = Command{
 		}
 		if parsed.Flags["quiet"] {
 			started := mcp.StartStopwatch()
+			payload := readHookPayload(console.In)
 			path := core.ExpandTilde(databasePath(context))
-			text, projectID, state := hookText(path, parsed.Options["project"], maxChars, nil, "", "")
-			if text != "" {
-				console.Out(text)
+			output := hookText(path, parsed.Options["project"], maxChars, nil, "", "", payload)
+			if output.text != "" {
+				console.Out(output.text)
 			}
 			micros := started.Micros()
 			// Record does not wait for a busy log; Close does, briefly, so the row is not
 			// lost when another process holds the log at that moment.
 			if log := usage.ForDatabase(path, nil, false); log != nil {
-				log.Record(usage.HookEvent(projectID, state, text, micros))
+				log.Record(usage.HookRunEvent(output.projectID, output.state, payload.Source, output.text, output.listed, micros))
 				log.Close()
 			}
 			return 0, nil
 		}
 		return 0, withRuntime(context, false, func(runtime *mcp.ToolRuntime) error {
-			text, err := runtime.Context(parsed.Options["project"], maxChars, false)
+			options := mcp.ContextOptions{}
+			if maxChars != nil {
+				options.MaxChars = *maxChars
+			}
+			text, err := runtime.Context(parsed.Options["project"], options)
 			if err == nil {
 				console.Out(text)
 			}

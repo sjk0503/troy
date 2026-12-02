@@ -266,14 +266,28 @@ export function emptyState({ icon: name = 'info', title, message, actions = null
     actions && h('div', { class: 'empty-actions' }, actions));
 }
 
-/** A failed load, with a way to try again. */
+/**
+ * The text for a failed request, in the language of the page. The server writes its messages in
+ * English, so known cases get a translated text; others keep the server's own words.
+ */
+export function errorText(error) {
+  if (!error) return '';
+  if (error.status === 501) {
+    return L('This Troy server does not support this yet. Update Troy to use it.', '이 Troy 서버는 아직 이 기능을 지원하지 않습니다. Troy를 업데이트하면 쓸 수 있습니다.');
+  }
+  if (error.status === 404 || error.kind === 'notFound') return L('It is not there any more.', '더 이상 존재하지 않습니다.');
+  return error.message ?? '';
+}
+
+/** A failed load, with a way to try again (not offered when trying again cannot help). */
 export function loadError(error, onRetry) {
+  const final = error?.status === 501;
   return h('div', { class: 'load-error', role: 'alert' },
     icon('warning'),
     h('div', { class: 'load-error-text' },
       h('strong', null, L('This could not be loaded.', '불러오지 못했습니다.')),
-      h('span', null, error?.message ?? '')),
-    onRetry && button(L('Try again', '다시 시도'), { onClick: onRetry, small: true }));
+      h('span', null, errorText(error))),
+    onRetry && !final && button(L('Try again', '다시 시도'), { onClick: onRetry, small: true }));
 }
 
 /** Grey bars standing in for content that is on its way. Shown only if loading takes a moment. */

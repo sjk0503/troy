@@ -1035,6 +1035,7 @@
 }
 
 .tg-node--center .tg-node-title {
+  flex: none;
   padding-top: 0;
   font-size: var(--text-lg);
   font-weight: 700;
@@ -1042,6 +1043,7 @@
 }
 
 .tg-node-preview {
+  flex: none;
   display: -webkit-box;
   overflow: hidden;
   -webkit-box-orient: vertical;

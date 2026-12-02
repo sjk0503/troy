@@ -59,9 +59,12 @@ type Deps struct {
 	Stats func(days int) (value any, exists bool, err error)
 	// Where the usage log lies, for /api/meta.
 	UsageLogPath string
-	// The estimated token count of a text, for the brief. nil uses the rule of `troy stats`
-	// (ASCII characters by four, others by one and a half).
+	// The estimated token count of a text, for the brief. nil uses usage.EstimateTokens, the
+	// rule of `troy stats`, rounded.
 	TokenEstimate func(text string) int
+	// Holder says whether the session that claimed records under an agent label is "live",
+	// "ended" or "unknown" (RecordSummary.holder). nil answers "unknown" for every label.
+	Holder func(label string) string
 }
 
 // Client is one AI client as GET /api/clients lists it.

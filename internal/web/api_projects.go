@@ -1,10 +1,12 @@
 package web
 
 import (
+	"math"
 	"sort"
 	"unicode/utf8"
 
 	"github.com/sjk0503/troy/internal/core"
+	"github.com/sjk0503/troy/internal/usage"
 )
 
 // Projects.
@@ -185,18 +187,9 @@ func (c *call) exportAll() (answer, error) {
 	return download("Troy", ".md", "text/markdown; charset=utf-8", []byte(text))
 }
 
-// estimateTokens is the rough token count of a text, by the rule `troy stats` uses (Swift:
-// UsageSummary.tokens): about four ASCII characters per token and about one and a half of any
-// other. Troy cannot tokenize; exact numbers are in each client's own session logs.
+// estimateTokens is the token count of a text by the one estimate Troy uses everywhere
+// (usage.EstimateTokens), rounded. Troy cannot tokenize; exact numbers are in each client's
+// own session logs.
 func estimateTokens(text string) int {
-	chars := utf8.RuneCountInString(text)
-	other := float64(len(text)-chars) / 2
-	if other < 0 {
-		other = 0
-	}
-	ascii := float64(chars) - other
-	if ascii < 0 {
-		ascii = 0
-	}
-	return int(ascii/4 + other/1.5 + 0.5)
+	return int(math.Round(usage.EstimateTokens(text)))
 }

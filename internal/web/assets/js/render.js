@@ -39,6 +39,12 @@ export function invalidateLayer() {
   });
 }
 
+/** Draw the layer now, not on the next frame: a control it adds is focused before the next key arrives. */
+export function drawLayerNow() {
+  layerPending = false;
+  drawLayer();
+}
+
 /** Draw both now: after a language change every string on screen is different. */
 export function drawNow() {
   drawPage();

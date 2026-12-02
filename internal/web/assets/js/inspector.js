@@ -4,7 +4,7 @@
 
 import { h, cx } from './dom.js';
 import { icon, relationGlyph } from './icons.js';
-import { L, particle } from './i18n.js';
+import { L, language, particle } from './i18n.js';
 import { ago, agentParts, timestamp } from './format.js';
 import { peek, query, retry } from './state.js';
 import { invalidate } from './render.js';
@@ -217,7 +217,7 @@ function changeLine(change, version) {
         open && h('div', { class: 'earlier-body' },
           change.previous.trim() === ''
             ? h('p', { class: 'insp-empty' }, L('(empty)', '(비어 있음)'))
-            : h('div', { static: `md:${change.previous}` }, renderMarkdown(change.previous))));
+            : h('div', { static: `md:${language()}:${change.previous}` }, renderMarkdown(change.previous))));
     }
   }
 }
@@ -314,7 +314,7 @@ function recordView(detail, versions, route) {
         h('span', null, L('Replaced by ', '이 기록을 대체한 기록: '), recordLink(linked.other, route), linked.link.note && `: ${linked.link.note}`)))),
       detail.advisories.length > 0 && h('div', { class: 'advisories', role: 'note', 'aria-label': L('Watch out', '주의') },
         detail.advisories.map((advisory) => advisoryLine(advisory, route))),
-      record.body.trim() !== '' && h('div', { class: 'insp-text', static: `md:${record.body}` }, renderMarkdown(record.body)),
+      record.body.trim() !== '' && h('div', { class: 'insp-text', static: `md:${language()}:${record.body}` }, renderMarkdown(record.body)),
       linksSection(detail, route),
       record.paths.length > 0 && h('section', { class: 'insp-section' },
         h('div', { class: 'insp-head' }, h('h3', { class: 'insp-title' }, L('Files', '파일')), h('span', { class: 'section-count' }, String(record.paths.length))),

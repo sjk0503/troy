@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/sjk0503/troy/internal/core"
+	"github.com/sjk0503/troy/internal/usage"
 )
 
 // Usage, setup, the example project and the backup. The functions behind most of these are
@@ -31,7 +32,10 @@ func (c *call) stats() (answer, error) {
 	if days < 1 {
 		return answer{}, invalid("days must be at least 1, got %d.", days)
 	}
-	value, exists, err := deps.Stats(int(min(days, 100_000)))
+	if days > usage.KeepDays {
+		return answer{}, invalid("days must be between 1 and %d (the log keeps %d days), got %d.", usage.KeepDays, usage.KeepDays, days)
+	}
+	value, exists, err := deps.Stats(int(days))
 	if err != nil {
 		return answer{}, err
 	}

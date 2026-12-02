@@ -88,7 +88,9 @@ function Menu() {
   else style.left = `${Math.max(8, Math.min(box.left, window.innerWidth - 260))}px`;
   const selectable = choices();
   const run = (item) => {
-    closeMenu();
+    // Focus goes back to the button that opened the menu first, so a dialog the item opens
+    // returns focus there when it closes (the menu item itself is gone by then).
+    closeMenu({ restoreFocus: true });
     item.onSelect();
   };
   return h('div', { class: 'menu-scrim', onMousedown: (event) => { if (event.target === event.currentTarget) closeMenu(); } },

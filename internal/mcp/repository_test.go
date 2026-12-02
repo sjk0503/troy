@@ -100,7 +100,7 @@ func TestRepositoryALinkedWorktreeBelongsToItsMainRepository(t *testing.T) {
 	hasPrefix(t, saved, `Created project #1 "app", linked to `+main+".\nSaved #1 ")
 	fromMain := newHarness(t, harnessOptions{store: store, workingDirectory: main})
 	again := fromMain.ok("troy_save", args{"project": main, "kind": "note", "title": "From the main folder"})
-	hasPrefix(t, again, `Saved #2 [note/open] "From the main folder" in project #1 app.`)
+	hasPrefix(t, again, `Saved #2 [note/open] in project #1 app.`)
 	expect(t, inWorktree.projectCount(false) == 1, "one project for the repository")
 	hasPrefix(t, inWorktree.ok("troy_context", nil), `Project #1 "app"`)
 	// The main folder spelled through a link finds the same project.
@@ -256,7 +256,7 @@ func TestRepositoryFirstSaveCreatesTheProjectNamedAfterTheFolder(t *testing.T) {
 	lines := strings.Split(saved, "\n")
 	equal(t, lines[0], `Created project #2 "app (dev)", linked to `+root+".")
 	if len(lines) > 1 {
-		equal(t, lines[1], `Saved #1 [task/open] "First" in project #2 app (dev).`)
+		equal(t, lines[1], `Saved #1 [task/open] in project #2 app (dev).`)
 	} else {
 		t.Errorf("the reply has one line: %s", saved)
 	}

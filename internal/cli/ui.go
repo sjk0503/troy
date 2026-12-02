@@ -13,6 +13,7 @@ import (
 	"github.com/sjk0503/troy/internal/clients"
 	"github.com/sjk0503/troy/internal/core"
 	"github.com/sjk0503/troy/internal/mcp"
+	"github.com/sjk0503/troy/internal/sessions"
 	"github.com/sjk0503/troy/internal/usage"
 	"github.com/sjk0503/troy/internal/web"
 )
@@ -129,7 +130,8 @@ func startDetached(database string, port int, open bool, console *Console) (int,
 // uiDeps connects the server to the packages it does not know: the text agents read, the
 // guide, and the AI clients on this computer.
 func uiDeps(store *core.Store, database string) web.Deps {
-	runtime := mcp.NewRuntime(store, mcp.RuntimeOptions{})
+	registry := sessions.Open(database)
+	runtime := mcp.NewRuntime(store, mcp.RuntimeOptions{HolderEnded: holderEnded(database)})
 	system := currentClients()
 	binary := defaultBinary()
 
@@ -153,8 +155,15 @@ func uiDeps(store *core.Store, database string) web.Deps {
 	}
 
 	return web.Deps{
+		// With sessionStart: the lean state the session-start hook prints at a session's start.
 		Brief: func(projectID int64, sessionStart bool) (string, error) {
-			return runtime.Context(strconv.FormatInt(projectID, 10), nil, sessionStart)
+			return runtime.Context(strconv.FormatInt(projectID, 10), mcp.ContextOptions{SessionStart: sessionStart})
+		},
+		Stats: func(days int) (any, bool, error) {
+			return statsValue(database, days)
+		},
+		Holder: func(label string) string {
+			return registry.State(label).String()
 		},
 		Guide: func() (string, string, string) {
 			// The hook names the database only when it is not the default one, as `troy guide --hook` does.

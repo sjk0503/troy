@@ -6,7 +6,7 @@ import { icon } from './icons.js';
 import { L, language, setLanguage } from './i18n.js';
 import { api, url } from './api.js';
 import { peek } from './state.js';
-import { invalidateLayer } from './render.js';
+import { drawLayerNow, invalidateLayer } from './render.js';
 import { currentRoute, navigate, viewRoute, VIEWS } from './router.js';
 import { setTheme } from './theme.js';
 import { addLayerPart, closeMenu } from './layer.js';
@@ -39,7 +39,8 @@ export function openPalette() {
   active = 0;
   everywhere = !(VIEWS.includes(route.view) && route.project != null);
   closeMenu();
-  invalidateLayer();
+  // Drawn at once, so the input has focus before the keys typed right after the shortcut.
+  drawLayerNow();
 }
 
 export function closePalette() {

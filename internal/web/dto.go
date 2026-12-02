@@ -24,6 +24,7 @@ type recordSummaryJSON struct {
 	Assignee     *string  `json:"assignee"`
 	ClaimedAt    *int64   `json:"claimedAt"`
 	Stale        bool     `json:"stale"`
+	Holder       *string  `json:"holder"`
 	IsSuperseded bool     `json:"isSuperseded"`
 	LinkCount    int      `json:"linkCount"`
 	CreatedAt    int64    `json:"createdAt"`
@@ -243,6 +244,24 @@ type errorBodyJSON struct {
 // shapes turns core values into the JSON shapes at one moment: `stale` depends on the time.
 type shapes struct {
 	now time.Time
+	// holder answers RecordSummary.holder for the label of a record in progress; nil is
+	// "unknown" for every one.
+	holder func(label string) string
+}
+
+// holderOf is "live", "ended" or "unknown" for a record in progress, and nil for any other.
+func (s shapes) holderOf(record core.RecordSummary) *string {
+	if record.Status != core.StatusDoing {
+		return nil
+	}
+	state := "unknown"
+	if record.Assignee != nil && s.holder != nil {
+		switch answer := s.holder(*record.Assignee); answer {
+		case "live", "ended":
+			state = answer
+		}
+	}
+	return &state
 }
 
 func millis(moment time.Time) int64 { return moment.UnixMilli() }
@@ -294,6 +313,7 @@ func (s shapes) summary(record core.RecordSummary) recordSummaryJSON {
 		Assignee:     record.Assignee,
 		ClaimedAt:    optionalMillis(record.ClaimedAt),
 		Stale:        isStale(record, s.now),
+		Holder:       s.holderOf(record),
 		IsSuperseded: record.IsSuperseded,
 		LinkCount:    record.LinkCount,
 		CreatedAt:    millis(record.CreatedAt),

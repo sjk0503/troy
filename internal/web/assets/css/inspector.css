@@ -293,9 +293,8 @@
 }
 
 .insp-head-note {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
+  /* Plain inline text, not flex: a flex gap would put a space before the comma. */
+  display: block;
   margin-left: auto;
   color: var(--text-3);
   font-size: var(--text-sm);

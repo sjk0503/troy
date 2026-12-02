@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjk0503/troy/internal/core"
+	"github.com/sjk0503/troy/internal/sessions"
 	"github.com/sjk0503/troy/internal/usage"
 )
 
@@ -86,6 +87,11 @@ type Server struct {
 	usageHost    string
 	// The label this process writes with. Changes once when the client names itself.
 	agentLabel string
+	// The session registry next to the database, and this process's entry in it once the
+	// label is final (see settle).
+	registry *sessions.Registry
+	session  *sessions.Session
+	swept    bool
 }
 
 // ServerOptions are what NewServer takes. The zero value is the server `troy mcp` runs.
@@ -106,6 +112,9 @@ type ServerOptions struct {
 	// UsageLog is the usage log (tests). Otherwise the one next to the database, which is a
 	// file of its own: the handshake writes to it without opening or creating the database.
 	UsageLog *usage.Log
+	// Sessions is the session registry (tests). Otherwise the one next to the database; an
+	// in-memory database has none.
+	Sessions *sessions.Registry
 }
 
 // NewServer makes a server. Nothing is opened until the first tool call.
@@ -140,7 +149,70 @@ func NewServer(options ServerOptions) *Server {
 	if server.usageLog != nil {
 		server.usageHost = usage.HostProcess()
 	}
+	server.registry = options.Sessions
+	if server.registry == nil {
+		path := server.dbPath
+		if server.openedStore != nil {
+			path = server.openedStore.Path()
+		} else if path == "" {
+			path = core.DefaultPath()
+		}
+		server.registry = sessions.Open(path)
+	}
+	if server.openedStore != nil {
+		server.openedStore.SetHolderEnded(server.holderEnded)
+	}
+	// A label set from outside is final from the start.
+	if trimmed(environmentValue(server.environment, "TROY_AGENT")) != "" {
+		server.settle()
+	}
 	return server
+}
+
+// holderEnded reports whether the session registered under label has ended. A registry that
+// knows nothing, a label nobody registered and a live one all answer false.
+func (s *Server) holderEnded(label string) bool {
+	return s.registry.State(label) == sessions.Ended
+}
+
+// settle registers this process in the session registry under its label, once the label is
+// final: when the client has named itself, when TROY_AGENT sets it, or at the first tool call
+// (a client that never names itself). A tag a live session holds is replaced by another, so
+// two servers never share a label. When the label changes afterwards (a client that names
+// itself late), the session moves to the new one. Nothing here ever fails a call: without a
+// registry, or when the folder cannot be written, the server runs unregistered.
+func (s *Server) settle() {
+	if s.session != nil && s.session.Label() == s.agentLabel {
+		return
+	}
+	if !s.registry.Enabled() {
+		return
+	}
+	if !s.swept {
+		s.swept = true
+		s.registry.Sweep(sessions.DefaultMaxAge)
+	}
+	if s.session != nil {
+		_ = s.session.Close()
+		s.session = nil
+	}
+	fixed := trimmed(environmentValue(s.environment, "TROY_AGENT")) != ""
+	for attempt := 0; attempt < 8; attempt++ {
+		session, err := s.registry.Register(s.agentLabel)
+		if err == nil {
+			s.session = session
+			return
+		}
+		if !errors.Is(err, sessions.ErrLive) || fixed {
+			return
+		}
+		// Another running session holds this label: take another tag.
+		s.tag = RandomTag()
+		s.agentLabel = AgentLabel(s.clientName, s.tag, "")
+		if s.openedStore != nil {
+			s.openedStore.SetAgent(s.agentLabel)
+		}
+	}
 }
 
 // AgentLabel is the label this process writes with.
@@ -198,6 +270,10 @@ func (s *Server) Close() {
 	}
 	if s.usageLog != nil {
 		s.usageLog.Close()
+	}
+	if s.session != nil {
+		_ = s.session.Close()
+		s.session = nil
 	}
 }
 
@@ -380,6 +456,7 @@ func (s *Server) respond(method string, params map[string]JSON) (JSON, error) {
 	if modern {
 		if name, ok := stringAt(meta, infoKey, "name"); ok {
 			s.learn(name)
+			s.settle()
 		}
 	}
 
@@ -450,6 +527,7 @@ func (s *Server) initialize(params map[string]JSON) (JSON, error) {
 	if name, ok := stringAt(params["clientInfo"], "name"); ok {
 		s.learn(name)
 	}
+	s.settle()
 	version := LegacyVersions[0]
 	if containsString(LegacyVersions, requested) {
 		version = requested
@@ -496,6 +574,8 @@ func (s *Server) callTool(params map[string]JSON) (map[string]JSON, error) {
 		}
 		arguments = members
 	}
+	// A client that never named itself has its final label by now.
+	s.settle()
 	note := NewUsageNote()
 	text, err := s.runTool(tool, arguments, note)
 	isError := err != nil
@@ -528,6 +608,7 @@ func (s *Server) runTool(tool ToolSpec, arguments map[string]JSON, note *UsageNo
 	}
 	runtime := NewRuntime(store, RuntimeOptions{
 		Environment: s.environment, WorkingDirectory: s.workingDirectory, Home: s.home, Usage: note,
+		HolderEnded: s.holderEnded,
 	})
 	return tool.Run(runtime, NewArguments(tool.Name, arguments))
 }
@@ -597,6 +678,7 @@ func (s *Server) openStore() (*core.Store, error) {
 		fmt.Fprintf(os.Stderr, "troy: cannot open %s: %s\n", path, reason)
 		return nil, toolError("Troy cannot open its database (%s). Check that the file is writable, or set TROY_DB to another file.", reason)
 	}
+	store.SetHolderEnded(s.holderEnded)
 	s.openedStore = store
 	return store, nil
 }

@@ -3,6 +3,7 @@
 
 import { headlineOf } from './headline.js';
 import { icon } from './icons.js';
+import { plainPreview } from './preview.js';
 import { doingCountText, kindName, progressDetail, progressShort, stateName, stateSentence, staleHint, staleText, stoppedCountText, stoppedHint, waitsOnText } from './text.js';
 
 function el(tag, className, text) {
@@ -94,7 +95,9 @@ export function fillCard(card, node, placed, ctx) {
     top.appendChild(lead);
     card.appendChild(top);
     card.appendChild(el('div', 'tg-node-title', r.title));
-    if (r.preview) card.appendChild(el('div', 'tg-node-preview', r.preview));
+    // The body may be Markdown; the card shows its words without the marks.
+    const preview = plainPreview(r.preview);
+    if (preview) card.appendChild(el('div', 'tg-node-preview', preview));
   } else {
     top.appendChild(el('div', 'tg-node-title', headlineOf(r)));
     card.appendChild(top);

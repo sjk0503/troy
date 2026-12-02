@@ -18,7 +18,7 @@ import { curveBetween, elbowCurve, uprightCurve } from './routing.js';
 
 export const FOCUS_METRICS = Object.freeze({
   centerW: 348,
-  centerH: 136,
+  centerH: 156,
   nodeW: 228,
   nodeH: 68,
   noteH: 20, // a link's note, under the card it belongs to

@@ -50,6 +50,10 @@ func isStale(record core.RecordSummary, now time.Time) bool {
 	return now.Sub(*record.ClaimedAt) > core.LimitStaleClaimHours*time.Hour
 }
 
+// HolderFacts is what is known about the claim of a record in progress, as the texts print
+// it: `codex/a1f, 2h, stale, session ended`. Empty when nobody holds it.
+func HolderFacts(record core.RecordSummary, seen Seen) string { return holderFacts(record, seen) }
+
 // holderFacts is what is known about the claim of a record in progress: `codex/a1f, 2h`, then
 // `stale` and `session ended` where they apply. Empty when nobody holds it.
 func holderFacts(record core.RecordSummary, seen Seen) string {

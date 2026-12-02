@@ -156,7 +156,7 @@ func (s *server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		endpoint.stream(w, r)
 		return
 	}
-	result, err := s.guarded(endpoint, &call{server: s, writer: w, request: r, args: args, shapes: shapes{now: s.now()}})
+	result, err := s.guarded(endpoint, &call{server: s, writer: w, request: r, args: args, shapes: shapes{now: s.now(), holder: s.deps.Holder}})
 	if err != nil {
 		writeFailure(w, err)
 		return

@@ -20,7 +20,8 @@ func TestReviewFindingsAWholeNumberTooLargeForAnIntegerDoesNotStopTheServer(t *t
 	// 1e30 is a whole number as a double and far outside 64 bits.
 	text, _ := h.call("troy_save", args{"project": project, "kind": "note", "title": 1e30})
 	expect(t, text != "", "the call is answered")
-	contains(t, text, `"1e+30"`)
+	hasPrefix(t, text, "Saved #1 ")
+	equal(t, must(h.store.Record(1))(t).Title, "1e+30")
 	// The server is still answering.
 	expect(t, has(h.rpc("ping", nil), "result"), "the server still answers")
 }

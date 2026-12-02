@@ -61,7 +61,7 @@ export function FirstRunView() {
         h('a', { class: 'btn primary', href: '#/settings/clients' }, icon('plug'), h('span', { class: 'btn-label' }, L('Connect an AI client', 'AI 클라이언트 연결'))),
         button(L('Load an example project', '예시 프로젝트 불러오기'), { icon: 'eye', busy: loading, onClick: loadExample })),
       h('p', { class: 'start-foot' },
-        L('Prefer to start by hand? ', '직접 시작하고 싶다면 '),
-        h('button', { class: 'link-btn', type: 'button', onClick: () => newProject() }, L('Create a project yourself', '프로젝트를 직접 만드세요')),
+        L('Prefer to start by hand? ', '에이전트 없이 시작하려면 '),
+        h('button', { class: 'link-btn', type: 'button', onClick: () => newProject() }, L('Create a project yourself', '프로젝트를 만드세요')),
         L('.', '.'))));
 }

@@ -335,7 +335,7 @@ func (r *ToolRuntime) save(arguments Arguments) (string, error) {
 	if arguments.has("records") {
 		return r.saveBatch(arguments)
 	}
-	if err := arguments.allow(append([]string{"project", "records"}, recordFields...)...); err != nil {
+	if err := arguments.allow(append(append([]string{"project"}, recordFields...), "records")...); err != nil {
 		return "", err
 	}
 	reference, err := arguments.project()
@@ -1003,7 +1003,11 @@ func (r *ToolRuntime) update(arguments Arguments) (string, error) {
 	}
 	lines := []string{"Updated " + head + ": " + changes + "."}
 	if tookOver {
-		lines[0] = strings.TrimSuffix(lines[0], ".") + " (took over from " + *old.Assignee + ")."
+		if changes == "" {
+			lines[0] = "Updated " + head + ": took over from " + *old.Assignee + "."
+		} else {
+			lines[0] = strings.TrimSuffix(lines[0], ".") + " (took over from " + *old.Assignee + ")."
+		}
 	}
 	// A record that arrives in a project can collide with what is in progress there.
 	if (claimed || result.MovedFrom != nil) && len(result.Advisories) > 0 {

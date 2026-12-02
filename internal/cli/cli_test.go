@@ -170,6 +170,7 @@ func TestOverviewListsEveryCommand(t *testing.T) {
 		"commands:\n" +
 		"  mcp          Run the MCP server on stdin and stdout (what AI clients start).\n" +
 		"  ui           Open the Troy app in your browser: what is in progress, the graph, records and settings. It runs a small server on this computer only, until you stop it (Ctrl+C). --detach starts it in the background, where it stops by itself some minutes after its window is closed.\n" +
+		"  now          Show what is in progress and what can start, in every active project.\n" +
 		"  context      Print the project's state: in progress, ready, blocked, decisions. In a folder without a project whose first save creates one (a git repository, or a work folder at least two levels below the home folder), print how. --quiet prints nothing when neither applies and never fails (for session-start hooks).\n" +
 		"  search       Find records whose title, tags or body contain every word.\n" +
 		"  read         Print records in full, with their links and warnings.\n" +

@@ -400,10 +400,23 @@ function noLog(stats, route) {
     }));
 }
 
+/** A server that was started without the usage summary (501): not a failure, nothing to retry. */
+function notReported(route) {
+  return h('div', { class: 'insights', key: 'insights' },
+    heading(route),
+    emptyState({
+      icon: 'insights',
+      title: L('Usage is not reported here', '여기서는 사용량을 볼 수 없습니다'),
+      message: L('This Troy server does not report usage yet. Update Troy to see this page.',
+        '이 Troy 서버는 아직 사용량을 알려 주지 않습니다. Troy를 업데이트하면 이 화면을 볼 수 있습니다.'),
+    }));
+}
+
 export function InsightsView(route) {
   const entry = query(`/api/stats?days=${route.days}`);
   const stats = entry.data;
   if (stats === undefined) {
+    if (entry.error?.status === 501) return notReported(route);
     return h('div', { class: 'insights', key: 'insights' }, heading(route), entry.error ? loadError(entry.error, () => retry(entry.path)) : skeleton(8));
   }
   if (stats.exists !== true) return noLog(stats, route);

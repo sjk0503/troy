@@ -29,7 +29,7 @@ func TestToolProjectsAndNewProject(t *testing.T) {
 	hasPrefix(t, created, `Created project #1 "Atlas", linked to `+repo+`.`)
 	listing := h.ok("troy_projects", nil)
 	contains(t, listing, "1 project:")
-	contains(t, listing, "#1 Atlas — 0 records")
+	contains(t, listing, "#1 Atlas: 0 records")
 	contains(t, listing, "← this folder")
 	contains(t, listing, "folders: "+repo)
 	duplicate := h.fails("troy_new_project", args{"name": "atlas"})
@@ -61,18 +61,18 @@ func TestToolSaveReadAndContext(t *testing.T) {
 		"project": project, "kind": "task", "title": "Add the export command", "body": "Write Markdown.",
 		"tags": list{"cli", "export"}, "paths": list{"Sources/TroyCLI"}, "parent": parent,
 	})
-	contains(t, saved, `Saved #2 [task/open] "Add the export command" in project #1 Core.`)
-	contains(t, saved, "Linked: part of #1.")
+	// The reply does not repeat the title, and its links are on the same line.
+	equal(t, saved, `Saved #2 [task/open] in project #1 Core. Linked: part of #1.`)
 
 	read := h.ok("troy_read", args{"ids": list{2}})
 	hasPrefix(t, read, "#2 [task/open] Add the export command\n")
-	contains(t, read, "project #1 Core · tags: cli, export · paths: Sources/TroyCLI · created ")
+	contains(t, read, "project #1 Core; tags: cli, export; paths: Sources/TroyCLI; created ")
 	contains(t, read, "Write Markdown.")
 	contains(t, read, "Links:\n- part of #1 [task/open] Rewrite the store")
 
 	context := h.ok("troy_context", args{"project": project})
-	hasPrefix(t, context, "Project #1 \"Core\"\n2 records · 2 open tasks · 0 in progress · last activity ")
-	contains(t, context, "READY\n#1 Rewrite the store\n#2 Add the export command · part of #1")
+	hasPrefix(t, context, "Project #1 \"Core\": 2 records, 2 open tasks, 0 in progress, last activity ")
+	contains(t, context, "READY\n#1 Rewrite the store\n#2 Add the export command (part of #1)")
 	lacks(t, context, "IN PROGRESS")
 	lacks(t, context, "BLOCKED")
 	hasSuffix(t, context, `Keep this current without being asked: troy_save {"project":1,…} each decision, finding and finished piece of work as it happens, and claim a task with troy_update before working on it. Read bodies with troy_read {"ids":[…]}.`)
@@ -85,7 +85,7 @@ func TestToolDecisionsAndRecentAppearInContext(t *testing.T) {
 	h.save(project, "note", "Trigram misses two-character Korean words", nil)
 	context := h.ok("troy_context", args{"project": project})
 	contains(t, context, "DECISIONS IN EFFECT\n#1 All Swift, no dependencies (")
-	contains(t, context, "RECENT\n#2 [note/open] Trigram misses two-character Korean words · 0m")
+	contains(t, context, "RECENT\n#2 [note/open] Trigram misses two-character Korean words, 0m")
 }
 
 // Most sessions read nothing but this reply, so a recent record also says where its work
@@ -101,10 +101,10 @@ func TestToolRecentLinesNameTheirFilesAndLeaveOutReplacedRecords(t *testing.T) {
 	}})
 	h.save(project, "note", "Nothing to point at", nil)
 	context := h.ok("troy_context", args{"project": project})
-	contains(t, context, "#3 [result/open] Wrote the handoff note · 0m · paths: docs/HANDOFF.md\n")
+	contains(t, context, "#3 [result/open] Wrote the handoff note, 0m, paths: docs/HANDOFF.md\n")
 	// As many paths as fit in 60 characters, always the first, and how many are left.
-	contains(t, context, "#4 [result/open] Reworked the store · 0m · paths: Sources/TroyCore/Store+Overview.swift +2\n")
-	contains(t, context, "#5 [note/open] Nothing to point at · 0m\n")
+	contains(t, context, "#4 [result/open] Reworked the store, 0m, paths: Sources/TroyCore/Store+Overview.swift +2\n")
+	contains(t, context, "#5 [note/open] Nothing to point at, 0m\n")
 	// The replaced decision is in neither list; reading it names what replaced it.
 	lacks(t, context, fmt.Sprintf("\n#%d ", old))
 	lacks(t, context, "superseded")
@@ -229,7 +229,7 @@ func TestToolACutContextStaysWithinItsBudgetWithLongPaths(t *testing.T) {
 	expect(t, characterCount(small) <= 1_000, "the reply is %d characters", characterCount(small))
 	contains(t, small, "more not shown")
 	// A first path longer than the limit is shown by its end.
-	contains(t, small, " · paths: …")
+	contains(t, small, ", paths: …")
 	contains(t, small, "deep/file.swift +1")
 }
 
@@ -365,7 +365,7 @@ func TestToolArgumentRefusalsInFull(t *testing.T) {
 		{"troy_save", args{"project": project, "title": "x"}, `"kind" is required: task, decision, note, result or prompt.`},
 		{"troy_save", args{"project": project, "kind": "note"}, `"title" is required, for example title: "Add the export command".`},
 		{"troy_save", args{"project": project, "kind": "note", "title": "x", "status": "Superseded"}, `"superseded" is not a status. Save or link the newer record with relation "supersedes" instead; the older one then counts as superseded.`},
-		{"troy_save", args{"project": project, "kind": "note", "title": "x", "description": "oops", "Body": "y"}, `troy_save does not take "Body", "description". Arguments: project, kind, title, body, tags, paths, status, parent, links.`},
+		{"troy_save", args{"project": project, "kind": "note", "title": "x", "description": "oops", "Body": "y"}, `troy_save does not take "Body", "description". Arguments: project, kind, title, body, tags, paths, status, parent, links, records.`},
 		{"troy_save", args{"project": true, "kind": "note", "title": "x"}, `"project" must be a project id or name, for example project: 3 or project: "troy".`},
 		{"troy_save", args{"project": project, "kind": "note", "title": "x", "links": 5}, `"links" must be a list such as links: [{"to": 12, "relation": "depends_on"}].`},
 		{"troy_save", args{"project": project, "kind": "note", "title": "x", "links": list{5}}, `Each item of "links" must be an object such as {"to": 12, "relation": "depends_on"}.`},
@@ -465,7 +465,7 @@ func TestToolIdenticalSaveIsDeduplicated(t *testing.T) {
 	hasPrefix(t, h.ok("troy_save", arguments), "Saved #1")
 	second := h.ok("troy_save", arguments)
 	hasPrefix(t, second, "No second record was stored")
-	contains(t, second, `#1 [note/open] "Same thing"`)
+	equal(t, second, "No second record was stored: an identical one was just saved as #1 [note/open] in project #1 Dedupe.")
 	expect(t, len(must(h.store.List(core.RecordQuery{}))(t)) == 1, "one record is stored")
 }
 
@@ -487,7 +487,12 @@ func TestToolSaveShowsSimilarRecordsLinksAndAdvisories(t *testing.T) {
 	contains(t, text, fmt.Sprintf("Linked: part of #%d, relates to #%d.", epic, other))
 	contains(t, text, "Similar records already exist. Link them with troy_link, or reuse one instead of duplicating:")
 	contains(t, text, fmt.Sprintf("- #%d [task/open] Add the export command (100%%, probably the same item)", existing))
-	contains(t, text, fmt.Sprintf("- #%d [decision/open] Export format is Markdown (", other))
+	// Only similar records that score 0.45 or more are listed.
+	for _, item := range must(store.Similar("Add the export command", nil, project, nil, 10))(t) {
+		if item.Record.ID == other && item.Score >= 0.45 {
+			contains(t, text, fmt.Sprintf("- #%d [decision/open] Export format is Markdown (", other))
+		}
+	}
 	lacks(t, text, "(100%)")
 	contains(t, text, fmt.Sprintf("Watch out:\n- #%d [task/doing by codex/a1f, 0m] touches the same paths: Sources/TroyApp/Export.swift", busy))
 	// The record was written under the second server's label.
@@ -542,9 +547,9 @@ func TestToolContextShowsInProgressBlockedAndCollisions(t *testing.T) {
 	a.ok("troy_link", args{"from": rewrite, "to": graph, "relation": "conflicts_with", "note": "both restructure Store"})
 
 	context := a.ok("troy_context", args{"project": project})
-	contains(t, context, fmt.Sprintf("IN PROGRESS\n#%d Rewrite the store — codex/a1f, 0m · part of #%d · paths: Sources/TroyCore", rewrite, epic))
-	contains(t, context, fmt.Sprintf("#%d Graph view — claude-code/9f2, 0m", graph))
-	contains(t, context, fmt.Sprintf("BLOCKED\n#%d MCP smoke tests — waits on #%d", smoke, rewrite))
+	contains(t, context, fmt.Sprintf("IN PROGRESS\n#%d Rewrite the store (codex/a1f, 0m; part of #%d; paths: Sources/TroyCore)", rewrite, epic))
+	contains(t, context, fmt.Sprintf("#%d Graph view (claude-code/9f2, 0m; ", graph))
+	contains(t, context, fmt.Sprintf("BLOCKED\n#%d MCP smoke tests (waits on #%d)", smoke, rewrite))
 	contains(t, context, "WATCH OUT")
 	contains(t, context, "conflicts with")
 	contains(t, context, "both restructure Store")
@@ -583,7 +588,7 @@ func TestToolReadShowsLinksFromBothSidesAndSupersession(t *testing.T) {
 	contains(t, h.ok("troy_read", args{"ids": list{epic}}), fmt.Sprintf("- contains #%d [task/open] Child", child))
 	oldText := h.ok("troy_read", args{"ids": list{old}})
 	contains(t, oldText, fmt.Sprintf("#%d [decision/open, superseded] Old way", old))
-	contains(t, oldText, fmt.Sprintf("- superseded by #%d [decision/open] New way — better", replacement))
+	contains(t, oldText, fmt.Sprintf("- superseded by #%d [decision/open] New way: better", replacement))
 	// Removing a link restores what was there.
 	remove := args{"from": replacement, "to": old, "relation": "supersedes", "remove": true}
 	hasPrefix(t, h.ok("troy_link", remove), "Removed:")
@@ -618,7 +623,7 @@ func TestToolSearchFindsRecordsAndSaysWhenThereMayBeMore(t *testing.T) {
 
 	text := h.ok("troy_search", args{"query": "export", "project": project})
 	hasPrefix(t, text, `2 results for "export" in project #1 Find:`)
-	contains(t, text, "#1 [task/open] Add the export command · 0m")
+	contains(t, text, "#1 [task/open] Add the export command, 0m")
 	contains(t, text, "\n   Writes every record as Markdown, links included.")
 	lacks(t, text, "There may be more")
 

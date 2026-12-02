@@ -56,9 +56,13 @@ func TestStatsPassesOnWhatTheCommandLinePrints(t *testing.T) {
 			t.Errorf("/api/stats%s: message %q, want %q", query, got, want)
 		}
 	}
+	// More days than the log keeps is refused before the function is asked.
+	if got := h.get("/api/stats?days=400").wantError(http.StatusBadRequest, kindInvalid); got != "days must be between 1 and 90 (the log keeps 90 days), got 400." {
+		t.Errorf("message %q", got)
+	}
 	// The function's own refusal keeps its kind.
-	failure = core.NewError(core.ErrorInvalid, "--days must be between 1 and 90 (the log keeps 90 days), got 400.")
-	if got := h.get("/api/stats?days=400").wantError(http.StatusBadRequest, kindInvalid); got != failure.Error() {
+	failure = core.NewError(core.ErrorInvalid, "the log cannot answer for that.")
+	if got := h.get("/api/stats?days=90").wantError(http.StatusBadRequest, kindInvalid); got != failure.Error() {
 		t.Errorf("message %q", got)
 	}
 	failure = errors.New("the usage log cannot be read")
