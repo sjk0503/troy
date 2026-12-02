@@ -1,0 +1,211 @@
+package cli
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"time"
+
+	"github.com/sjk0503/troy/internal/clients"
+	"github.com/sjk0503/troy/internal/core"
+	"github.com/sjk0503/troy/internal/mcp"
+	"github.com/sjk0503/troy/internal/usage"
+	"github.com/sjk0503/troy/internal/web"
+)
+
+// The label the app writes with. A status change made in the app is the person's decision.
+const appAgent = "app"
+
+// How long a server started with --detach keeps running with no window open.
+const detachedIdle = 10 * time.Minute
+
+// uiCommand opens the app. It has no counterpart in the Swift version, whose app was a
+// separate program: here the same binary serves the web app on this computer only.
+var uiCommand = Command{
+	Name: "ui", Synopsis: "[--port N] [--no-open] [--detach]",
+	Summary: "Open the Troy app in your browser: what is in progress, the graph, records and settings. It runs a small server on this computer only, until you stop it (Ctrl+C). --detach starts it in the background, where it stops by itself some minutes after its window is closed.",
+	Flags:   []string{"no-open", "detach"}, Options: []string{"port", "idle-exit"},
+	Run: func(parsed Parsed, console *Console, context Context) (int, error) {
+		port := 0
+		if given, err := parsed.Int("port"); err != nil {
+			return 0, err
+		} else if given != nil {
+			if *given < 1 || *given > 65535 {
+				return 0, &UsageError{Message: fmt.Sprintf("--port must be between 1 and 65535, got %d.", *given)}
+			}
+			port = *given
+		}
+		idle := time.Duration(0)
+		if given, err := parsed.Int("idle-exit"); err != nil {
+			return 0, err
+		} else if given != nil {
+			if *given < 0 {
+				return 0, &UsageError{Message: fmt.Sprintf("--idle-exit is a number of seconds, got %d.", *given)}
+			}
+			idle = time.Duration(*given) * time.Second
+		}
+		open := !parsed.Flags["no-open"]
+
+		database := core.ExpandTilde(databasePath(context))
+		if absolute, err := filepath.Abs(database); err == nil {
+			database = absolute
+		}
+
+		// One server per database: a second `troy ui` shows the one that is running.
+		if address, running := web.Running(database); running {
+			console.Out("Troy is already running at " + address)
+			if open {
+				if err := web.OpenBrowser(address); err != nil {
+					console.Out("No browser could be opened. Open the address above in a browser on this machine.")
+				}
+			}
+			return 0, nil
+		}
+
+		if parsed.Flags["detach"] {
+			return startDetached(database, port, open, console)
+		}
+		return serve(database, port, open, idle, console)
+	},
+}
+
+// serve runs the server in this process until it is interrupted or idle for too long.
+func serve(database string, port int, open bool, idle time.Duration, console *Console) (int, error) {
+	store, err := core.Open(database, core.Options{Agent: appAgent})
+	if err != nil {
+		return 0, err
+	}
+	defer store.Close()
+
+	ctx, stop := signal.NotifyContext(context.Background(), interruptSignals()...)
+	defer stop()
+	err = web.Run(ctx, web.Options{
+		Store: store, Version: mcp.Version, Port: port, Open: open, IdleExit: idle, Out: console.Stdout,
+		Deps: uiDeps(store, database),
+	})
+	if err != nil {
+		return 0, &Failure{Message: err.Error()}
+	}
+	return 0, nil
+}
+
+// startDetached starts `troy ui` again as a process of its own, waits until that server
+// answers, and returns. The new process opens the browser itself.
+func startDetached(database string, port int, open bool, console *Console) (int, error) {
+	self, err := os.Executable()
+	if err != nil {
+		return 0, &Failure{Message: "Cannot find the troy program to start it in the background: " + err.Error()}
+	}
+	arguments := []string{"--db", database, "ui", "--idle-exit", strconv.Itoa(int(detachedIdle / time.Second))}
+	if port != 0 {
+		arguments = append(arguments, "--port", strconv.Itoa(port))
+	}
+	if !open {
+		arguments = append(arguments, "--no-open")
+	}
+	command := exec.Command(self, arguments...)
+	detach(command)
+	if err := command.Start(); err != nil {
+		return 0, &Failure{Message: "Cannot start Troy in the background: " + err.Error()}
+	}
+	_ = command.Process.Release()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if address, running := web.Running(database); running {
+			console.Out("Troy is running in the background at " + address)
+			console.Out("It stops by itself " + strconv.Itoa(int(detachedIdle/time.Minute)) + " minutes after its window is closed.")
+			return 0, nil
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	return 0, &Failure{Message: "Troy did not start in the background within 10 seconds. Run 'troy ui' without --detach to see why."}
+}
+
+// uiDeps connects the server to the packages it does not know: the text agents read, the
+// guide, and the AI clients on this computer.
+func uiDeps(store *core.Store, database string) web.Deps {
+	runtime := mcp.NewRuntime(store, mcp.RuntimeOptions{})
+	system := currentClients()
+	binary := defaultBinary()
+
+	find := func(id string) (clients.Guide, error) {
+		for _, guide := range system.Guides(binary) {
+			if guide.ID == id {
+				return guide, nil
+			}
+		}
+		return clients.Guide{}, core.NewError(core.ErrorNotFound, fmt.Sprintf("No client '%s'.", id))
+	}
+	// A refusal from the clients package is a message for the person, not a broken server.
+	said := func(message string, err error) (string, error) {
+		if err == nil {
+			return message, nil
+		}
+		if core.KindOf(err) != 0 {
+			return "", err
+		}
+		return "", core.NewError(core.ErrorInvalid, err.Error())
+	}
+
+	return web.Deps{
+		Brief: func(projectID int64, sessionStart bool) (string, error) {
+			return runtime.Context(strconv.FormatInt(projectID, 10), nil, sessionStart)
+		},
+		Guide: func() (string, string, string) {
+			// The hook names the database only when it is not the default one, as `troy guide --hook` does.
+			named := ""
+			if database != core.ExpandTilde(core.DefaultPath()) {
+				named = database
+			}
+			hook, _, err := system.SessionStartHook(binary, named)
+			if err != nil {
+				hook = ""
+			}
+			return mcp.ProjectSnippet, hook, `{ "permissions": { "allow": ["mcp__troy"] } }`
+		},
+		Clients: func() ([]web.Client, error) {
+			guides := system.Guides(binary)
+			list := make([]web.Client, 0, len(guides))
+			for _, guide := range guides {
+				client := web.Client{
+					ID: guide.ID, Name: guide.Name, Installed: system.IsInstalled(guide),
+					HasHooks: guide.Hooks != nil, Manual: guide.Manual,
+				}
+				if connected, known := system.IsConnected(guide); known {
+					client.Connected = &connected
+				}
+				if guide.Hooks != nil {
+					if has, known := system.HasHook(guide); known {
+						client.Hook = &has
+					}
+				}
+				list = append(list, client)
+			}
+			return list, nil
+		},
+		Connect: func(id string) (string, error) {
+			guide, err := find(id)
+			if err != nil {
+				return "", err
+			}
+			message, err := said(system.Connect(guide, binary))
+			if err == nil && guide.FollowUp != "" {
+				message += "\n\n" + guide.FollowUp
+			}
+			return message, err
+		},
+		Disconnect: func(id string) (string, error) {
+			guide, err := find(id)
+			if err != nil {
+				return "", err
+			}
+			return said(system.Disconnect(guide))
+		},
+		UsageLogPath: usage.PathForDatabase(database),
+	}
+}

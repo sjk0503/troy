@@ -37,7 +37,11 @@ if [ "${1:-}" = "--uninstall" ]; then
         rm -f "$launcher"
         echo "Removed $launcher"
     fi
-    echo "Your data was not touched. Run 'troy doctor' before uninstalling to see where it is."
+    case "$OS" in
+        Darwin) data="$HOME/Library/Application Support/Troy" ;;
+        *) data="${XDG_DATA_HOME:-$HOME/.local/share}/troy" ;;
+    esac
+    echo "Your data was not touched. Unless TROY_DB says otherwise it is in: $data"
     exit 0
 fi
 

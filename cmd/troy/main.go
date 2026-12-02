@@ -8,5 +8,10 @@ import (
 )
 
 func main() {
-	os.Exit(cli.Run(os.Args[1:]))
+	arguments := os.Args[1:]
+	// Opened from the Windows file explorer there is nobody to read a usage text: open the app.
+	if len(arguments) == 0 && cli.StartedByDoubleClick() {
+		arguments = []string{"ui", "--detach"}
+	}
+	os.Exit(cli.Run(arguments))
 }
