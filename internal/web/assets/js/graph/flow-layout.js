@@ -458,24 +458,42 @@ export function layoutFlow(model, selection, options = {}) {
       rows = Math.max(rows, item.row + 1);
       height.set(item.rank, Math.max(height.get(item.rank) ?? 0, item.row + 1));
     }
-    // Floating records fill the columns next to the header, shortest column first.
+    // Floating records go under the ranked ones, filling the columns next to the header row by
+    // row. They start at the first row that has a free cell below ranked cards, so a floating
+    // card never sits in the top row beside a chain as if it were its next step.
     if (strip.floats.length) {
       const first = strip.firstColumn;
+      const last = first + strip.columns - 1;
       const floats = strip.floats.slice().sort((a, b) => {
         const sa = stateOrder[items.get(a).node.state] ?? 9;
         const sb = stateOrder[items.get(b).node.state] ?? 9;
         return sa - sb || a - b;
       });
+      let level = Infinity;
+      for (let c = first; c <= last; c++) {
+        const taken = height.get(c) ?? 0;
+        if (taken > 0 && taken < level) level = taken;
+      }
+      if (level === Infinity) level = 0;
+      let column = first;
       for (const id of floats) {
-        let column = first;
-        for (let c = first; c < first + strip.columns; c++) {
-          if ((height.get(c) ?? 0) < (height.get(column) ?? 0)) column = c;
+        while ((height.get(column) ?? 0) > level) {
+          column += 1;
+          if (column > last) {
+            column = first;
+            level += 1;
+          }
         }
         const item = items.get(id);
         item.rank = column;
-        item.row = height.get(column) ?? 0;
-        height.set(column, item.row + 1);
-        rows = Math.max(rows, item.row + 1);
+        item.row = level;
+        height.set(column, level + 1);
+        rows = Math.max(rows, level + 1);
+        column += 1;
+        if (column > last) {
+          column = first;
+          level += 1;
+        }
       }
     }
     strip.rows = rows;

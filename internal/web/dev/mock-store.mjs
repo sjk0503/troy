@@ -1157,8 +1157,11 @@ export function seedProject(store, fixture, { lang = 'en', now = store.clock() }
     const oldest = span(fixture.age ?? '9d');
     return Math.round(oldest * Math.pow((total - index) / total, 1.6)) + 7 * 60_000;
   };
+  // A folder belongs to one project: the example added a second time, in the other language, goes without.
+  const taken = new Set(store.projects.flatMap((project) => project.paths.map((path) => path.toLowerCase())));
+  const paths = (fixture.paths ?? []).filter((path) => !taken.has(path.toLowerCase()));
   const project = store.at(now - span(fixture.age ?? '9d') - 3_600_000, () =>
-    store.createProject({ name, summary: pick(fixture.summary ?? '', lang), paths: fixture.paths ?? [] }));
+    store.createProject({ name, summary: pick(fixture.summary ?? '', lang), paths }));
 
   const ids = new Map();
   listed.forEach((item, index) => {

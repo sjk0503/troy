@@ -261,6 +261,12 @@ func ProjectPath(raw string) (string, error) {
 	return normalized, nil
 }
 
+// NormalizeFolder cleans an absolute folder path as text, without looking at the disk: `~`
+// expanded, `.` and `..` resolved, repeated and trailing separators removed (on Windows also
+// `/` written as `\`, the drive letter in upper case and a `\\?\` prefix dropped). A path that
+// is not absolute is an error of kind ErrorInvalid.
+func NormalizeFolder(path string) (string, error) { return normalizeDirectory(path) }
+
 // normalizeDirectory cleans an absolute folder path as text. It never looks at the disk.
 func normalizeDirectory(raw string) (string, error) {
 	normalized, ok := hostPaths.normalize(ExpandTilde(raw))

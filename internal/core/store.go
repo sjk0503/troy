@@ -49,6 +49,8 @@ type Options struct {
 	Agent string
 	// NoSearchIndex skips the full-text index, so search uses LIKE only.
 	NoSearchIndex bool
+	// Now is the clock the store stamps its writes with. nil means time.Now. For tests.
+	Now func() time.Time
 }
 
 // Open opens the database at path, creating the file and its folder when missing, then
@@ -73,12 +75,16 @@ func Open(path string, options Options) (*Store, error) {
 		opened.Close()
 		return nil, troyError(err)
 	}
+	clock := options.Now
+	if clock == nil {
+		clock = time.Now
+	}
 	return &Store{
 		database:             opened,
 		label:                cleanLabel(options.Agent),
 		searchIndexAvailable: hasIndex,
 		filePath:             resolved,
-		now:                  time.Now,
+		now:                  clock,
 		listeners:            map[int]func(){},
 	}, nil
 }
