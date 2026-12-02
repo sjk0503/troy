@@ -1,3 +1,6 @@
+# Text is stored and checked out with line feeds on every system: gofmt, the test fixtures and
+# the files Troy compares byte for byte expect them.
+* text=auto eol=lf
 *.sqlite binary
 *.png binary
 *.icns binary
