@@ -1145,7 +1145,13 @@ export function seedProject(store, fixture, { lang = 'en', now = store.clock() }
   const existing = store.projects.find((project) => project.name.toLowerCase() === name.toLowerCase());
   if (existing) return store.project(existing.id);
 
-  const total = fixture.records.length;
+  // "order": "created" numbers the records by age, so a fixture can be written grouped by topic.
+  const listed = fixture.order === 'created'
+    ? fixture.records.map((item, index) => ({ item, index }))
+      .sort((a, b) => (span(b.item.created) - span(a.item.created)) || (a.index - b.index))
+      .map((entry) => entry.item)
+    : fixture.records;
+  const total = listed.length;
   // Without explicit times, records spread over the project's age, oldest first.
   const ageOf = (index) => {
     const oldest = span(fixture.age ?? '9d');
@@ -1155,7 +1161,7 @@ export function seedProject(store, fixture, { lang = 'en', now = store.clock() }
     store.createProject({ name, summary: pick(fixture.summary ?? '', lang), paths: fixture.paths ?? [] }));
 
   const ids = new Map();
-  fixture.records.forEach((item, index) => {
+  listed.forEach((item, index) => {
     const createdAt = now - (item.created ? span(item.created) : ageOf(index));
     const steps = item.steps ?? [];
     const first = steps.length > 0 && item.start ? { ...item, ...item.start } : item;
@@ -1171,7 +1177,7 @@ export function seedProject(store, fixture, { lang = 'en', now = store.clock() }
     ids.set(item.key, result.record.id);
   });
 
-  fixture.records.forEach((item, index) => {
+  listed.forEach((item, index) => {
     const id = ids.get(item.key);
     const createdAt = store.row(id).createdAt;
     const wanted = [...(item.links ?? [])];

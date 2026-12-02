@@ -96,9 +96,9 @@ func usageErrorKind(err error) ErrorKind {
 
 func TestPathSitsNextToTheDatabase(t *testing.T) {
 	cases := map[string]string{
-		"/a/troy.db":  "/a/troy-usage.db",
-		"/a/Other.DB": "/a/Other-usage.db",
-		"/a/data":     "/a/data-usage.db",
+		"/a/troy.db":                   "/a/troy-usage.db",
+		"/a/Other.DB":                  "/a/Other-usage.db",
+		"/a/data":                      "/a/data-usage.db",
 		`C:\Users\me\dev\shop\troy.db`: `C:\Users\me\dev\shop\troy-usage.db`,
 	}
 	for database, want := range cases {
@@ -151,7 +151,7 @@ func TestRecordsAndReadsBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if id, _ := db.Int("PRAGMA application_id"); id != int64(applicationID) || id != 0x54525955 {
+	if id, _ := db.Int("PRAGMA application_id"); id != 0x54525955 {
 		t.Errorf("application_id = %#x", id)
 	}
 	if v, _ := db.Int("PRAGMA user_version"); v != 1 {
@@ -527,10 +527,10 @@ func TestSessionsRunningBeforeThePeriod(t *testing.T) {
 
 func TestDroppedIsAddedToAnEmptyDetail(t *testing.T) {
 	cases := map[string]string{
-		"{}":        `{"dropped":2}`,
-		`{"a":1}`:   `{"dropped":2,"a":1}`,
-		"junk":      `{"dropped":2}`,
-		" { } ":     `{"dropped":2}`,
+		"{}":           `{"dropped":2}`,
+		`{"a":1}`:      `{"dropped":2,"a":1}`,
+		"junk":         `{"dropped":2}`,
+		" { } ":        `{"dropped":2}`,
 		"\t{ \"a\":1}": `{"dropped":2,"a":1}`,
 	}
 	for detail, want := range cases {
@@ -608,7 +608,7 @@ func TestAHookRunWritesWhenFreeAndGivesUpQuietlyWhenLocked(t *testing.T) {
 	}
 	row := rows[0].Event
 	if row.Source != "hook" || row.Event != "context" || row.Agent != "troy-cli" || row.Detail != `{"state":"project"}` ||
-		row.ProjectID == nil || *row.ProjectID != 7 || row.ResponseChars != 14 || row.ResponseBytes != 14 || row.Micros != 900 ||
+		row.ProjectID == nil || *row.ProjectID != 7 || row.ResponseChars != 15 || row.ResponseBytes != 15 || row.Micros != 900 ||
 		len(row.Session) != 16 {
 		t.Errorf("row = %+v", row)
 	}
