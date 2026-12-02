@@ -195,13 +195,20 @@ extension Store {
         var claimedAt: Int64?
         var rev: Int
         var updatedAt: Int64
+        var updatedBy: String
         var bodyLength: Int
     }
 
-    /// Returns true when something was written.
-    func applyPatch(_ db: Database, id: Int64, _ patch: CheckedPatch, agent: String) throws -> Bool {
+    struct PatchOutcome {
+        /// False when the patch changed nothing; nothing was written.
+        var changed: Bool
+        /// The project the record was in, when this patch moved it.
+        var movedFrom: Int64?
+    }
+
+    func applyPatch(_ db: Database, id: Int64, _ patch: CheckedPatch, agent: String) throws -> PatchOutcome {
         guard let old = try db.first(
-            "SELECT project_id, kind, status, title, tags, paths, assignee, claimed_at, rev, updated_at, length(body) FROM records WHERE id = ?",
+            "SELECT project_id, kind, status, title, tags, paths, assignee, claimed_at, rev, updated_at, updated_by, length(body) FROM records WHERE id = ?",
             [.int(id)],
             { row in
                 OldRow(
@@ -209,7 +216,7 @@ extension Store {
                     status: RecordStatus(rawValue: row.text()) ?? .open, title: row.text(),
                     tags: JSONText.decodeStrings(row.text()), paths: JSONText.decodeStrings(row.text()),
                     assignee: row.optText(), claimedAt: row.optInt(), rev: Int(row.int()), updatedAt: row.int(),
-                    bodyLength: Int(row.int())
+                    updatedBy: row.text(), bodyLength: Int(row.int())
                 )
             }
         ) else { throw TroyError.notFound("No record #\(id).") }
@@ -257,23 +264,35 @@ extension Store {
             sets.append("paths = ?")
             args.append(.text(JSONText.encode(paths)))
         }
+        // While another agent holds the record, a status change or a move needs an explicit takeover.
+        // Checking only "doing" would leave a way round the claim: set it to open, then claim it.
+        let heldByOther = old.status == .doing && old.assignee != nil && old.assignee != agent
+        let holder = old.assignee ?? ""
+        let claimed = old.claimedAt.map { ", claimed " + Age.ago(since: Clock.date($0), now: Clock.date(now)) } ?? ""
+        var movedFrom: Int64?
         if let projectID = patch.projectID, projectID != old.projectID {
-            guard try db.exists("SELECT 1 FROM projects WHERE id = ?", [.int(projectID)]) else {
+            guard let state = try db.first("SELECT status FROM projects WHERE id = ?", [.int(projectID)], { $0.text() }) else {
                 throw TroyError.notFound("No project #\(projectID).")
+            }
+            // Checked here, in the write, because the project can be archived while a caller decides.
+            if state == ProjectStatus.archived.rawValue {
+                throw TroyError.conflict("Project #\(projectID) is archived, so nothing is moved into it. Unarchive it first.")
+            }
+            // Moved, the record would leave the project its holder works in and reads.
+            if heldByOther && !patch.takeover {
+                throw TroyError.conflict(
+                    "#\(id) is in progress by \(holder)\(claimed), so it stays in its project. Leave it there, or take it over if that session is gone."
+                )
             }
             sets.append("project_id = ?")
             args.append(.int(projectID))
+            movedFrom = old.projectID
         }
 
         if let status = patch.status {
             var claims = false
             var clears = false
-            // While another agent holds the record, any status change needs an explicit takeover.
-            // Checking only "doing" would leave a way round the claim: set it to open, then claim it.
-            let heldByOther = old.status == .doing && old.assignee != nil && old.assignee != agent
             if heldByOther && !patch.takeover {
-                let holder = old.assignee ?? ""
-                let claimed = old.claimedAt.map { ", claimed " + Age.ago(since: Clock.date($0), now: Clock.date(now)) } ?? ""
                 throw TroyError.conflict(
                     "#\(id) is in progress by \(holder)\(claimed). Pick other work, or take it over if that session is gone."
                 )
@@ -298,7 +317,9 @@ extension Store {
             }
         }
 
-        if sets.isEmpty { return false }
+        if sets.isEmpty { return PatchOutcome(changed: false, movedFrom: nil) }
+        // Moved and nothing else: the record says the same as before, only somewhere else.
+        let onlyMoved = movedFrom != nil && sets.count == 1
         sets.append("rev = rev + 1")
         sets.append("updated_at = ?")
         args.append(.int(max(now, old.updatedAt + 1)))
@@ -306,7 +327,17 @@ extension Store {
         args.append(.text(agent))
         args.append(.int(id))
         try db.run("UPDATE records SET \(sets.joined(separator: ", ")) WHERE id = ?", args)
-        return true
+        if onlyMoved {
+            // The history has the move with its own time and author: the version trigger took
+            // them from the row as it was just written. The record itself keeps the time its
+            // content last changed, because that is what "recent" is read from. Left at now, a
+            // batch of old records moved into a project would stand above its latest work, each
+            // of them as fresh as the move. (This second write is not one the trigger records.)
+            try db.run(
+                "UPDATE records SET updated_at = ?, updated_by = ? WHERE id = ?",
+                [.int(old.updatedAt), .text(old.updatedBy), .int(id)])
+        }
+        return PatchOutcome(changed: true, movedFrom: movedFrom)
     }
 
     // MARK: History and tags

@@ -100,6 +100,15 @@ import Testing
         #expect(guides[0].manual.contains("'/opt/my tools/troy'"))
         #expect(AgentGuide.sessionStartHook(binary: "/x/troy").contains("/x/troy context --quiet"))
         #expect(JSON.parse(AgentGuide.sessionStartHook(binary: "/x/troy")) != nil)
+        // The printed hook is the one connecting writes, time limit included.
+        #expect(AgentGuide.sessionStartHook(binary: "/x/troy").contains(SessionHook.group(command: "/x/troy context --quiet")))
+        // A server with a database of its own gets a hook that reads the same one.
+        let chosen = AgentGuide.sessionStartHook(binary: "/x/troy", database: "/data/my troy.db")
+        #expect(chosen.contains("/x/troy --db '/data/my troy.db' context --quiet"))
+        #expect(JSON.parse(chosen) != nil)
+        // The hook runs in whatever folder a session starts in, so a relative path is made absolute here.
+        let relative = AgentGuide.sessionStartHook(binary: "/x/troy", database: "team/troy.db")
+        #expect(relative.contains("--db \(FileManager.default.currentDirectoryPath)/team/troy.db context --quiet"))
     }
 
     /// Claude Code refuses a tool no rule allows in a session nobody watches, so connecting it
@@ -108,5 +117,59 @@ import Testing
         let guides = MCPClients.guides(binary: "/x/troy")
         #expect(guides[0].followUp?.contains("\"permissions\": { \"allow\": [\"mcp__\(MCPClients.serverName)\"] }") == true)
         #expect(guides.dropFirst().allSatisfy { $0.followUp == nil })
+    }
+
+    /// Connecting a client that has hooks also adds the session-start hook, so each guide says
+    /// where that client keeps them. Codex's folder follows `CODEX_HOME`.
+    @Test func clientsWithHooksSayWhereTheyKeepThem() {
+        let guides = MCPClients.guides(binary: "/x/troy")
+        #expect(guides[0].hooks?.file == "~/.claude/settings.json")
+        #expect(guides[0].hooks?.inlineFile == nil)
+        #expect(guides[1].id == "codex")
+        #expect(guides[1].hooks?.note.contains("only after you have reviewed and trusted it") == true)
+        #expect(guides.dropFirst(2).allSatisfy { $0.hooks == nil })
+        #expect(MCPClients.codexHome([:]) == "~/.codex")
+        #expect(MCPClients.codexHome(["CODEX_HOME": " "]) == "~/.codex")
+        #expect(MCPClients.codexHome(["CODEX_HOME": "/work/codex/"]) == "/work/codex")
+        // A second Claude Code profile has its own settings and its own list of servers.
+        #expect(MCPClients.claudeFiles([:]) == ("~/.claude/settings.json", "~/.claude.json"))
+        #expect(MCPClients.claudeFiles(["CLAUDE_CONFIG_DIR": "/work/claude/"]) == ("/work/claude/settings.json", "/work/claude/.claude.json"))
+    }
+
+    /// The client's own command runs through the login shell and may be pointed at another
+    /// profile there than this process knows of (an app started from Finder). The hook then goes
+    /// where the server is registered, not into the default profile.
+    @Test func theHookGoesToTheProfileTheClientsCommandUses() {
+        let shell = ["CLAUDE_CONFIG_DIR": "/work/claude", "CODEX_HOME": "/work/codex"]
+        let guides = MCPClients.guides(binary: "/x/troy", environment: [:])
+        let claude = MCPClients.settled(guides[0], process: [:], shell: shell)
+        #expect(claude.statusFile == "/work/claude/.claude.json" && claude.hooks?.file == "/work/claude/settings.json")
+        #expect(claude.hooks?.note == guides[0].hooks?.note && claude.manual == guides[0].manual)
+        let codex = MCPClients.settled(guides[1], process: [:], shell: shell)
+        #expect(codex.statusFile == "/work/codex/config.toml")
+        #expect(codex.hooks?.file == "/work/codex/hooks.json" && codex.hooks?.inlineFile == "/work/codex/config.toml")
+        // Nothing to learn from the shell: as it was.
+        #expect(MCPClients.settled(guides[0], process: [:], shell: [:]) == guides[0])
+        // A guide that was built to point somewhere else keeps its files, as does a client without hooks.
+        var elsewhere = guides[0]
+        elsewhere.hooks?.file = "/tmp/elsewhere/settings.json"
+        #expect(MCPClients.settled(elsewhere, process: [:], shell: shell) == elsewhere)
+        #expect(MCPClients.settled(guides[2], process: [:], shell: shell) == guides[2])
+    }
+
+    @Test func theRegisteredCommandIsReadFromEitherKindOfSettingsFile() throws {
+        let json = try temporaryFile(contents: #"{"mcpServers":{"other":{"command":"x"},"troy":{"command":"/opt/my tools/troy","args":["mcp"]}}}"#)
+        defer { try? FileManager.default.removeItem(atPath: (json as NSString).deletingLastPathComponent) }
+        #expect(MCPClients.registeredCommand(guide(path: json)) == "/opt/my tools/troy")
+        let toml = try temporaryFile("config.toml", contents: "[mcp_servers.other]\ncommand = \"x\"\n\n[mcp_servers.troy]\nargs = [\"mcp\"]\ncommand = \"/opt/my tools/troy\"\n\n[tui]\ncommand = \"y\"\n")
+        defer { try? FileManager.default.removeItem(atPath: (toml as NSString).deletingLastPathComponent) }
+        let codex = MCPClientGuide(
+            id: "codex", name: "Codex", method: .command(argv: ["codex"]), removeArgv: nil, statusFile: toml, statusKey: nil,
+            appPath: nil, manual: "")
+        #expect(MCPClients.registeredCommand(codex) == "/opt/my tools/troy")
+        // Not registered, or no file: nothing to tell.
+        try "[mcp_servers.other]\ncommand = \"x\"\n".write(toFile: toml, atomically: true, encoding: .utf8)
+        #expect(MCPClients.registeredCommand(codex) == nil)
+        #expect(MCPClients.registeredCommand(guide(path: json + ".missing")) == nil)
     }
 }

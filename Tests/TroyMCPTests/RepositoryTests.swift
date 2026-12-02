@@ -649,4 +649,38 @@ let gitAvailable = Repository.gitExecutable() != nil
         let text = note.detail + refused.detail + takeover.detail
         #expect(!text.contains("/") && !text.contains("export"))
     }
+    /// Work that moves to a repository of its own: the session still runs in the old project's
+    /// folder, so the first save for the new folder says where the earlier records are and how
+    /// to bring them over. Nothing moves on its own.
+    @Test func aProjectCreatedFromAnotherProjectsSessionSaysHowToMoveRecords() throws {
+        let dir = try RepoDir()
+        let old = try dir.folder("shop", git: true)
+        let new = try dir.folder("shop-docs", git: true)
+        let h = try Harness(workingDirectory: old)
+        let first = h.ok("troy_save", ["project": .string(old), "kind": "task", "title": "Write the upgrade guide"])
+        #expect(first.hasPrefix("Created project #1 \"shop\", linked to \(old).\nSaved #1 "))
+
+        let split = h.ok("troy_save", ["project": .string(new), "kind": "result", "title": "Moved the guide to its own repository"])
+        let lines = split.split(separator: "\n").map(String.init)
+        #expect(lines.count == 3)
+        #expect(lines.first == "Created project #2 \"shop-docs\", linked to \(new).")
+        #expect(lines.dropFirst().first == "This session runs in project #1 \"shop\". If records there belong to this project instead, move them with troy_update {\"id\": …, \"project\": 2}; link the ones both projects need.")
+        #expect(lines.last?.hasPrefix("Saved #2 ") == true)
+        // Following it.
+        #expect(h.ok("troy_update", ["id": 1, "project": 2]).contains("moved from project #1 shop to #2 shop-docs"))
+        #expect(h.ok("troy_context", ["project": .string(new)]).contains("READY\n#1 Write the upgrade guide"))
+
+        // A session that runs in the new folder itself, or in no project's folder, is told nothing.
+        let third = try dir.folder("third", git: true)
+        let inside = try Harness(store: h.store, workingDirectory: third)
+        #expect(!inside.ok("troy_save", ["project": .string(third), "kind": "note", "title": "x"]).contains("This session runs"))
+        let fourth = try dir.folder("fourth", git: true)
+        let elsewhere = try Harness(store: h.store, workingDirectory: "/nonexistent/folder")
+        #expect(!elsewhere.ok("troy_save", ["project": .string(fourth), "kind": "note", "title": "y"]).contains("This session runs"))
+        // `TROY_PROJECT` says which project the session works in, as it does for troy_context: a
+        // session that names the new folder there is not sent back to the folder it runs in.
+        let fifth = try dir.folder("fifth", git: true)
+        let chosen = try Harness(store: h.store, environment: ["TROY_PROJECT": fifth], workingDirectory: old)
+        #expect(!chosen.ok("troy_save", ["project": .string(fifth), "kind": "note", "title": "z"]).contains("This session runs"))
+    }
 }

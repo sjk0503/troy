@@ -44,8 +44,11 @@ Open **Settings → Connections** in the app and press Connect, or use the comma
 
 ```bash
 troy connect              # lists the clients found on this Mac and whether they are connected
-troy connect claude-code  # registers Troy with Claude Code
+troy connect claude-code  # registers Troy with Claude Code and adds the session-start hook
+troy connect codex        # the same for Codex
 ```
+
+For Claude Code and Codex, connecting also adds a **session-start hook** to the client's hooks file (`~/.claude/settings.json`, `~/.codex/hooks.json`): it puts the project's state in front of the agent before its first turn, so the agent does not have to decide to ask for it. Nothing else in the file is changed, and `troy connect <client> --remove` takes the hook out again. **Codex runs a new hook only after you have reviewed and trusted it**: `/hooks` in the CLI, **Review hooks** in the app.
 
 To do it by hand, point the client at the `troy` binary with the argument `mcp`:
 
@@ -101,13 +104,17 @@ DECISIONS IN EFFECT
 |---|---|
 | `troy_context` | The state of the project: in progress, ready, blocked, collisions, decisions in effect, recent. |
 | `troy_save` | Stores one record and its links. Replies with similar existing records and warnings. The first save in a folder creates its project. |
-| `troy_update` | Changes a record. `status: "doing"` claims it; `append` adds to the body without resending it. |
+| `troy_update` | Changes a record. `status: "doing"` claims it; `append` adds to the body without resending it; `project` moves it to another project. |
 | `troy_link` | Adds or removes a link between two records. |
 | `troy_search` | Finds records containing every word, with a snippet each. |
 | `troy_read` | Full records with their links. |
 | `troy_projects`, `troy_new_project` | Lists projects; creates one linked to a folder, under a name you choose. |
 
-The server tells agents to use these without being asked. A narrowly scoped prompt can still make an agent skip them (measured with Codex), so to put the same rule in a project's own instructions, paste the output of `troy guide` into its `AGENTS.md` or `CLAUDE.md`. Optionally add the session-start hook from `troy guide --hook`, which prints the project's state before the agent's first turn (in a folder without a project, how the first save creates one).
+The server tells agents to use these without being asked. An agent still has to decide to make the first call, though, and it may read the state late or not at all: asked a plain question, Codex did not call Troy once in three sessions. The session-start hook that `troy connect` adds takes that decision away: the client puts the project's state in front of the agent before its first turn (in a folder without a project, how the first save creates one).
+
+To add the hook by hand instead, `troy guide --hook` prints it. Merge it into `~/.claude/settings.json` for Claude Code, or into `~/.codex/hooks.json` for Codex (`$CODEX_HOME/hooks.json` when that is set; if your `config.toml` declares hooks itself, put it there, because Codex warns about a folder that uses both). If the server uses another database (`TROY_DB`), run `troy --db <path> guide --hook` so that the hook reads the same one.
+
+A narrowly scoped prompt can still make an agent skip saving (measured with Codex), so to put the rule in a project's own instructions as well, paste the output of `troy guide` into its `AGENTS.md` or `CLAUDE.md`.
 
 ## The graph
 

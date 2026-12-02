@@ -359,9 +359,12 @@ public struct UpdateResult: Hashable, Sendable {
     /// False when the patch changed nothing; nothing was written.
     public var changed: Bool
     public var advisories: [Advisory]
+    /// The project the record was in before, when this update moved it. Read in the same write
+    /// that moved it, so two sessions moving one record each learn where it really came from.
+    public var movedFrom: Int64?
 
-    public init(record: Record, changed: Bool, advisories: [Advisory] = []) {
-        self.record = record; self.changed = changed; self.advisories = advisories
+    public init(record: Record, changed: Bool, advisories: [Advisory] = [], movedFrom: Int64? = nil) {
+        self.record = record; self.changed = changed; self.advisories = advisories; self.movedFrom = movedFrom
     }
 }
 

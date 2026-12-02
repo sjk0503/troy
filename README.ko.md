@@ -44,8 +44,11 @@ make install
 
 ```bash
 troy connect              # 이 Mac에서 찾은 클라이언트와 연결 여부를 보여 줍니다
-troy connect claude-code  # Claude Code에 Troy를 등록합니다
+troy connect claude-code  # Claude Code에 Troy를 등록하고 세션 시작 훅을 넣습니다
+troy connect codex        # Codex도 같습니다
 ```
+
+Claude Code와 Codex는 연결할 때 클라이언트의 훅 파일(`~/.claude/settings.json`, `~/.codex/hooks.json`)에 **세션 시작 훅**도 함께 들어갑니다. 훅은 에이전트의 첫 턴 전에 프로젝트 상태를 보여 주므로, 에이전트가 상태를 읽을지 스스로 정할 필요가 없습니다. 파일의 다른 내용은 바뀌지 않고, `troy connect <클라이언트> --remove`를 실행하면 훅도 함께 빠집니다. **Codex는 새 훅을 사용자가 검토하고 신뢰한 뒤에만 실행합니다.** CLI에서는 `/hooks`, 앱에서는 **Review hooks**에서 신뢰하세요.
 
 직접 등록하려면 클라이언트가 `troy` 실행 파일을 `mcp` 인자와 함께 실행하도록 설정합니다.
 
@@ -103,13 +106,17 @@ DECISIONS IN EFFECT
 |---|---|
 | `troy_context` | 프로젝트 상태: 진행 중, 바로 시작 가능, 막힘, 충돌, 유효한 결정, 최근 기록 |
 | `troy_save` | 기록 하나와 그 연결을 저장합니다. 비슷한 기존 기록과 경고를 함께 돌려줍니다. 폴더에서 처음 저장하면 프로젝트가 만들어집니다 |
-| `troy_update` | 기록을 고칩니다. `status: "doing"`은 점유, `append`는 본문을 다시 보내지 않고 덧붙이기입니다 |
+| `troy_update` | 기록을 고칩니다. `status: "doing"`은 점유, `append`는 본문을 다시 보내지 않고 덧붙이기, `project`는 다른 프로젝트로 옮기기입니다 |
 | `troy_link` | 두 기록 사이의 연결을 만들거나 지웁니다 |
 | `troy_search` | 모든 낱말을 포함한 기록을 찾아 발췌와 함께 돌려줍니다 |
 | `troy_read` | 기록 전문과 연결을 돌려줍니다 |
 | `troy_projects`, `troy_new_project` | 프로젝트 목록, 원하는 이름으로 폴더에 연결된 새 프로젝트 만들기 |
 
-시키지 않아도 이 도구들을 쓰라고 서버가 에이전트에게 알려 줍니다. 그래도 범위를 좁게 못 박은 지시에서는 에이전트가 건너뛸 수 있습니다(Codex에서 확인). 같은 규칙을 프로젝트 지침에도 넣으려면 `troy guide`의 출력을 `AGENTS.md`나 `CLAUDE.md`에 붙여 넣으세요. 원하면 `troy guide --hook`이 주는 세션 시작 훅을 걸어 에이전트의 첫 턴 전에 프로젝트 상태가 보이게 하세요. 프로젝트가 아직 없는 폴더에서는 첫 저장으로 프로젝트를 만드는 법이 대신 보입니다.
+시키지 않아도 이 도구들을 쓰라고 서버가 에이전트에게 알려 줍니다. 그래도 첫 호출을 할지는 에이전트가 정하기 때문에 상태를 늦게 읽거나 아예 읽지 않을 수 있습니다. 평범한 질문을 받은 Codex는 세 번 중 한 번도 Troy를 부르지 않았습니다. `troy connect`가 넣어 주는 세션 시작 훅이 있으면 그 판단이 필요 없어집니다. 클라이언트가 에이전트의 첫 턴 전에 프로젝트 상태를 보여 주기 때문입니다. 프로젝트가 아직 없는 폴더에서는 첫 저장으로 프로젝트를 만드는 법이 대신 보입니다.
+
+훅을 직접 넣으려면 `troy guide --hook`의 출력을 Claude Code는 `~/.claude/settings.json`에, Codex는 `~/.codex/hooks.json`(`CODEX_HOME`을 쓰면 `$CODEX_HOME/hooks.json`)에 합쳐 넣습니다. `config.toml`에 이미 훅을 선언해 두었다면 거기에 넣으세요. Codex는 한 폴더에서 두 방식을 함께 쓰면 경고합니다. 서버가 다른 데이터베이스(`TROY_DB`)를 쓴다면 `troy --db <경로> guide --hook`으로 출력해 훅도 같은 데이터베이스를 읽게 하세요.
+
+범위를 좁게 못 박은 지시에서는 에이전트가 저장을 건너뛸 수 있습니다(Codex에서 확인). 같은 규칙을 프로젝트 지침에도 넣으려면 `troy guide`의 출력을 `AGENTS.md`나 `CLAUDE.md`에 붙여 넣으세요.
 
 ## 그래프
 

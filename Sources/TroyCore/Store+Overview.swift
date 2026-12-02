@@ -1,7 +1,7 @@
 import Foundation
 
 extension Store {
-    func buildOverview(_ db: Database, projectID: Int64) throws -> ProjectOverview {
+    func buildOverview(_ db: Database, projectID: Int64, leavingOutSuperseded: Bool = false) throws -> ProjectOverview {
         let project = try fetchProject(db, id: projectID)
         let stats = try projectStats(db, projectID: projectID)
         var kindCounts: [RecordKind: Int] = [:]
@@ -91,8 +91,10 @@ extension Store {
             listed.insert(collision.first.id)
             listed.insert(collision.second.id)
         }
+        // Left out before the list is cut, so their places go to records that still stand.
+        let standing = leavingOutSuperseded ? "AND NOT \(replaced)" : ""
         let candidates = try db.query(
-            "SELECT \(Columns.summary()) FROM records r WHERE r.project_id = ? ORDER BY r.updated_at DESC, r.id DESC LIMIT ?",
+            "SELECT \(Columns.summary()) FROM records r WHERE r.project_id = ? \(standing) ORDER BY r.updated_at DESC, r.id DESC LIMIT ?",
             [.int(projectID), .int(Int64(Limits.overviewRecent + listed.count))], readSummary
         )
         let recent = Array(candidates.filter { !listed.contains($0.id) }.prefix(Limits.overviewRecent))

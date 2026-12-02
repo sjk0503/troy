@@ -239,7 +239,8 @@ public struct ToolRuntime {
 
     // MARK: Reading
 
-    public func context(project reference: String?, maxChars: Int?) throws -> String {
+    /// - Parameter sessionStart: The caller is the session-start hook; see `TroyText.context`.
+    public func context(project reference: String?, maxChars: Int?, sessionStart: Bool = false) throws -> String {
         let project: Project
         // Nothing named means the working folder. A named folder is treated the same way: an agent
         // told to start with troy_context often passes the folder it is in, and an error there
@@ -262,13 +263,45 @@ public struct ToolRuntime {
         } else {
             project = try self.project(reference)
         }
-        let overview = try store.overview(projectID: project.id)
+        let overview = try store.overview(projectID: project.id, leavingOutSuperseded: true)
         usage.projectID = project.id
         usage.set("state", "project")
         usage.set("records", .int(Int64(overview.stats.records)))
         usage.set("doing", .int(Int64(overview.stats.doing)))
         usage.set("advisories", .int(Int64(overview.collisions.count)))
-        return TroyText.context(overview, maxChars: maxChars ?? TroyText.contextDefaultChars)
+        return TroyText.context(overview, maxChars: maxChars ?? TroyText.contextDefaultChars, sessionStart: sessionStart)
+    }
+
+    /// The project this session works in, as `troy_context` without arguments picks it:
+    /// `$TROY_PROJECT` when set, else the project of the working folder. Nil when there is none.
+    func sessionProject() -> Project? {
+        if named(nil) != nil { return try? explicitProject(nil) }
+        return try? projectForWorkingDirectory()
+    }
+
+    /// The project a record is moved to: an id or the exact name, and nothing looser. A move by
+    /// a number that is no project's id, a half-typed name or a folder that happens to be linked
+    /// would put the record somewhere nobody meant, so each of these is refused instead.
+    func moveTarget(_ reference: String) throws -> Project {
+        let found: Project
+        // A number, negative ones included, is only ever an id: a project that happens to be
+        // named "99" is reached by its own id.
+        let digits = reference.hasPrefix("-") ? reference.dropFirst() : Substring(reference)
+        if !digits.isEmpty, digits.allSatisfy({ $0.isASCII && $0.isNumber }) {
+            guard let id = Int64(reference), let match = try? store.project(id: id) else {
+                let active = try store.projects().map { "#\($0.project.id) \($0.project.name)" }.joined(separator: ", ")
+                throw ToolError("No project #\(reference), so nothing was changed. " + (active.isEmpty ? "There are no active projects." : "Projects: \(active)."))
+            }
+            found = match
+        } else {
+            // The store's own rule for what one name is (the rule that keeps names unique), so
+            // two names it tells apart are never taken for each other here.
+            found = try store.resolveProject(reference: reference, directory: nil, exactName: true)
+        }
+        guard found.status == .active else {
+            throw ToolError("Project #\(found.id) \"\(found.name)\" is archived, so nothing is moved into it. Unarchive it in the Troy app first.")
+        }
+        return found
     }
 
     public func search(

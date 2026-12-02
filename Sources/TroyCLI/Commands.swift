@@ -31,7 +31,7 @@ enum Commands {
         guard let store = try? Store(path: path, agent: "troy-cli") else { return ("", nil, "none") }
         let usage = UsageNote()
         let runtime = ToolRuntime(store: store, environment: environment, workingDirectory: folder, usage: usage)
-        guard let text = try? runtime.context(project: project, maxChars: maxChars) else { return ("", nil, "none") }
+        guard let text = try? runtime.context(project: project, maxChars: maxChars, sessionStart: true) else { return ("", nil, "none") }
         let state = usage.fields["state"]?.string == "pending" ? "pending" : "project"
         return (text, usage.projectID, state)
     }
@@ -147,16 +147,19 @@ enum Commands {
         StatsCommand.command,
         Command(
             name: "guide", synopsis: "[--hook]",
-            summary: "Print the section to paste into AGENTS.md or CLAUDE.md. --hook prints the Claude Code session-start hook for this binary.",
+            summary: "Print the section to paste into AGENTS.md or CLAUDE.md. --hook prints the session-start hook for this binary (and for the database, when --db or $TROY_DB names one): it goes into ~/.claude/settings.json for Claude Code and into ~/.codex/hooks.json for Codex.",
             flags: ["hook"]
-        ) { parsed, console, _ in
+        ) { parsed, console, context in
+            // A database named here is the one the server uses, so the hook has to read it too:
+            // with the default one it would print another database's project numbers.
+            let database = context.db ?? ProcessInfo.processInfo.environment["TROY_DB"].flatMap { $0.isEmpty ? nil : $0 }
             console.out(parsed.flags.contains("hook")
-                ? AgentGuide.sessionStartHook(binary: MCPClients.defaultBinary()) : AgentGuide.projectSnippet)
+                ? AgentGuide.sessionStartHook(binary: MCPClients.defaultBinary(), database: database) : AgentGuide.projectSnippet)
             return 0
         },
         Command(
             name: "connect", synopsis: "[<client>] [--remove]",
-            summary: "List the AI clients Troy can register with, or connect (or with --remove, disconnect) one by id.",
+            summary: "List the AI clients Troy can register with, or connect (or with --remove, disconnect) one by id. Connecting Claude Code or Codex also adds the session-start hook to its hooks file; --remove takes it out again.",
             flags: ["remove"]
         ) { parsed, console, _ in
             let binary = MCPClients.defaultBinary()
@@ -168,7 +171,11 @@ enum Commands {
                 for guide in guides {
                     let installed = MCPClients.isInstalled(guide) ? "installed" : "not installed"
                     let connected = MCPClients.isConnected(guide).map { $0 ? "connected" : "not connected" } ?? "unknown"
-                    console.out("\(guide.id)  \(guide.name)  (\(installed), \(connected))")
+                    var facts = [installed, connected]
+                    if guide.hooks != nil {
+                        facts.append(MCPClients.hasHook(guide).map { $0 ? "session-start hook added" : "no session-start hook" } ?? "session-start hook unknown")
+                    }
+                    console.out("\(guide.id)  \(guide.name)  (\(facts.joined(separator: ", ")))")
                     console.out(guide.manual.split(separator: "\n", omittingEmptySubsequences: false).map { "    " + $0 }.joined(separator: "\n"))
                 }
                 console.out("\nConnect one with: troy connect <client>")

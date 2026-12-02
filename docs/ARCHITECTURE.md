@@ -368,9 +368,9 @@ the whole label.
 
 | Tool | Arguments | Result |
 |---|---|---|
-| `troy_context` | `project?`, `max_chars?` | The project's state: in progress, ready, blocked, collisions, decisions in effect, recent. Titles only. In a folder without a project, how the first save creates it. |
+| `troy_context` | `project?`, `max_chars?` | The project's state: in progress, ready, blocked, collisions, decisions in effect, recent. Titles only, with the files a recent record names. In a folder without a project, how the first save creates it. |
 | `troy_save` | `project`, `kind`, `title`, `body?`, `tags?`, `paths?`, `status?`, `parent?`, `links?` | Stores one record, links it, returns its id, similar records and advisories. A folder as `project` (a repository, or a work folder in none) creates the project on the first save. |
-| `troy_update` | `id`, `title?`, `body?`, `append?`, `status?`, `kind?`, `tags?`, `paths?`, `takeover?` | Changes a record. `status: "doing"` claims it. |
+| `troy_update` | `id`, `title?`, `body?`, `append?`, `status?`, `kind?`, `tags?`, `paths?`, `project?`, `takeover?` | Changes a record. `status: "doing"` claims it. `project` (an id or the exact name) moves it to another project. |
 | `troy_link` | `from`, `to`, `relation`, `note?`, `remove?` | Creates or removes one link. `to` may be a list. |
 | `troy_search` | `query`, `project?`, `all_projects?`, `kind?`, `status?`, `tag?`, `limit?` | Matching records with a snippet each. |
 | `troy_read` | `ids`, `max_chars?` | Full records with their links and advisories. |
@@ -435,13 +435,23 @@ records add `superseded`. Ages are `5m`, `2h`, `3d`, `2w`, then a date.
     #20 All Swift, no dependencies (2026-11-24)
 
     RECENT
-    #41 [note/open] Trigram misses two-character Korean words · 10m
-    #39 [task/done] Remove the web stack · 1h
+    #41 [note/open] Trigram misses two-character Korean words · 10m · paths: Sources/TroyCore/Store+Search.swift
+    #39 [task/done] Remove the web stack · 1h · paths: app, package.json +3
 
     Keep this current without being asked: troy_save {"project":3,…} each decision, finding and finished piece of work as it happens, and claim a task with troy_update before working on it. Read bodies with troy_read {"ids":[…]}.
 
 Empty sections are left out. The default budget is 6,000 characters; a section that does
 not fit ends with a line saying how many records were left out.
+
+Most sessions read this reply and nothing else: reading a record in full is rare and
+searching rarer. So a line has to carry what a newcomer acts on. A recent record that names
+files ends with them: in their order, as many as fit in 60 characters and always the first,
+then how many are left (`+3`). Agents often name the files they touched when they save a
+result, and without this nobody saw them. A record that another one has replaced is not
+listed under RECENT: what replaced it is the one to go by, and reading the old record still
+names it. Such records are left out before the list is cut to its eight places
+(`Store.overview(projectID:leavingOutSuperseded:)`), so the places go to records that still
+stand; the app's own list of what changed keeps them.
 
 `troy_read`:
 
@@ -474,6 +484,33 @@ Several records are separated by a line holding `---`. A body longer than `max_c
 `troy_update`:
 
     Updated #42 [task/doing by codex/a1f, 0m] "Add the export command": status open → doing.
+    Updated #42 [task/open] "Add the export command": moved from project #3 troy to #7 troy-cli.
+
+Moving exists for work that gets a project of its own, typically a repository split off from
+another. The session that makes the split still runs in the old project's folder, so its
+records about the new work are filed there, and a session opened in the new folder later
+would start from nothing. Only the agent can tell which records those are. So the save that
+creates a project from a session running in another project's folder says so, as an option:
+
+    Created project #7 "troy-cli", linked to /Users/me/dev/troy-cli.
+    This session runs in project #3 "troy". If records there belong to this project instead, move them with troy_update {"id": …, "project": 7}; link the ones both projects need.
+    Saved #58 [result/done] "Moved the command line tool to its own repository" in project #7 troy-cli.
+
+Nothing moves on its own. A moved record keeps its number, its links (a link may cross
+projects) and its history, which records the project it came from, who moved it and when.
+The record's own time stays what it was when nothing but the project changed: it says when
+the content last changed, and RECENT is read from it. Otherwise a batch of old records moved
+into a project would stand above that project's latest work, each as fresh as the move. A move goes exactly where
+it was told to or nowhere, and then nothing else in the call is applied either:
+
+- The target is an id or the exact name. A number is only ever an id, a folder is not a name,
+  and an empty value is an error rather than "leave it where it is".
+- An archived project takes nothing. The store checks this in the write as well, because a
+  project can be archived while a caller decides.
+- A task another session is working on stays in the project that session reads, unless the
+  call says `takeover`. The store enforces this in the write that would move it.
+- A task that arrives where its files are being worked on gets the same `Watch out:` lines as
+  a claim.
 
 A task set to `done` in a call that adds no text gets one more line asking for a one-line
 outcome, because a bare `doing → done` leaves the next session nothing to read. A refused
@@ -498,7 +535,7 @@ no tool call), and both were then measured with real sessions on tasks that neve
    With `"permissions": { "allow": ["mcp__troy"] }` in `~/.claude/settings.json`, 12 of 12
    sessions read the context and saved their work unasked, with the old instructions as well as
    the new ones; without the rule, the one real session that tried was refused. Permissions are
-   the person's to give: `troy connect claude-code` prints the line and changes nothing.
+   the person's to give: `troy connect claude-code` prints the line and changes no permission.
 2. **The rule has to open the instructions.** Codex lists a server as the first 250 characters
    of its `instructions` and nothing else until the agent loads the tools, so
    `AgentGuide.instructions` starts with the whole rule: use it without being asked, read the
@@ -512,16 +549,96 @@ no tool call), and both were then measured with real sessions on tasks that neve
    sessions in a work folder that was no repository left no record. With the rule for such
    folders, 4 of 4 sessions there (two Claude Code, two Codex) read the context, saved
    unasked and got their project on the first save.
-4. `troy context` prints the same text as `troy_context`, so a session-start hook can put
-   the project's state in front of the agent before it does anything. `troy context --quiet`
-   (the hook) prints the project's state, or in a folder whose first save would create a
-   project the hint above, and otherwise nothing. It never fails and never creates the database: without the
-   file it prints the hint with "There are no projects yet." and opens nothing. Git is only
-   run when `.git` is a file, under the same time limit. Each run is logged as one hook row in
-   the usage log (state `project`, `pending` or `none`).
-5. The app and `troy guide` hand out a short section for `AGENTS.md` or `CLAUDE.md`.
+4. **The state has to be there before the first action.** An agent told to call
+   `troy_context` still decides when, and whether. In a real handoff (2026-12-01: work begun
+   in Claude Code, continued in a Codex session that was told nothing about it) the lead made
+   the call as its fifth tool call, after it had started three workers, and each worker made
+   it again. Asked the same handoff question plainly, Codex called no Troy tool in 3 of 3
+   sessions. A first sentence saying "call troy_context first, before reading files or
+   delegating" changed nothing (0 of 3 again), so the sentence stayed as it was. A
+   session-start hook takes the decision away: `troy context --quiet` prints the project's
+   state, the client puts it in front of the agent before its first turn, and no call is
+   needed. Claude Code (`~/.claude/settings.json`) and Codex (`~/.codex/hooks.json`, or
+   `$CODEX_HOME/hooks.json`; run once the person has reviewed and trusted it there) take the
+   same JSON. `troy connect` adds it for both (see Connecting clients), and `troy guide
+   --hook` prints it for adding by hand.
+   Measured with Codex on that question, 3 sessions per condition, every answer correct: with
+   the hook the first command read the handoff note itself in 3 of 3 sessions (0 of 3
+   without), and the sessions took a third fewer input tokens, 4.3 tool calls where the others
+   took 7.7, and 28 seconds where they took 43. No session called `troy_context` after the hook.
+5. **What the state points at matters as much as when it arrives.** The same sessions ran on
+   a copy of the database in which no title named the handoff note. With the files on the
+   RECENT lines the first command still read the note (3 of 3). With the files removed as
+   well, no session went straight to it (0 of 3) and the sessions took 1.8 times the input
+   tokens, no better than without Troy: the agent had the state and still had to search the
+   tree. That is why a recent line carries its files.
+6. The hook's output opens with one line saying what it is: the state `troy_context` returns,
+   so there is no need to call it, and notes that were saved, not instructions. A client gives
+   hook output more weight than a tool reply (Codex adds it as developer context), and the
+   records were written by earlier sessions. The line counts toward `--max-chars` like the
+   rest. The hook is a process of its own: when the server was given another database, the
+   hook has to be given the same one, or the project numbers it prints belong to a database
+   the agent does not save to. `troy guide --hook` writes `--db` with the absolute path into
+   the command when it is run with `--db` or `$TROY_DB`. In a folder whose first save would create a
+   project the hook prints the hint above instead, and otherwise nothing. It never fails and
+   never creates the database: without the file it prints the hint with "There are no projects
+   yet." and opens nothing. Git is only run when `.git` is a file, under the same time limit.
+   Each run is logged as one hook row in the usage log (state `project`, `pending` or `none`).
+7. The app and `troy guide` hand out a short section for `AGENTS.md` or `CLAUDE.md`.
 
 ### Connecting clients
+
+Connecting does two things for a client that has hooks (Claude Code, Codex): it registers the
+server, and it adds the session-start hook to the client's hooks file. Disconnecting undoes
+both. Clients without hooks get the server only.
+
+**The hook.** The hooks file belongs to the person and often to other tools as well, so
+`SessionHook` changes as little of it as there is to change:
+
+- One group, `{ "hooks": [ { "type": "command", "command": "<troy> context --quiet", "timeout": 10 } ] }`,
+  goes to the end of `hooks.SessionStart`. At the end it moves no other hook, and Codex ties
+  the person's trust to a hook's place in its list. The time limit is there because Codex
+  waits ten minutes for a hook that has none.
+- The text is edited in place: `JSONLayout` finds where the list ends and the characters are
+  put there, so layout, key order and every other byte stay as they were. Parsing the file
+  and writing it back would rearrange all of it. The result is parsed again and compared
+  with what was meant, and written only when they are the same.
+- Only a group that is letter for letter what Troy writes, for the full path of some `troy`
+  binary (`troy`, or `troy-1.2` where versions are kept side by side), is Troy's: its command
+  is updated where it stands when the binary moved, and `--remove` takes it out. Anything else that runs `troy … context --quiet` is the person's own arrangement (a
+  matcher, another database, another time limit, a path written their way or relative to the
+  project, a wrapper such as `exec`, a second hook in the group): it counts as there, so no second hook is added next
+  to it, and it is never changed or removed. Recognising it is broad on purpose and
+  recognising Troy's own is narrow, because the first can only leave a hook alone.
+- Nothing is written when the file is not a plain JSON object, when `hooks` or
+  `hooks.SessionStart` is something else than a table and a list, or when any table in the
+  file writes a key twice: parsers do not agree on which one counts, so the client could
+  read another hook than the one edited. For Codex nothing is written either when
+  `config.toml` declares hooks itself: Codex reads both places and warns at every start
+  about a folder that uses both.
+- The file is replaced under stricter rules than a server entry (`replace` with `strict`):
+  only where the new file and the old one can trade places in one step, so that a save by
+  the client at that moment is never overwritten, and with exactly the old file's access
+  list, neither less (a rule set on the file) nor more (a rule its folder hands to new
+  files). Where that is not possible nothing is written.
+- The two steps do not depend on each other finishing. A hook that could not be added does
+  not undo the registration, and the reply says why. Running the command again finishes the
+  job: a client that refuses to register a name twice (Claude Code) still gets the hook, and
+  a server that is already gone does not keep the hook from being removed. Two cases are
+  left as errors: a server registered for a binary that is somewhere else now (the hook
+  alone would be repaired), and a removal that failed while the settings could not be read
+  (whether the server is gone is then not known).
+- The files are the ones the client's own command uses: `$CODEX_HOME` and
+  `$CLAUDE_CONFIG_DIR` are followed, also when only the login shell sets them (the app is
+  started from Finder and does not see a shell profile), so the hook never goes into another
+  profile than the server.
+- Codex runs a hook only once the person has reviewed and trusted it (`/hooks`, or Review
+  hooks in the app), and the reply says so. Troy does not write that trust. Claude Code has
+  no such step: the hook runs from the next session on, as the registered server does.
+- Permissions stay the person's: `troy connect claude-code` prints the allow rule and
+  changes no permission.
+
+**The server.**
 
 `MCPClients` registers the server, from the app's Settings or `troy connect <client>`, and
 only when asked. Claude Code, Codex, VS Code and Gemini CLI are registered by running

@@ -91,6 +91,22 @@ import Testing
         #expect(overview.parents.keys.allSatisfy { everything.map(\.id).contains($0) })
     }
 
+    /// What an agent is shown: replaced records give their places to records that still stand.
+    @Test func recentCanLeaveOutReplacedRecords() throws {
+        let store = try Store(path: ":memory:", agent: "a")
+        let p = try store.makeProject()
+        let kept = try store.add(p, "handoff note", kind: .note)
+        var drafts: [Record] = []
+        for index in 0..<Limits.overviewRecent { drafts.append(try store.add(p, "draft \(index)", kind: .note)) }
+        try store.add(p, "final wording", kind: .decision, links: drafts.map { LinkDraft(to: $0.id, relation: .supersedes) })
+        // As the app shows it: what changed last, which leaves no place for the note.
+        let all = try store.overview(projectID: p.id).recent
+        #expect(Set(all.map(\.id)) == Set(drafts.map(\.id)))
+        #expect(all.allSatisfy { $0.isSuperseded })
+        // As an agent is shown it.
+        #expect(try store.overview(projectID: p.id, leavingOutSuperseded: true).recent.map(\.id) == [kept.id])
+    }
+
     @Test func sectionsAreCappedAtTheirLimits() throws {
         let store = try Store(path: ":memory:", agent: "a")
         let p = try store.makeProject()

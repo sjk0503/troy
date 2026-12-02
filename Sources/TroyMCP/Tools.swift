@@ -77,7 +77,7 @@ enum Tools {
 
     static let context = ToolSpec(
         name: "troy_context", title: "Project state",
-        description: "Project state: in progress and by whom, ready, blocked, collisions, decisions in effect. Call once when starting work in a project. Returns titles with #ids; bodies via troy_read.",
+        description: "Project state: in progress and by whom, ready, blocked, collisions, decisions in effect, recent work and its files. Call once when starting work in a project. Returns titles with #ids; bodies via troy_read.",
         schema: schema([
             "project": ["type": ["integer", "string"], "description": "Default: the project of the working folder."],
             "max_chars": whole("Default 6000.", min: 1_000),
@@ -113,7 +113,7 @@ enum Tools {
 
     static let update = ToolSpec(
         name: "troy_update", title: "Update a record",
-        description: "Change a record: status (doing claims it, done finishes it), append to or rewrite the body, rename, retag. Claim work before starting; append the outcome when finishing. Refuses a claim another session holds.",
+        description: "Change a record: status (doing claims it, done finishes it), append to or rewrite the body, rename, retag, or move it to another project. Claim work before starting; append the outcome when finishing. Refuses a claim another session holds.",
         schema: schema([
             "id": recordNumber,
             "title": ["type": "string", "maxLength": .int(Int64(Limits.title))],
@@ -123,6 +123,7 @@ enum Tools {
             "kind": choice(kinds),
             "tags": strings("Replaces the tags.", maxItems: Limits.tagCount),
             "paths": strings("Replaces the paths.", maxItems: Limits.recordPaths),
+            "project": ["type": ["integer", "string"], "description": "Moves the record to this project: id or exact name."],
             "takeover": flag("Claim from a session that is gone."),
         ], required: ["id"]),
         readOnly: false, idempotent: false, alwaysLoad: true
@@ -254,7 +255,15 @@ extension ToolRuntime {
         if result.record.status == .doing, !result.deduplicated { usage.set("claim", "claimed") }
         let text = TroyText.saved(result, project: project)
         guard createdProject else { return text }
-        return "Created project #\(project.id) \"\(project.name)\", linked to \(project.paths.first ?? root(of: target)).\n" + text
+        var lines = ["Created project #\(project.id) \"\(project.name)\", linked to \(project.paths.first ?? root(of: target))."]
+        // The session runs in another project's folder, as when work moves to a repository of its
+        // own: what was saved about it so far is in that project, where a session opened in the
+        // new folder never sees it. Only the agent can tell which records those are, so it is told
+        // how to move them and nothing moves on its own.
+        if let session = sessionProject(), session.id != project.id {
+            lines.append("This session runs in project #\(session.id) \"\(session.name)\". If records there belong to this project instead, move them with troy_update {\"id\": …, \"project\": \(project.id)}; link the ones both projects need.")
+        }
+        return (lines + [text]).joined(separator: "\n")
     }
 
     private func root(of target: SaveTarget) -> String {
@@ -329,7 +338,7 @@ extension ToolRuntime {
     }
 
     func update(_ args: Arguments) throws -> String {
-        let fields = ["title", "body", "append", "status", "kind", "tags", "paths", "takeover"]
+        let fields = ["title", "body", "append", "status", "kind", "tags", "paths", "project", "takeover"]
         try args.allow(["id"] + fields)
         let id = try args.requiredRecordID("id")
         var patch = RecordPatch(
@@ -344,6 +353,16 @@ extension ToolRuntime {
         usage.set("id", .int(id))
         let old = try store.record(id: id)
         usage.projectID = old.projectID
+        var destination: Project?
+        if args.has("project") {
+            // Named and empty is a mistake, not "leave it where it is": the other changes in the
+            // call were meant for the record in its new project.
+            guard let reference = try args.project() else {
+                throw ToolError("\"project\" is empty, so nothing was changed. To move #\(id) pass a project's id or exact name; leave \"project\" out to keep it where it is.")
+            }
+            destination = try moveTarget(reference)
+            patch.projectID = destination?.id
+        }
         let result: UpdateResult
         do {
             result = try store.update(id: id, patch)
@@ -356,6 +375,10 @@ extension ToolRuntime {
             throw error
         }
         let record = result.record
+        if let origin = result.movedFrom {
+            usage.projectID = record.projectID
+            usage.set("moved_from", .int(origin))
+        }
         let tookOver = old.status == .doing && record.status == .doing && old.summary.assignee != nil
             && old.summary.assignee != record.summary.assignee
         if record.status != old.status { usage.set("status", .string(record.status.rawValue)) }
@@ -367,13 +390,20 @@ extension ToolRuntime {
         usage.set("advisories", .array(result.advisories.map { .string($0.kind.rawValue) }))
         let head = "#\(record.id) \(TroyText.tagline(record.summary)) \(TroyText.quoted(record.title))"
         guard result.changed else { return "No change to \(head): it already looked like that." }
-        var lines = ["Updated \(head): \(TroyText.changes(from: old, to: record, patch: patch))."]
+        var changes = TroyText.changes(from: old, to: record, patch: patch)
+        if let origin = result.movedFrom, let destination {
+            let name = (try? store.project(id: origin)).map { " \($0.name)" } ?? ""
+            let move = "moved from project #\(origin)\(name) to #\(destination.id) \(destination.name)"
+            changes = changes.isEmpty ? move : move + "; " + changes
+        }
+        var lines = ["Updated \(head): \(changes)."]
         if old.status == .doing, record.status == .doing, let before = old.summary.assignee, before != record.summary.assignee {
             lines[0].removeLast()
             lines[0] += " (took over from \(before))."
         }
         let claimed = record.status == .doing && (old.status != .doing || old.summary.assignee != record.summary.assignee)
-        if claimed, !result.advisories.isEmpty { lines.append(TroyText.advisories(result.advisories)) }
+        // A record that arrives in a project can collide with what is in progress there.
+        if claimed || result.movedFrom != nil, !result.advisories.isEmpty { lines.append(TroyText.advisories(result.advisories)) }
         let addsText = patch.append != nil || patch.body != nil
         if record.kind == .task, record.status == .done, old.status != .done, !addsText {
             lines.append("Add a one-line outcome so the next session knows what happened: troy_update {\"id\":\(record.id),\"append\":\"Outcome: …\"}.")

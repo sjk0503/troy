@@ -76,6 +76,154 @@ import TroyCore
         #expect(context.contains("RECENT\n#2 [note/open] Trigram misses two-character Korean words · 0m"))
     }
 
+    /// Most sessions read nothing but this reply, so a recent record also says where its work
+    /// is, and a record another one replaced is not offered as something to go by.
+    @Test func recentLinesNameTheirFilesAndLeaveOutReplacedRecords() throws {
+        let h = try Harness()
+        let project = h.newProject("Core")
+        let old = h.save(project, "decision", "Serve the guide under /docs")
+        h.save(project, "decision", "Give the guide a site of its own", ["links": [["to": .int(old), "relation": "supersedes"]]])
+        h.save(project, "result", "Wrote the handoff note", ["paths": ["docs/HANDOFF.md"]])
+        h.save(project, "result", "Reworked the store", ["paths": [
+            "Sources/TroyCore/Store+Overview.swift", "Sources/TroyCore/Store.swift", "Tests/TroyCoreTests/OverviewTests.swift",
+        ]])
+        h.save(project, "note", "Nothing to point at")
+        let context = h.ok("troy_context", ["project": .int(project)])
+        #expect(context.contains("#3 [result/open] Wrote the handoff note · 0m · paths: docs/HANDOFF.md\n"))
+        // As many paths as fit in 60 characters, always the first, and how many are left.
+        #expect(context.contains("#4 [result/open] Reworked the store · 0m · paths: Sources/TroyCore/Store+Overview.swift +2\n"))
+        #expect(context.contains("#5 [note/open] Nothing to point at · 0m\n"))
+        // The replaced decision is in neither list; reading it names what replaced it.
+        #expect(!context.contains("\n#\(old) "))
+        #expect(!context.contains("superseded"))
+        #expect(h.ok("troy_read", ["ids": [.int(old)]]).contains("superseded by #2"))
+    }
+
+    /// Work that moves to a project of its own takes its records along.
+    @Test func aRecordMovesToAnotherProject() throws {
+        let h = try Harness()
+        let from = h.newProject("Shop")
+        let to = h.newProject("Shop Docs")
+        let task = h.save(from, "task", "Write the upgrade guide")
+        let note = h.save(from, "note", "The guide needs screenshots")
+
+        let moved = h.ok("troy_update", ["id": .int(task), "project": .int(to)])
+        #expect(moved == "Updated #\(task) [task/open] \"Write the upgrade guide\": moved from project #\(from) Shop to #\(to) Shop Docs.")
+        #expect(try h.store.record(id: task).projectID == to)
+        #expect(h.ok("troy_context", ["project": .int(to)]).contains("READY\n#\(task) Write the upgrade guide"))
+        #expect(!h.ok("troy_context", ["project": .int(from)]).contains("\n#\(task) "))
+
+        // By exact name, together with another change.
+        let renamed = h.ok("troy_update", ["id": .int(note), "project": "shop docs", "title": "The guide needs screenshots of every step"])
+        #expect(renamed.contains("moved from project #\(from) Shop to #\(to) Shop Docs; title changed."))
+        // Already there.
+        #expect(h.ok("troy_update", ["id": .int(note), "project": .int(to)]).hasPrefix("No change to #\(note)"))
+        // A project that does not exist, or a name that is not exact, changes nothing.
+        let missing = h.call("troy_update", ["id": .int(task), "project": 99, "title": "Lost"])
+        #expect(missing.isError && missing.text.contains("No project #99"))
+        #expect(try h.store.record(id: task).title == "Write the upgrade guide")
+        let vague = h.call("troy_update", ["id": .int(task), "project": "Sho"])
+        #expect(vague.isError && vague.text.contains("Use the id or the exact name"))
+    }
+
+    /// A move goes exactly where it was told to, or nowhere, and then nothing else in the call
+    /// is applied either.
+    @Test func aMoveNamesItsTargetExactly() throws {
+        let h = try Harness()
+        let from = h.newProject("Shop")
+        let digits = h.newProject("99")
+        let archived = h.newProject("Old shop")
+        _ = try h.store.updateProject(id: archived, status: .archived)
+        let task = h.save(from, "task", "Write the upgrade guide")
+
+        // A number is an id and nothing else: there is no project #99, although one is named "99".
+        let wrong = h.call("troy_update", ["id": .int(task), "project": 99, "status": "done"])
+        #expect(wrong.isError && wrong.text.contains("No project #99, so nothing was changed."))
+        // Named and empty is a mistake, not "leave it where it is".
+        let blank = h.call("troy_update", ["id": .int(task), "project": "  ", "status": "done"])
+        #expect(blank.isError && blank.text.contains("\"project\" is empty, so nothing was changed."))
+        // A folder is not a name, and an archived project takes nothing.
+        let folder = h.call("troy_update", ["id": .int(task), "project": "/tmp/shop", "status": "done"])
+        #expect(folder.isError && folder.text.contains("No project is named \"/tmp/shop\""))
+        let closed = h.call("troy_update", ["id": .int(task), "project": .int(archived), "status": "done"])
+        #expect(closed.isError && closed.text.contains("is archived, so nothing is moved into it"))
+        let record = try h.store.record(id: task)
+        #expect(record.projectID == from && record.status == .open)
+        // The project named "99" is reached by its id.
+        #expect(h.ok("troy_update", ["id": .int(task), "project": .int(digits)]).contains("to #\(digits) 99."))
+    }
+
+    /// Names are compared the way the store keeps them apart, and a negative number is still a number.
+    @Test func aMoveTellsNamesApartAsTheStoreDoes() throws {
+        let h = try Harness()
+        let from = h.newProject("Shop")
+        let upper = h.newProject("Äpfel")
+        let lower = h.newProject("äpfel")
+        let minus = h.newProject("-1")
+        #expect(upper > 0 && lower > 0 && upper != lower)
+        let note = h.save(from, "note", "Which orchard")
+        #expect(h.ok("troy_update", ["id": .int(note), "project": "Äpfel"]).contains("to #\(upper) Äpfel."))
+        #expect(h.ok("troy_update", ["id": .int(note), "project": "äpfel"]).contains("to #\(lower) äpfel."))
+        let negative = h.call("troy_update", ["id": .int(note), "project": -1, "title": "Lost"])
+        #expect(negative.isError && negative.text.contains("No project #-1, so nothing was changed."))
+        let record = try h.store.record(id: note)
+        #expect(record.projectID == lower && record.title == "Which orchard")
+        #expect(h.ok("troy_update", ["id": .int(note), "project": .int(minus)]).contains("to #\(minus) -1."))
+    }
+
+    /// A task another session is working on is not moved out from under it, and a task that
+    /// arrives where its files are being worked on says so.
+    @Test func movingRespectsClaimsAndReportsCollisions() throws {
+        let store = try Store(path: ":memory:")
+        let a = try Harness(store: store, environment: ["TROY_AGENT": "codex/a1f"])
+        let b = try Harness(store: store, environment: ["TROY_AGENT": "claude-code/9f2"])
+        let from = a.newProject("Shop")
+        let to = a.newProject("Shop Docs")
+        let held = a.save(from, "task", "Write the upgrade guide", ["status": "doing", "paths": ["docs/guide.md"]])
+        let theirs = b.save(to, "task", "Restructure the docs", ["status": "doing", "paths": ["docs"]])
+
+        let refused = b.call("troy_update", ["id": .int(held), "project": .int(to), "title": "Mine now"])
+        #expect(refused.isError)
+        #expect(refused.text.contains("#\(held) is in progress by codex/a1f, claimed just now, so it stays in its project."))
+        #expect(refused.text.contains("pass \"takeover\": true if that session is gone."))
+        let untouched = try store.record(id: held)
+        #expect(untouched.projectID == from && untouched.title == "Write the upgrade guide")
+
+        let moved = a.ok("troy_update", ["id": .int(held), "project": .int(to)])
+        #expect(moved.contains("moved from project #\(from) Shop to #\(to) Shop Docs."))
+        #expect(moved.contains("Watch out:\n- #\(theirs) [task/doing by claude-code/9f2, 0m] touches the same paths"))
+        #expect(try store.record(id: held).summary.assignee == "codex/a1f")
+    }
+
+    /// The eight places of RECENT go to records that still stand, however many were replaced.
+    @Test func replacedRecordsDoNotCrowdOutRecentOnes() throws {
+        let h = try Harness()
+        let project = h.newProject("Core")
+        let note = h.save(project, "note", "The handoff note")
+        let drafts = (1...8).map { h.save(project, "note", "Draft \($0)") }
+        h.save(project, "decision", "The final wording", [
+            "links": .array(drafts.map { id -> JSON in ["to": .int(id), "relation": "supersedes"] }),
+        ])
+        let context = h.ok("troy_context", ["project": .int(project)])
+        #expect(context.contains("RECENT\n#\(note) [note/open] The handoff note"))
+        #expect(!context.contains("Draft"))
+    }
+
+    /// Long paths do not push a cut reply over its budget.
+    @Test func aCutContextStaysWithinItsBudgetWithLongPaths() throws {
+        let h = try Harness()
+        let project = h.newProject("Long")
+        let long = String(repeating: "deep/", count: 58) + "file.swift"
+        for index in 1...8 {
+            h.save(project, "note", "Note number \(index) with a reasonably long descriptive title to use up the space", ["paths": [.string(long), "b.swift"]])
+        }
+        let small = h.ok("troy_context", ["project": .int(project), "max_chars": 1_000])
+        #expect(small.count <= 1_000, "\(small.count)")
+        #expect(small.contains("more not shown"))
+        // A first path longer than the limit is shown by its end.
+        #expect(small.contains(" · paths: …") && small.contains("deep/file.swift +1"))
+    }
+
     // MARK: Project resolution
 
     @Test func saveRequiresAProject() throws {

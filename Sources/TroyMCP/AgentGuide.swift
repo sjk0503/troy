@@ -37,21 +37,18 @@ public enum AgentGuide {
     - Finish with `troy_update {id, status: "done", append: "Outcome: ..."}`.
     """
 
-    /// A Claude Code `SessionStart` hook that prints the project's state before the agent's
-    /// first turn. In a folder without a project whose first save creates one (a git repository,
-    /// or a working folder Troy takes for a project), `troy context --quiet` prints how; anywhere
-    /// else without a project it prints nothing.
-    public static func sessionStartHook(binary: String) -> String {
-        // The path is quoted for the shell (it may contain spaces), then escaped for JSON.
-        let command = MCPClients.escape(MCPClients.quote(binary) + " context --quiet")
-        return """
-        {
-          "hooks": {
-            "SessionStart": [
-              { "hooks": [ { "type": "command", "command": "\(command)" } ] }
-            ]
-          }
-        }
-        """
+    /// A `SessionStart` hook that prints the project's state before the agent's first turn, so the
+    /// agent has it without deciding to call a tool. Claude Code (`~/.claude/settings.json`) and
+    /// Codex (`~/.codex/hooks.json`, run once the person has trusted it there) take the same JSON
+    /// and both put the command's output in front of the agent. In a folder without a project
+    /// whose first save creates one (a git repository, or a working folder Troy takes for a
+    /// project), `troy context --quiet` prints how; anywhere else without a project it prints nothing.
+    ///
+    /// - Parameter database: The database the server was given, when it is not the default one.
+    ///   The hook is a process of its own and reads the default database unless it is told, and
+    ///   the project numbers it printed would then belong to another database than the one the
+    ///   agent saves to.
+    public static func sessionStartHook(binary: String, database: String? = nil) -> String {
+        SessionHook.document(command: SessionHook.command(binary: binary, database: database))
     }
 }

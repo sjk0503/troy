@@ -26,9 +26,23 @@ public struct MCPClientGuide: Identifiable, Hashable, Sendable {
     /// What the person still has to do themselves after the server is registered, when the
     /// client needs it before agents can use Troy unasked. Troy never changes these settings.
     public var followUp: String?
+    /// Where the client keeps its hooks, when connecting also adds Troy's session-start hook.
+    public var hooks: HooksPlace?
 }
 
-/// Registering Troy with the AI clients installed on this Mac.
+/// The file a client reads its hooks from, in the shape `hooks.SessionStart` (see `SessionHook`).
+public struct HooksPlace: Hashable, Sendable {
+    /// The hooks file. Tilde is not expanded.
+    public var file: String
+    /// A settings file of the same client that can declare hooks too. When it does, Troy adds
+    /// nothing: Codex warns at every start about a folder that declares hooks in both.
+    public var inlineFile: String?
+    /// What the client does with a hook that is in the file, as a sentence.
+    public var note: String
+}
+
+/// Registering Troy with the AI clients installed on this Mac: the server, and for a client
+/// that has hooks the session-start hook.
 ///
 /// Nothing here runs on its own. The app calls `connect` when the person clicks Connect,
 /// and `troy connect <client>` calls it from the command line.
@@ -42,6 +56,10 @@ public enum MCPClients {
 
     /// Every client Troy knows how to connect, for a `troy` binary at `binary`.
     public static func guides(binary: String) -> [MCPClientGuide] {
+        guides(binary: binary, environment: ProcessInfo.processInfo.environment)
+    }
+
+    static func guides(binary: String, environment: [String: String]) -> [MCPClientGuide] {
         let entry = "{\"command\": \"\(escape(binary))\", \"args\": [\"mcp\"]}"
         let vscodeEntry = "{\"name\":\"troy\",\"type\":\"stdio\",\"command\":\"\(escape(binary))\",\"args\":[\"mcp\"]}"
         func snippet(_ key: String) -> String { "{\n  \"\(key)\": {\n    \"troy\": \(entry)\n  }\n}" }
@@ -53,17 +71,23 @@ public enum MCPClients {
         let gemini = ["gemini", "mcp", "add", "--scope", "user", serverName, binary, "mcp"]
         let claudeDesktopFile = "~/Library/Application Support/Claude/claude_desktop_config.json"
         let cursorFile = "~/.cursor/mcp.json"
+        let codexFolder = codexHome(environment)
+        let claude = claudeFiles(environment)
 
         return [
             MCPClientGuide(
                 id: "claude-code", name: "Claude Code", method: .command(argv: claudeCode),
                 removeArgv: ["claude", "mcp", "remove", serverName, "--scope", "user"],
-                statusFile: "~/.claude.json", statusKey: "mcpServers", appPath: nil, manual: shell(claudeCode),
-                followUp: claudeCodeFollowUp),
+                statusFile: claude.state, statusKey: "mcpServers", appPath: nil, manual: shell(claudeCode),
+                followUp: claudeCodeFollowUp,
+                hooks: HooksPlace(file: claude.settings, inlineFile: nil, note: "Claude Code runs it when a session starts.")),
             MCPClientGuide(
                 id: "codex", name: "Codex", method: .command(argv: codex),
                 removeArgv: ["codex", "mcp", "remove", serverName],
-                statusFile: "~/.codex/config.toml", statusKey: nil, appPath: nil, manual: shell(codex)),
+                statusFile: "\(codexFolder)/config.toml", statusKey: nil, appPath: nil, manual: shell(codex),
+                hooks: HooksPlace(
+                    file: "\(codexFolder)/hooks.json", inlineFile: "\(codexFolder)/config.toml",
+                    note: "Codex runs it only after you have reviewed and trusted it: /hooks in the CLI, Review hooks in the app.")),
             MCPClientGuide(
                 id: "claude-desktop", name: "Claude Desktop", method: .jsonFile(path: claudeDesktopFile, key: "mcpServers"),
                 removeArgv: nil, statusFile: claudeDesktopFile, statusKey: "mcpServers",
@@ -86,13 +110,31 @@ public enum MCPClients {
     /// Claude Code asks before each call of a tool that no rule allows, and a session nobody
     /// watches (`claude -p`, a delegated worker) is refused instead: measured on 2026-11-24, when
     /// the one session that tried `troy_context` got "you haven't granted it yet". Permissions
-    /// are the person's to give, so `connect` says how and changes nothing.
+    /// are the person's to give, so `connect` says how and changes no permission.
     public static let claudeCodeFollowUp = """
     One more step, yours to take: allow Troy's tools in ~/.claude/settings.json.
     Until then Claude Code asks before every call, and sessions nobody watches (claude -p, delegated workers) are refused.
         "permissions": { "allow": ["mcp__troy"] }
-    Optional: `troy guide --hook` prints a session-start hook that shows the project's state before the first turn.
     """
+
+    /// A folder named in the environment, without a slash at its end. Nil when the variable is not set.
+    private static func folder(_ name: String, in environment: [String: String]) -> String? {
+        guard let custom = environment[name]?.trimmingCharacters(in: .whitespaces), !custom.isEmpty else { return nil }
+        return custom.count > 1 && custom.hasSuffix("/") ? String(custom.dropLast()) : custom
+    }
+
+    /// Codex keeps its settings in `$CODEX_HOME`, by default `~/.codex`.
+    static func codexHome(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> String {
+        folder("CODEX_HOME", in: environment) ?? "~/.codex"
+    }
+
+    /// Claude Code keeps its settings, and the file its servers are registered in, in
+    /// `$CLAUDE_CONFIG_DIR` when that is set: a second profile has its own of both, and connecting
+    /// one must not put a hook into the other, or take one out of it.
+    static func claudeFiles(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> (settings: String, state: String) {
+        guard let custom = folder("CLAUDE_CONFIG_DIR", in: environment) else { return ("~/.claude/settings.json", "~/.claude.json") }
+        return ("\(custom)/settings.json", "\(custom)/.claude.json")
+    }
 
     /// The `troy` binary other programs should start: the one inside the app bundle when this
     /// code runs in the app, otherwise the running executable itself.
@@ -139,12 +181,13 @@ public enum MCPClients {
     /// Whether the client already has a server named "troy". `nil` when the file cannot be read as expected.
     public static func isConnected(_ guide: MCPClientGuide) -> Bool? {
         let path = expand(guide.statusFile)
-        guard let data = FileManager.default.contents(atPath: path) else { return false }
+        guard let data = FileManager.default.contents(atPath: path) else {
+            // No file: not connected. A file that is there and cannot be read: not known.
+            return FileManager.default.fileExists(atPath: path) ? nil : false
+        }
         guard let key = guide.statusKey else {
             let text = String(decoding: data, as: UTF8.self)
-            return text.split(whereSeparator: \.isNewline).contains {
-                $0.trimmingCharacters(in: .whitespaces) == "[mcp_servers.\(serverName)]"
-            }
+            return text.split(whereSeparator: \.isNewline).contains(where: isServerHeader)
         }
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             // Settings files with comments are not strict JSON; do not guess.
@@ -153,15 +196,104 @@ public enum MCPClients {
         return (root[key] as? [String: Any])?[serverName] != nil
     }
 
+    /// Whether a line of a TOML file opens the server's own table. The name may be quoted.
+    private static func isServerHeader(_ line: some StringProtocol) -> Bool {
+        String(line.filter { !$0.isWhitespace && $0 != "\"" && $0 != "'" }) == "[mcp_servers.\(serverName)]"
+    }
+
+    /// The command the client has registered under the server's name. Nil when it cannot be told.
+    static func registeredCommand(_ guide: MCPClientGuide) -> String? {
+        guard let data = FileManager.default.contents(atPath: expand(guide.statusFile)) else { return nil }
+        if let key = guide.statusKey {
+            let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            return ((root?[key] as? [String: Any])?[serverName] as? [String: Any])?["command"] as? String
+        }
+        var inside = false
+        for raw in String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("[") {
+                inside = isServerHeader(line)
+            } else if inside, line.hasPrefix("command"), let equals = line.firstIndex(of: "=") {
+                // A TOML basic string reads as a JSON string for every path a binary can have.
+                let value = line[line.index(after: equals)...].trimmingCharacters(in: .whitespaces)
+                return (try? JSONSerialization.jsonObject(with: Data("[\(value)]".utf8)) as? [String])?.first
+            }
+        }
+        return nil
+    }
+
+    /// The process environment, with the folders a client may be pointed at taken from the login
+    /// shell where this process does not have them. An app started from Finder does not see what
+    /// a shell profile exports, while the client's own command, which runs through that shell,
+    /// does: without this the server would be registered in one profile and the hook written
+    /// into another.
+    static let clientEnvironment: [String: String] = {
+        var environment = ProcessInfo.processInfo.environment
+        let names = ["CLAUDE_CONFIG_DIR", "CODEX_HOME"].filter { (environment[$0] ?? "").isEmpty }
+        guard !names.isEmpty else { return environment }
+        let script = names.map { "printf 'TROYENV \($0)=%s\\n' \"${\($0)-}\"" }.joined(separator: "; ")
+        guard let result = try? loginShell(script), result.status == 0 else { return environment }
+        for line in result.output.split(whereSeparator: \.isNewline) where line.hasPrefix("TROYENV ") {
+            let pair = line.dropFirst("TROYENV ".count)
+            guard let equals = pair.firstIndex(of: "=") else { continue }
+            let value = String(pair[pair.index(after: equals)...])
+            if !value.isEmpty { environment[String(pair[..<equals])] = value }
+        }
+        return environment
+    }()
+
+    /// The guide with its files where the client's own command will look for them (see
+    /// `clientEnvironment`). Only a guide that points where this process would look is re-aimed;
+    /// one that was built to point elsewhere keeps its files.
+    static func settled(
+        _ guide: MCPClientGuide, process: [String: String] = ProcessInfo.processInfo.environment,
+        shell: @autoclosure () -> [String: String] = clientEnvironment
+    ) -> MCPClientGuide {
+        guard let place = guide.hooks else { return guide }
+        func files(_ environment: [String: String]) -> (status: String, hooks: String, inline: String?)? {
+            switch guide.id {
+            case "claude-code":
+                let claude = claudeFiles(environment)
+                return (claude.state, claude.settings, nil)
+            case "codex":
+                let home = codexHome(environment)
+                return ("\(home)/config.toml", "\(home)/hooks.json", "\(home)/config.toml")
+            default:
+                return nil
+            }
+        }
+        guard let here = files(process), here.status == guide.statusFile, here.hooks == place.file, let there = files(shell()) else {
+            return guide
+        }
+        var settled = guide
+        settled.statusFile = there.status
+        settled.hooks = HooksPlace(file: there.hooks, inlineFile: there.inline, note: place.note)
+        return settled
+    }
+
     /// Registers the server and returns a one-line description of what was done.
     /// A JSON file is rewritten with the entry merged in; the previous file is kept next to it
     /// with the extension `troy-backup`.
     @discardableResult
     public static func connect(_ guide: MCPClientGuide, binary: String) throws -> String {
+        let guide = settled(guide)
         switch guide.method {
         case .command(let argv):
-            try run(argv)
-            return "\(guide.name): registered the server \"\(serverName)\"."
+            var text = "\(guide.name): registered the server \"\(serverName)\"."
+            do {
+                try run(argv)
+            } catch {
+                // Claude Code refuses a name it already has. The server being there must not keep
+                // the hook from being added, or repaired, by running the same command again.
+                guard guide.hooks != nil, isConnected(guide) == true else { throw error }
+                // Registered for a binary that is somewhere else now: the hook would be repaired
+                // and the server would still start the old one.
+                if let registered = registeredCommand(guide), registered != binary {
+                    throw Failure("\(guide.name) already has a server named \"\(serverName)\" that runs \(registered), not \(binary). Remove it and connect again: troy connect \(guide.id) --remove")
+                }
+                text = "\(guide.name): the server \"\(serverName)\" is already registered."
+            }
+            return text + hookAdded(guide, binary: binary)
         case .jsonFile(let path, let key):
             try edit(file: expand(path), shown: path, guide: guide) { root in
                 var servers: [String: Any] = [:]
@@ -186,9 +318,17 @@ public enum MCPClients {
     /// Removes the registration and returns a one-line description of what was done.
     @discardableResult
     public static func disconnect(_ guide: MCPClientGuide) throws -> String {
+        let guide = settled(guide)
         if let argv = guide.removeArgv {
-            try run(argv)
-            return "\(guide.name): removed the server \"\(serverName)\"."
+            do {
+                try run(argv)
+            } catch {
+                // The server is gone already, as after a removal that stopped half way: the hook
+                // still has to go, and only when there is nothing to remove at all is that an error.
+                guard let place = guide.hooks, isConnected(guide) == false, (try? removeHook(place))?.removed == true else { throw error }
+                return "\(guide.name): the server \"\(serverName)\" was not registered. Removed the session-start hook from \(place.file)."
+            }
+            return "\(guide.name): removed the server \"\(serverName)\"." + hookRemoved(guide)
         }
         guard let key = guide.statusKey else {
             throw Failure("Remove the [mcp_servers.\(serverName)] section from \(guide.statusFile) by hand.")
@@ -201,6 +341,118 @@ public enum MCPClients {
             root[key] = servers
         }
         return "\(guide.name): removed \"\(serverName)\" from \(guide.statusFile)."
+    }
+
+    // MARK: The session-start hook
+
+    /// An agent told to read the project's state still decides when, and whether: measured on
+    /// 2026-12-01, a Codex session asked a plain question never did, and a team lead did after it
+    /// had delegated. The hook puts the state there before the first turn, so connecting a client
+    /// that has hooks adds it. For Codex nothing runs before the person has reviewed and trusted
+    /// the hook; `HooksPlace.note` says so.
+    public enum HookChange: Equatable, Sendable {
+        case added
+        /// Troy's own hook pointed at another binary and now points at this one.
+        case updated
+        case alreadyThere
+        /// A hook of the person's own already runs Troy; it was left as it is.
+        case custom
+    }
+
+    /// Adds the hook to the file, changing nothing else in it.
+    @discardableResult
+    static func addHook(_ place: HooksPlace, binary: String) throws -> HookChange {
+        if let inline = place.inlineFile, let settings = FileManager.default.contents(atPath: expand(inline)),
+           SessionHook.declaresHooksInline(String(decoding: settings, as: UTF8.self)) {
+            throw Failure("\(inline) declares hooks itself, and a second place for them makes the client warn at every start. Add Troy's hook there by hand: `troy guide --hook` prints the command.")
+        }
+        // A hook runs in whatever folder a session starts in, so only a full path names one binary.
+        guard binary.hasPrefix("/") else {
+            throw Failure("the troy binary's full path is not known (got \"\(binary)\"), and a hook needs it.")
+        }
+        let command = SessionHook.command(binary: binary)
+        let (file, before, text) = try hooksFile(place)
+        let new: String
+        let change: HookChange
+        switch try SessionHook.adding(command: command, to: text, shown: place.file) {
+        case .present: return .alreadyThere
+        case .custom: return .custom
+        case .added(let edited): (new, change) = (edited, .added)
+        case .updated(let edited, _): (new, change) = (edited, .updated)
+        }
+        try FileManager.default.createDirectory(atPath: (file as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        try replace(file, with: Data(new.utf8), expecting: before, shown: place.file, strict: true)
+        return change
+    }
+
+    /// Takes the hook Troy wrote out of the file. Returns whether there was one, and whether a
+    /// hook of the person's own that runs Troy is still there.
+    @discardableResult
+    static func removeHook(_ place: HooksPlace) throws -> (removed: Bool, customLeft: Bool) {
+        let (file, before, text) = try hooksFile(place)
+        guard let text, !text.allSatisfy(\.isWhitespace) else { return (false, false) }
+        switch try SessionHook.removing(from: text, shown: place.file) {
+        case .nothing(let customLeft): return (false, customLeft)
+        case .removed(let edited, _, let customLeft):
+            try replace(file, with: Data(edited.utf8), expecting: before, shown: place.file, strict: true)
+            return (true, customLeft)
+        }
+    }
+
+    /// Whether the client's hooks file has a hook that runs Troy. Nil for a client without
+    /// hooks, and when the file cannot be read as expected.
+    public static func hasHook(_ guide: MCPClientGuide) -> Bool? {
+        guard let place = guide.hooks else { return nil }
+        guard let (_, _, text) = try? hooksFile(place) else { return nil }
+        guard let text, !text.allSatisfy(\.isWhitespace) else { return false }
+        return SessionHook.isPresent(in: text)
+    }
+
+    /// The hooks file itself rather than a link to it, what it holds now, and that as text.
+    private static func hooksFile(_ place: HooksPlace) throws -> (file: String, before: Data?, text: String?) {
+        let file = URL(fileURLWithPath: expand(place.file)).resolvingSymlinksInPath().path
+        let before = FileManager.default.contents(atPath: file)
+        if before == nil, FileManager.default.fileExists(atPath: file) {
+            throw Failure("\(place.file) cannot be read, so Troy will not edit it.")
+        }
+        guard let before else { return (file, nil, nil) }
+        // Every byte has to come back out as it went in, a byte order mark included, because
+        // what is written is this text with a few characters added.
+        let text = String(decoding: before, as: UTF8.self)
+        guard Data(text.utf8) == before else {
+            throw Failure("\(place.file) is not text Troy can read, so Troy will not edit it.")
+        }
+        return (file, before, text)
+    }
+
+    /// What connecting did about the hook, as sentences for the reply. The server is registered
+    /// by then, so a hook that could not be added is reported and not thrown.
+    static func hookAdded(_ guide: MCPClientGuide, binary: String) -> String {
+        guard let place = guide.hooks else { return "" }
+        do {
+            switch try addHook(place, binary: binary) {
+            case .added: return " Added the session-start hook to \(place.file). \(place.note)"
+            case .updated: return " The session-start hook in \(place.file) now runs this binary. \(place.note)"
+            case .alreadyThere: return " The session-start hook is already in \(place.file). \(place.note)"
+            case .custom: return " \(place.file) already has a hook of your own that runs Troy; it was left as it is."
+            }
+        } catch {
+            let reason = (error as? Failure)?.description ?? error.localizedDescription
+            return " The session-start hook was not added: \(reason)"
+        }
+    }
+
+    static func hookRemoved(_ guide: MCPClientGuide) -> String {
+        guard let place = guide.hooks else { return "" }
+        do {
+            let result = try removeHook(place)
+            var text = result.removed ? " Removed the session-start hook from \(place.file)." : ""
+            if result.customLeft { text += " A hook of your own that runs Troy is still in \(place.file)." }
+            return text
+        } catch {
+            let reason = (error as? Failure)?.description ?? error.localizedDescription
+            return " The session-start hook is still in \(place.file): \(reason)"
+        }
     }
 
     /// Rewrites a client's JSON settings file with `change` applied, losing nothing else in it.
@@ -244,13 +496,19 @@ public enum MCPClients {
     /// The rule that covers it: once the client has saved in between, a copy of every save of
     /// its that came out of an exchange is kept next to the file, and the error names them.
     ///
+    /// `strict` is for a file the person's permissions and other tools' entries live in (a hooks
+    /// file): where the two files cannot trade places in one step nothing is written, instead of
+    /// falling back to compare-then-rename, and the file's access rules go to the new file or
+    /// nothing is written either.
+    ///
     /// `exchanged` is called after every exchange (tests use it to play the client).
     static func replace(
-        _ file: String, with data: Data, expecting expected: Data?, shown: String, exchanged: () -> Void = {}
+        _ file: String, with data: Data, expecting expected: Data?, shown: String, strict: Bool = false, exchanged: () -> Void = {}
     ) throws {
         #if canImport(Darwin)
         let files = FileManager.default
         let changed = Failure("\(shown) changed while Troy was editing it. Nothing was written; try again.")
+        let noExchange = Failure("\(shown) is on a volume where two files cannot trade places in one step, so Troy will not edit it: a save by the client at that moment would be lost.")
         func reason(_ code: Int32) -> String { String(cString: strerror(code)) }
 
         // The spare file is number 0 and the kept saves are 1, 2, …: names of one length, so a
@@ -270,10 +528,17 @@ public enum MCPClients {
             let code = errno
             if code == EEXIST { throw changed }
             guard code == ENOTSUP else { throw Failure("\(shown) could not be written: \(reason(code)).") }
+            if strict { throw noExchange }
             return try replaceByRename(file, with: data, expecting: nil, shown: shown)
         }
         if let mode = (try? files.attributesOfItem(atPath: file))?[.posixPermissions] {
             try? files.setAttributes([.posixPermissions: mode], ofItemAtPath: spare)
+        }
+        // The new file gets the access list of the one it replaces and nothing else: what was
+        // set on the file itself would stay behind with the old file, and what the folder hands
+        // to new files (the old one may be older than that rule) would let others read it.
+        if !copyAccessList(from: file, to: spare), strict {
+            throw Failure("\(shown) has access rules that could not be carried over, so Troy will not replace it.")
         }
 
         var inPlace: Data? = expected  // what the file is believed to hold
@@ -316,6 +581,7 @@ public enum MCPClients {
                 }
                 if code == ENOENT { throw changed }
                 guard code == ENOTSUP else { throw Failure("\(shown) could not be written: \(reason(code)).") }
+                if strict { throw noExchange }
                 return try replaceByRename(file, with: data, expecting: expected, shown: shown)
             }
             exchanged()
@@ -348,6 +614,23 @@ public enum MCPClients {
             keeping: Array(unseen.dropLast()), spare: .onlyCopy)
         #else
         try replaceByRename(file, with: data, expecting: expected, shown: shown)
+        #endif
+    }
+
+    /// Gives `spare` exactly the access list of `file`. False when that could not be done.
+    private static func copyAccessList(from file: String, to spare: String) -> Bool {
+        #if canImport(Darwin)
+        if let list = acl_get_file(file, ACL_TYPE_EXTENDED) {
+            defer { acl_free(UnsafeMutableRawPointer(list)) }
+            return acl_set_file(spare, ACL_TYPE_EXTENDED, list) == 0
+        }
+        // No list on the file (ENOENT), or a volume that keeps none: then none on its replacement.
+        guard errno == ENOENT else { return errno == ENOTSUP }
+        guard let none = acl_init(0) else { return false }
+        defer { acl_free(UnsafeMutableRawPointer(none)) }
+        return acl_set_file(spare, ACL_TYPE_EXTENDED, none) == 0 || errno == ENOTSUP
+        #else
+        return true
         #endif
     }
 
@@ -409,6 +692,9 @@ public enum MCPClients {
     // MARK: Text helpers
 
     static func expand(_ path: String) -> String { (path as NSString).expandingTildeInPath }
+
+    /// The path of a file the person named, with the tilde expanded and a relative path taken from the current folder.
+    static func absolute(_ path: String) -> String { URL(fileURLWithPath: expand(path)).standardizedFileURL.path }
 
     /// Single-quotes a word for a POSIX shell.
     static func quote(_ word: String) -> String {

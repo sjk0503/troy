@@ -211,19 +211,19 @@ public final class Store: @unchecked Sendable {
     /// - Leaving `.doing` clears `assignee` and `claimedAt`.
     /// - `append` is applied in SQL (`body = body || ?`), so concurrent appends are all kept.
     /// - `expectedRev` that differs from the stored `rev` throws `.conflict`.
+    /// - `projectID` moves the record. A project that does not exist throws `.notFound`; an
+    ///   archived one, or a record another agent holds (without `takeover`), throws `.conflict`.
     public func update(id: Int64, _ patch: RecordPatch) throws -> UpdateResult {
         let checked = try CheckedPatch(patch)
-        return try lock.withLock {
-            let changed = try write { db in
-                let changed = try applyPatch(db, id: id, checked, agent: label)
-                return (changed, changed)
-            }
-            return try read { db in
-                UpdateResult(
-                    record: try fetchRecord(db, id: id), changed: changed,
-                    advisories: try computeAdvisories(db, id: id, agent: label)
-                )
-            }
+        // The record and its advisories are read in the write that changed it: read afterwards,
+        // they could be another session's later change, reported as this one's.
+        return try write { db in
+            let outcome = try applyPatch(db, id: id, checked, agent: label)
+            let result = UpdateResult(
+                record: try fetchRecord(db, id: id), changed: outcome.changed,
+                advisories: try computeAdvisories(db, id: id, agent: label), movedFrom: outcome.movedFrom
+            )
+            return (result, outcome.changed)
         }
     }
 
@@ -314,8 +314,11 @@ public final class Store: @unchecked Sendable {
 
     // MARK: Project state
 
-    public func overview(projectID: Int64) throws -> ProjectOverview {
-        try read { db in try buildOverview(db, projectID: projectID) }
+    /// - Parameter leavingOutSuperseded: `recent` then lists only records that no other record
+    ///   has replaced, so its places go to records that still stand. That is the list an agent is
+    ///   shown; the app shows what changed, replaced records included.
+    public func overview(projectID: Int64, leavingOutSuperseded: Bool = false) throws -> ProjectOverview {
+        try read { db in try buildOverview(db, projectID: projectID, leavingOutSuperseded: leavingOutSuperseded) }
     }
 
     /// Records (most recently updated first, at most `Limits.graphRecords`) and the links between them.

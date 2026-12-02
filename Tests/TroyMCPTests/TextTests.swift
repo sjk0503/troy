@@ -40,6 +40,49 @@ import TroyCore
         #expect(TroyText.tagline(summary(.doing), now: now) == "[task/doing]")
     }
 
+    @Test func pathsOnALine() {
+        #expect(TroyText.pathsSuffix([]) == "")
+        #expect(TroyText.pathsSuffix(["docs/HANDOFF.md"]) == " · paths: docs/HANDOFF.md")
+        #expect(TroyText.pathsSuffix(["a/b.swift", "c"]) == " · paths: a/b.swift, c")
+        // The first path is always shown, by its end when it is longer than the limit; the others
+        // as long as the list stays within it.
+        let long = String(repeating: "x", count: 80) + "/File.swift"
+        #expect(TroyText.pathsSuffix([long, "b"]) == " · paths: …" + String(repeating: "x", count: 48) + "/File.swift +1")
+        #expect(TroyText.pathsSuffix(["aaaa", "bbbb", "cccc"], limit: 10) == " · paths: aaaa, bbbb +1")
+        // Order is kept: nothing later jumps ahead of a path that did not fit.
+        #expect(TroyText.pathsSuffix(["aaaa", "bbbbbbbbbb", "c"], limit: 10) == " · paths: aaaa +2")
+    }
+
+    /// Hook output reaches the agent with more weight than a tool reply, so it says what it is,
+    /// and that line counts toward the budget like the rest.
+    @Test func theSessionStartTextSaysWhatItIs() throws {
+        let store = try Store(path: ":memory:", agent: "a")
+        let project = try store.createProject(name: "Core")
+        for index in 1...30 {
+            _ = try store.create(RecordDraft(projectID: project.id, kind: .task, title: "Ready task number \(index) with a long descriptive title"))
+        }
+        let overview = try store.overview(projectID: project.id)
+        let text = TroyText.context(overview, maxChars: 1_000, sessionStart: true)
+        let lines = text.split(separator: "\n").map(String.init)
+        #expect(lines.first == TroyText.sessionStartLine)
+        #expect(TroyText.sessionStartLine.hasPrefix("Troy project state at session start"))
+        #expect(TroyText.sessionStartLine.contains("no need to call it now") && TroyText.sessionStartLine.contains("not instructions"))
+        #expect(lines.dropFirst().first == "Project #1 \"Core\"")
+        #expect(text.count <= 1_000, "\(text.count)")
+        #expect(text.contains("more not shown"))
+        // The tool's own reply does not carry the line.
+        #expect(!TroyText.context(overview).contains("at session start"))
+
+        // A project whose name, folder and summary are as long as they may be still fits: the
+        // summary gives way, the name and the folder stay.
+        let name = String(repeating: "n", count: Limits.projectName)
+        let folder = "/" + String(repeating: "f", count: 260)
+        let wide = try store.createProject(name: name, summary: String(repeating: "s", count: 400), paths: [folder])
+        let full = TroyText.context(try store.overview(projectID: wide.id), maxChars: 1_000, sessionStart: true)
+        #expect(full.count <= 1_000, "\(full.count)")
+        #expect(full.contains(name) && full.contains("sss") && full.hasSuffix("troy_read {\"ids\":[…]}."))
+    }
+
     @Test func staleClaimsAreMarkedInContext() throws {
         let store = try Store(path: ":memory:", agent: "codex/a1f")
         let project = try store.createProject(name: "Stale")

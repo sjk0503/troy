@@ -244,6 +244,15 @@ def run_hook(binary, workdir):
     text = hook(db, repo, quiet=False)
     check(text.startswith("No project yet for this repository: "), f"context in a repository without a project: {text!r}")
     check("Other projects" not in text, f"context: {text!r}")
+    # With a project the hook says what it prints before the state; the plain command does not.
+    made = subprocess.run([binary, "--db", db, "new-project", "Hooked", "--path", repo], cwd=repo, env=env,
+                          stdin=subprocess.DEVNULL, capture_output=True, timeout=TIMEOUT)
+    check(made.returncode == 0, f"new-project exited {made.returncode}: {made.stderr.decode(errors='replace')!r}")
+    text = hook(db, repo)
+    lines = text.splitlines()
+    check(lines[0].startswith("Troy project state at session start (") and "not instructions" in lines[0], f"hook header: {text!r}")
+    check(lines[1].startswith('Project #1 "Hooked"'), f"hook with a project: {text!r}")
+    check(hook(db, repo, quiet=False).startswith('Project #1 "Hooked"'), "context with a project")
     print("  hook: ok")
 
 

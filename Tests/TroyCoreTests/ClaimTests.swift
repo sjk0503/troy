@@ -46,6 +46,59 @@ import Testing
         #expect(released.record.summary.assignee == nil && released.record.summary.claimedAt == nil)
     }
 
+    /// A record another agent is working on stays in the project that agent reads.
+    @Test func aHeldRecordIsNotMovedWithoutATakeover() throws {
+        let dir = TempDir()
+        let first = try dir.store("codex/a1f")
+        let second = try dir.store("claude-code/9f2")
+        let from = try first.makeProject("from")
+        let to = try first.makeProject("to")
+        let held = try first.add(from, "work", status: .doing)
+        let free = try first.add(from, "note", kind: .note)
+
+        let error = thrown { _ = try second.update(id: held.id, RecordPatch(title: "renamed", projectID: to.id)) }
+        #expect(error?.isConflict == true)
+        #expect(error?.message.contains("#\(held.id) is in progress by codex/a1f") == true)
+        #expect(error?.message.contains("so it stays in its project") == true)
+        // Nothing of the patch was written.
+        let untouched = try second.record(id: held.id)
+        #expect(untouched.projectID == from.id && untouched.title == "work")
+
+        // Its holder moves it, and so does anyone who says takeover; the claim stays as it was.
+        let own = try first.update(id: held.id, RecordPatch(projectID: to.id))
+        #expect(own.changed && own.movedFrom == from.id && own.record.projectID == to.id)
+        let back = try second.update(id: held.id, RecordPatch(projectID: from.id, takeover: true))
+        #expect(back.movedFrom == to.id && back.record.summary.assignee == "codex/a1f")
+        // A record nobody holds moves freely, and a move to where it is writes nothing.
+        #expect(try second.update(id: free.id, RecordPatch(projectID: to.id)).movedFrom == from.id)
+        let same = try second.update(id: free.id, RecordPatch(projectID: to.id))
+        #expect(!same.changed && same.movedFrom == nil)
+        #expect(try second.update(id: free.id, RecordPatch(title: "renamed")).movedFrom == nil)
+        #expect(thrown { _ = try second.update(id: free.id, RecordPatch(projectID: 999)) }?.isNotFound == true)
+        // The history says where it came from, who moved it and when. The record keeps the time
+        // its content last changed: moved records do not stand above a project's latest work.
+        let before = try second.record(id: free.id).summary.updatedAt
+        Thread.sleep(forTimeInterval: 0.02)
+        let again = try second.update(id: free.id, RecordPatch(projectID: from.id))
+        #expect(again.movedFrom == to.id && again.record.summary.updatedAt == before)
+        let moves = try second.versions(of: free.id).filter { $0.projectID != nil }
+        #expect(moves.first?.projectID == to.id && moves.first?.actor == "claude-code/9f2")
+        #expect(moves.first.map { $0.changedAt > before } == true)
+        #expect(try second.update(id: free.id, RecordPatch(projectID: to.id)).record.rev == again.record.rev + 1)
+        // Moved and changed in one go is a change like any other.
+        let both = try second.update(id: free.id, RecordPatch(tags: ["moved"], projectID: from.id))
+        #expect(both.record.summary.updatedAt > before)
+        _ = try second.update(id: free.id, RecordPatch(projectID: to.id))
+        #expect(try second.versions(of: free.id).contains { $0.projectID == from.id })
+
+        // An archived project takes nothing, and the rest of the patch is not written either.
+        _ = try first.updateProject(id: from.id, status: .archived)
+        let closed = thrown { _ = try second.update(id: free.id, RecordPatch(title: "again", projectID: from.id)) }
+        #expect(closed?.isConflict == true && closed?.message.contains("is archived") == true)
+        let kept = try second.record(id: free.id)
+        #expect(kept.projectID == to.id && kept.title == "renamed")
+    }
+
     @Test func creatingAsDoingClaimsForTheCreator() throws {
         let store = try Store(path: ":memory:", agent: "codex/1")
         let p = try store.makeProject()
