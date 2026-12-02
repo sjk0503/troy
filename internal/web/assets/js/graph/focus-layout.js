@@ -138,10 +138,12 @@ export function layoutFocus(model, focusId, options = {}) {
   const cy0 = -M.centerH / 2;
   nodes.push({ id: focusId, x: cx0, y: cy0, w: M.centerW, h: M.centerH, role: 'center', group: null, also: [], note: '' });
 
+  // Below the record there is room for more cards than beside it.
   const shownOf = (key) => {
     const list = members.get(key);
-    if (expanded.has(key) || list.length <= M.cap + 1) return { list, rest: 0 };
-    return { list: list.slice(0, M.cap), rest: list.length - M.cap };
+    const cap = key === 'contains' ? M.cap * 2 : M.cap;
+    if (expanded.has(key) || list.length <= cap + 1) return { list, rest: 0 };
+    return { list: list.slice(0, cap), rest: list.length - cap };
   };
   const itemHeight = (entry) => M.nodeH + (entry.note ? M.noteH : 0);
 
@@ -193,7 +195,6 @@ export function layoutFocus(model, focusId, options = {}) {
   }
 
   // Above: what the record is part of, side by side.
-  let aboveTop = cy0;
   {
     const { list, rest } = shownOf('partOf');
     if (list.length) {
@@ -212,7 +213,6 @@ export function layoutFocus(model, focusId, options = {}) {
       });
       if (rest) more.push({ key: 'partOf', x: -M.nodeW / 2, y: top + rows * rowH + rows * M.rowGap, w: M.nodeW, h: M.moreH, count: rest });
       groups.push({ key: 'partOf', side: 'top', x: -widthOf(perRow) / 2, y: top - M.captionH, w: widthOf(perRow), h: blockH + M.captionH, count: members.get('partOf').length });
-      aboveTop = top - M.captionH;
     }
   }
 
@@ -253,15 +253,41 @@ export function layoutFocus(model, focusId, options = {}) {
     zones.push({ key, x: x - M.zonePad, y: y - M.zonePad + 4, w: M.nodeW + 2 * M.zonePad, h: h + 2 * M.zonePad - 4 });
   }
 
+  // Move everything so the picture starts at the margin.
+  let x0 = Infinity;
+  let y0 = Infinity;
+  let x1 = -Infinity;
+  let y1 = -Infinity;
+  const grow = (r) => {
+    x0 = Math.min(x0, r.x);
+    y0 = Math.min(y0, r.y);
+    x1 = Math.max(x1, r.x + r.w);
+    y1 = Math.max(y1, r.y + r.h);
+  };
+  nodes.forEach((node) => grow({ x: node.x, y: node.y, w: node.w, h: node.h + (node.note ? M.noteH : 0) }));
+  captions.forEach(grow);
+  zones.forEach(grow);
+  more.forEach(grow);
+  const dx = M.margin - x0;
+  const dy = M.margin - y0;
+  for (const list of [nodes, captions, zones, more, groups]) {
+    for (const r of list) {
+      r.x += dx;
+      r.y += dy;
+    }
+  }
+
   // ---- Edges ---------------------------------------------------------------------------------
   const rect = new Map(nodes.map((node) => [node.id, node]));
   const c = rect.get(focusId);
+  const middle = c.y + c.h / 2;
   const edges = [];
   const portsLeft = sides.left.filter((key) => groups.some((g) => g.key === key));
   const portsRight = sides.right.filter((key) => groups.some((g) => g.key === key));
-  const portY = (keys, key) => (keys.indexOf(key) - (keys.length - 1) / 2) * M.portStep;
+  const portY = (keys, key) => middle + (keys.indexOf(key) - (keys.length - 1) / 2) * M.portStep;
   const zoneOf = new Map(zones.map((zone) => [zone.key, zone]));
   const zoneDrawn = new Set();
+  const clampX = (x) => Math.max(c.x + 44, Math.min(c.x + c.w - 44, x));
 
   for (const entry of filed.values()) {
     const node = rect.get(entry.id);
@@ -282,6 +308,7 @@ export function layoutFocus(model, focusId, options = {}) {
         quiet: false,
         group,
         implied: true,
+        toZone: false,
         d: '',
         head: '',
         mid: null,
@@ -300,55 +327,21 @@ export function layoutFocus(model, focusId, options = {}) {
       } else if (SIDE[group] === 'right') {
         route = curveBetween({ x: c.x + c.w, y: portY(portsRight, group) }, { x: node.x, y: node.y + M.nodeH / 2 }, { arrow: true });
       } else if (group === 'partOf') {
-        route = uprightCurve({ x: node.x + node.w / 2, y: node.y + node.h }, { x: Math.max(c.x + 40, Math.min(c.x + c.w - 40, node.x + node.w / 2)), y: c.y });
+        route = uprightCurve({ x: node.x + node.w / 2, y: node.y + node.h }, { x: clampX(node.x + node.w / 2), y: c.y });
       } else if (group === 'contains') {
-        route = uprightCurve({ x: Math.max(c.x + 40, Math.min(c.x + c.w - 40, node.x + node.w / 2)), y: c.y + c.h }, { x: node.x + node.w / 2, y: node.y });
+        route = uprightCurve({ x: clampX(node.x + node.w / 2), y: c.y + c.h }, { x: node.x + node.w / 2, y: node.y });
       } else if (!zoneDrawn.has(group)) {
         // One line to the box, whatever it holds.
         const zone = zoneOf.get(group);
         zoneDrawn.add(group);
-        const fromX = group === 'conflicts' ? c.x + c.w * 0.14 : c.x + c.w * 0.86;
-        const toX = group === 'conflicts' ? zone.x + zone.w - 34 : zone.x + 34;
-        route = uprightCurve({ x: toX, y: zone.y + zone.h }, { x: fromX, y: c.y });
+        const atCard = group === 'conflicts' ? c.x + c.w * 0.14 : c.x + c.w * 0.86;
+        const atZone = group === 'conflicts' ? zone.x + zone.w - 36 : zone.x + 36;
+        route = uprightCurve({ x: atZone, y: zone.y + zone.h }, { x: atCard, y: c.y });
         route.toZone = true;
       }
       if (route) Object.assign(base, route, { implied: false });
       edges.push(base);
     }
-  }
-
-  // Move everything so the picture starts at the margin.
-  let x0 = Infinity;
-  let y0 = Infinity;
-  let x1 = -Infinity;
-  let y1 = -Infinity;
-  const grow = (r) => {
-    x0 = Math.min(x0, r.x);
-    y0 = Math.min(y0, r.y);
-    x1 = Math.max(x1, r.x + r.w);
-    y1 = Math.max(y1, r.y + r.h);
-  };
-  nodes.forEach((node) => grow({ ...node, h: node.h + (node.note ? M.noteH : 0) }));
-  captions.forEach(grow);
-  zones.forEach(grow);
-  more.forEach(grow);
-  const dx = M.margin - x0;
-  const dy = M.margin - y0;
-  const shift = (r) => {
-    r.x += dx;
-    r.y += dy;
-  };
-  nodes.forEach(shift);
-  captions.forEach(shift);
-  zones.forEach(shift);
-  more.forEach(shift);
-  groups.forEach(shift);
-  for (const edge of edges) {
-    if (edge.implied) continue;
-    edge.d = shiftPath(edge.d, dx, dy);
-    edge.head = shiftPath(edge.head, dx, dy);
-    edge.mid = { x: edge.mid.x + dx, y: edge.mid.y + dy };
-    edge.box = { x0: edge.box.x0 + dx, y0: edge.box.y0 + dy, x1: edge.box.x1 + dx, y1: edge.box.y1 + dy };
   }
 
   return {
@@ -364,17 +357,5 @@ export function layoutFocus(model, focusId, options = {}) {
     groups,
     lanes: [],
     metrics: M,
-    aboveTop: aboveTop + dy,
   };
-}
-
-// Paths here are made of absolute coordinates only, so moving one is adding to each pair.
-function shiftPath(d, dx, dy) {
-  if (!d) return d;
-  let even = true;
-  return d.replace(/-?\d+(\.\d+)?/g, (number) => {
-    const value = Number(number) + (even ? dx : dy);
-    even = !even;
-    return String(Math.round(value * 10) / 10);
-  });
 }

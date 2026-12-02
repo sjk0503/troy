@@ -34,16 +34,18 @@ func fileSystemSpelling(path string) (string, bool) {
 	if errno != 0 {
 		return "", false
 	}
-	total := int(binary.NativeEndian.Uint32(answer[0:4]))
 	offset := int(int32(binary.NativeEndian.Uint32(answer[4:8])))
 	length := int(binary.NativeEndian.Uint32(answer[8:12]))
 	start := 4 + offset
-	if total > len(answer) || start < 12 || length < 2 || start+length > total {
+	if start < 12 || length < 1 || start+length > len(answer) {
 		return "", false
 	}
 	end := start + length
 	for end > start && answer[end-1] == 0 {
 		end--
+	}
+	if end == start {
+		return "", false
 	}
 	return string(answer[start:end]), true
 }
