@@ -376,8 +376,8 @@ func isExecutableFile(path string) bool {
 	return err == nil && !info.IsDir() && info.Mode().Perm()&0o111 != 0
 }
 
-// processEnvironment is the environment of this process, by name. On Windows, where names
-// are matched without regard to case, every name is in upper case.
+// processEnvironment is the environment of this process, by name, with every name as it is
+// spelled there.
 func processEnvironment() map[string]string {
 	environment := map[string]string{}
 	for _, pair := range os.Environ() {
@@ -386,13 +386,25 @@ func processEnvironment() map[string]string {
 		if equals < 0 {
 			continue
 		}
-		name, value := pair[:equals+1], pair[equals+2:]
-		if runtime.GOOS == "windows" {
-			name = strings.ToUpper(name)
-		}
-		environment[name] = value
+		environment[pair[:equals+1]] = pair[equals+2:]
 	}
 	return environment
+}
+
+// environmentValue is the value of a variable in an environment, or empty when it is not
+// set. On Windows names are matched without regard to case, as Windows matches them.
+func environmentValue(environment map[string]string, name string) string {
+	if value, ok := environment[name]; ok {
+		return value
+	}
+	if runtime.GOOS == "windows" {
+		for key, value := range environment {
+			if strings.EqualFold(key, name) {
+				return value
+			}
+		}
+	}
+	return ""
 }
 
 func environmentList(environment map[string]string) []string {

@@ -137,7 +137,7 @@ func (r *ToolRuntime) named(reference string) string {
 	if name := trimmed(reference); name != "" {
 		return name
 	}
-	return trimmed(r.Environment["TROY_PROJECT"])
+	return trimmed(environmentValue(r.Environment, "TROY_PROJECT"))
 }
 
 // projectNamed: a value that names a folder is a folder; anything else is an id or a name.

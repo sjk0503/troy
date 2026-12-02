@@ -124,7 +124,7 @@ func NewServer(options ServerOptions) *Server {
 	if server.tag == "" {
 		server.tag = RandomTag()
 	}
-	server.agentLabel = AgentLabel("", server.tag, server.environment["TROY_AGENT"])
+	server.agentLabel = AgentLabel("", server.tag, environmentValue(server.environment, "TROY_AGENT"))
 	if server.openedStore != nil {
 		server.openedStore.SetAgent(server.agentLabel)
 	}
@@ -135,7 +135,7 @@ func NewServer(options ServerOptions) *Server {
 		} else if path == "" {
 			path = core.DefaultPath()
 		}
-		server.usageLog = usage.ForDatabase(path, func(name string) string { return server.environment[name] }, true)
+		server.usageLog = usage.ForDatabase(path, func(name string) string { return environmentValue(server.environment, name) }, true)
 	}
 	if server.usageLog != nil {
 		server.usageHost = usage.HostProcess()
@@ -230,7 +230,7 @@ func (s *Server) Serve(input io.Reader, output io.Writer) {
 // tool name for a call, and the protocol version a stateless request carries. For finding
 // out what a client actually sends; record contents are never written.
 func (s *Server) trace(method string, params JSON) {
-	path := s.environment["TROY_TRACE"]
+	path := environmentValue(s.environment, "TROY_TRACE")
 	if path == "" {
 		return
 	}
@@ -465,7 +465,7 @@ func (s *Server) initialize(params map[string]JSON) (JSON, error) {
 // learn takes the name the client gave itself.
 func (s *Server) learn(clientName string) {
 	s.clientName = clientName
-	s.agentLabel = AgentLabel(clientName, s.tag, s.environment["TROY_AGENT"])
+	s.agentLabel = AgentLabel(clientName, s.tag, environmentValue(s.environment, "TROY_AGENT"))
 	if s.openedStore != nil {
 		s.openedStore.SetAgent(s.agentLabel)
 	}
