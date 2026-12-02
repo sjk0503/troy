@@ -114,7 +114,7 @@ func TestReplaceDarwinAnInheritedRuleStays(t *testing.T) {
 // What JSONSerialization writes on this Mac with prettyPrinted, sortedKeys and
 // withoutEscapingSlashes, asked through JavaScript for Automation, is what prettyJSON writes.
 func TestDarwinFoundationWritesJSONLikePrettyJSON(t *testing.T) {
-	input := `{"Theme":"dark","mcpServers":{"server10":{},"server9":{"args":["mcp"],"command":"/x/troy"},"GitHub":{"env":{}},"filesystem":{"n":1.5},"A":true,"a":null},"list":[],"b":"/x\u00e9\n\t\u0001"}`
+	input := `{"Theme":"dark","mcpServers":{"server10":{},"server9":{"args":["mcp"],"command":"/x/troy"},"GitHub":{"env":{}},"filesystem":{"n":1.5},"A":true,"a":null,"Ab":1,"aB":2,"x01":3,"x1":4,"B":5},"list":[],"b":"/x\u00e9\n\t\u0001"}`
 	script := `ObjC.import('Foundation'); function run(argv) { var d = $(argv[0]).dataUsingEncoding($.NSUTF8StringEncoding); var o = $.NSJSONSerialization.JSONObjectWithDataOptionsError(d, 0, null); var out = $.NSJSONSerialization.dataWithJSONObjectOptionsError(o, 1 | 2 | 8, null); return $.NSString.alloc.initWithDataEncoding(out, $.NSUTF8StringEncoding).js; }`
 	output, err := exec.Command("/usr/bin/osascript", "-l", "JavaScript", "-e", script, input).Output()
 	if err != nil {
