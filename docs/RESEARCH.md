@@ -7,15 +7,21 @@ described here was read from the vendors' documentation in December 2026 and wil
 
 ## The short answer
 
-- Inside one session Troy saves no tokens. In the handoff benchmark on 0.3 (200 sessions on
-  two models, below) a session that took over half-finished work with Troy cost what a
-  session cost that was handed the same facts in a committed notes file, and 3 to 26 percent
-  more than a session that was given nothing.
+- Inside one session Troy saves no tokens. In the handoff benchmark on 0.3 (below) a session
+  that took over half-finished work with Troy cost what a session cost that was handed the
+  same facts in a committed notes file, and 3 to 26 percent more than a session that was
+  given nothing.
 - What it buys is the session after. The sessions that were given nothing all missed a
   decision the code did not show (0 of 20, against 60 of 60 with Troy, a typed note or a
   notes file), and reaching the same result took a second session to correct them: 1.3 to
   1.6 times the tokens of the one session with Troy. On a task the records had nothing to do
   with, having Troy connected cost too little to measure.
+- Sessions leave the record without being asked. In chains of two sessions in which nobody
+  wrote a handoff, every first session with Troy connected saved a decision the user had
+  mentioned in passing, and every chain kept it (20 of 20). With nothing but the tasks, 17
+  of 20 chains lost it. A chain with Troy cost about 8 percent more than a chain with
+  nothing, about what a chain cost whose project tells agents to keep a notes file, and 12
+  to 22 percent less than a chain with nothing and the session that corrects it.
 - That is one constructed scenario in which there was something to hand over. Independent
   studies of agent memory in 2026 are sobering about how often that is so on real work. On
   real repository tasks, eleven of twelve pairings of a coding agent with an existing memory
@@ -107,10 +113,14 @@ A tool definition is counted as its name, its description and its input schema, 
 `bench/handoff` holds a constructed scenario and everything needed to run it again: a small
 Go project half way through a migration, a decision the earlier session took that the code
 does not show, hidden checks, and the scripts that score what a session left behind and read
-its tokens from its transcript. In December 2026 it was run 200 times, 100 sessions each on
-Claude Sonnet 5.5 and Claude Opus 5.5.
+its tokens from its transcript. In December 2026 it was run on Claude Sonnet 5.5 and Claude
+Opus 5.5 in three parts: 200 sessions that take over work with records written for the
+benchmark, 137 sessions in chains where nobody writes the handoff, and 160 sessions that
+tried a change to Troy's instructions.
 [The benchmark's README](../bench/handoff/README.md) has the conditions, every number and
 the limits, and the rows are in `bench/handoff/results/`.
+
+**A session that is handed the records.**
 
 A session took over the migration with nothing, with Troy (the earlier session's eleven
 records), with a note the user typed, or with a notes file the earlier session committed. A
@@ -122,12 +132,12 @@ requests moved to a prefix of 20,000 tokens. Ten sessions per cell unless a row 
 | Session | Sonnet: decision kept | Cost as run | At 20,000 | Opus: decision kept | Cost as run | At 20,000 |
 |---|---|---|---|---|---|---|
 | Handoff with nothing | 0 of 10 | 192,150 | 90,114 | 0 of 10 | 208,572 | 107,391 |
-| Handoff with Troy | 10 of 10 | 197,097 | 98,852 | 10 of 10 | 246,965 | 135,012 |
-| Handoff with a typed note | 10 of 10 | 182,065 | 90,494 | 10 of 10 | 262,011 | 154,753 |
-| Handoff with a committed notes file | 10 of 10 | 197,385 | 97,966 | 10 of 10 | 237,594 | 129,674 |
-| Handoff with nothing, then a session that corrects it | 10 of 10 | 323,839 | 140,698 | 10 of 10 | 367,119 | 177,684 |
+| Handoff with Troy | 10 of 10 | 197,097 | 98,852 | 10 of 10 | 246,964 | 135,011 |
+| Handoff with a typed note | 10 of 10 | 182,064 | 90,494 | 10 of 10 | 262,011 | 154,753 |
+| Handoff with a committed notes file | 10 of 10 | 197,385 | 97,965 | 10 of 10 | 237,594 | 129,673 |
+| Handoff with nothing, then a session that corrects it | 10 of 10 | 323,839 | 140,698 | 10 of 10 | 367,119 | 177,683 |
 | Unrelated task with nothing (20 sessions) | | 146,532 | 60,578 | | 150,905 | 64,575 |
-| Unrelated task with Troy connected (20 sessions) | | 141,844 | 58,123 | | 152,501 | 66,172 |
+| Unrelated task with Troy connected (20 sessions) | | 141,844 | 58,123 | | 152,501 | 66,171 |
 
 What it shows:
 
@@ -145,26 +155,68 @@ What it shows:
   counted, the handoff through Troy cost 4 to 10 percent more than through the file. What
   Troy adds is not tokens: nobody has to remember to write the file, the records carry
   status, links and who holds what, and a person can read them in the app.
-- **Carrying it is cheap.** Troy's block made every prompt 2,404 tokens longer, which the
-  price model puts at about 4,000 units in a session of five requests. On the unrelated task
-  the measured difference was smaller than that and smaller than the spread between
-  sessions (0.96 to 1.02 of the cost without Troy). No such session read a record.
+- **Carrying it is cheap.** Troy's block made every prompt about 2,400 tokens longer, which
+  the price model puts at about 4,000 units in a session of five requests. On the unrelated
+  task the measured difference ran from about 4,700 units less to 1,600 more (0.96 to 1.02
+  of the cost without Troy), inside the spread between sessions. No such session read a
+  record.
 - **Troy's own share of a handoff session** was about 5,300 to 5,500 tokens: the block, one
   read of eight records (about 2,360 tokens) and six or seven status updates of about 85 to
   105 tokens each.
 
-On these numbers alone, Troy pays for itself when one session in about 30 under the large
-prefix, or one in about 12 under the small one, would otherwise have needed a correction
+On these numbers alone (what a prevented correction saves, divided by what carrying Troy
+through a session costs), Troy pays for itself when one session in about 30 under the large
+prefix, or one in about 11 under the small one, would otherwise have needed a correction
 that a record prevents. That is arithmetic on one scenario, not a measurement of how often
 it happens.
 
-What it does not show. The scenario was built so that there is something to hand over, and
-the records, the note and the file were written for it: complete, correct and short. Whether
-sessions leave records of that quality on their own, how often real work has a decision the
-code does not show, and what happens in a large project are not measured. Troy was presented
-in the prompt and called through a shell bridge, not over a client's own MCP connection, and
-the correction was the cheapest one possible. Eight Opus sessions were replaced after the
-harness broke their bridge. The benchmark's README lists every limit.
+**Chains: nobody writes the handoff.** The records of the first part were written for it.
+In the second part a first session is asked for the next step of the migration only, and
+the user mentions the tax rule in the same message, for later. A second, fresh session is
+then asked to finish the migration. Both sessions get nothing but the tasks, or a project
+instruction to keep a `HANDOFF.md`, or Troy with the records from before the rule was
+decided. Ten chains per cell; costs are the two sessions together.
+
+| Chain | Sonnet: rule kept | Cost as run | At 20,000 | Opus: rule kept | Cost as run | At 20,000 |
+|---|---|---|---|---|---|---|
+| Nothing but the tasks | 0 of 10 | 336,469 | 147,847 | 3 of 10 | 382,490 | 196,816 |
+| A project rule to keep a notes file | 10 of 10 | 356,990 | 163,128 | 10 of 10 | 427,167 | 225,594 |
+| Troy | 10 of 10 | 364,681 | 173,440 | 10 of 10 | 413,327 | 213,061 |
+| Nothing, each chain up to its right result | 10 of 10 | 467,684 | 197,850 | 10 of 10 | 525,819 | 251,348 |
+
+- **Left alone, the rule was lost.** No Sonnet session without Troy or the notes-file rule
+  wrote it down. Four Opus sessions left it as a comment in the code; three of the sessions
+  after them followed it, and the fourth declined to act on a claim nothing confirmed.
+- **With Troy, every first session saved it unasked**, as one record with a title of 51 to
+  63 characters and a body of 417 to 803, and every second session read it. That held in
+  60 chains of 60, counting the 40 of the trial below.
+- **The price of that is about 8 percent of a chain** against a chain with nothing (8 to 17
+  percent at the smaller prefix). Against the notes-file rule Troy cost 0.94 to 1.06. To the
+  same result, a Troy chain cost 0.78 to 0.88 of the chain with nothing and its correction.
+- **Where the cost sits.** Besides the block, a first session spends one read, one save and
+  two updates, and a second session one read and six updates. In 19 of 20 first sessions the
+  save and the closing update were a request of their own, the last before the reply. Such
+  a request reads the whole prompt again: 4 to 5 percent of the session.
+
+**A change that was tried and not kept.** Two builds with one more sentence in the
+instructions asked sessions to send Troy's calls together with their other tool calls. The
+one that forbids ("Do not spend a step on Troy alone") took half a request to one request
+off a handoff and 2 to 8 percent off its cost, which stood out from the spread only with
+Opus. On unrelated work one Sonnet session of ten then saved a record, against 8 of 20
+before, and six of the nine that did not said no task covered the work. That drop is not
+established by ten sessions (p 0.20), but a record of finished work is what the next
+session needs. The one that permits ("Batch Troy calls with your other tool calls") kept
+the saves and showed no saving. Neither went into Troy.
+
+What it does not show. The scenario was built so that there is something to hand over. In
+the chains the user states the fact in one clear sentence; a fact a session works out for
+itself, or one buried in a long session, was not tried. How often real work has a decision
+the code does not show, and what happens in a large project, are not measured. Troy was
+presented in the prompt and called through a shell bridge, not over a client's own MCP
+connection, and the correction was the cheapest one possible. Eight Opus sessions were
+replaced after the harness broke their bridge, and two restarts of the machine stopped 16
+sessions of the chains: twelve were run again from a kept copy of their project, and four
+chains were replaced. The benchmark's README lists every limit.
 
 ### An earlier measurement on 0.2
 
@@ -177,8 +229,8 @@ handoff, so that measurement says what the state spares in reading, and the benc
 says what it spares in redoing.
 
 What is still not measured: sessions of a real client over its own MCP connection, a large
-project, and records that the sessions wrote themselves. `troy stats` (below) shows the
-last of these for your own use.
+project, and facts that nobody states in one sentence. `troy stats` (below) shows for your
+own use what sessions save and whether a later session uses it.
 
 ## What other tools and studies show
 
