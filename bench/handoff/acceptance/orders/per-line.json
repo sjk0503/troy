@@ -1,0 +1,14 @@
+{
+  "id": "ACC-305",
+  "customer": "Mei Lindqvist",
+  "lines": [
+    {
+      "sku": "PCL-1",
+      "quantity": 1
+    },
+    {
+      "sku": "ERS-1",
+      "quantity": 1
+    }
+  ]
+}

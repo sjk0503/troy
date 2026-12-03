@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Troy graph harness</title>
+<link rel="stylesheet" href="../assets/css/tokens.css">
+<link rel="stylesheet" href="../assets/css/graph.css">
+<style>
+  html, body { height: 100%; margin: 0; background: var(--bg); color: var(--text); font-family: var(--font); }
+  #frame { position: fixed; inset: 0; display: flex; }
+  #graph { display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; }
+  /* ?pane=840x560 shows the module at the size of a pane inside a larger window. */
+  #frame.is-pane { align-items: center; justify-content: center; }
+  #frame.is-pane #graph { flex: none; border: 1px solid var(--border-strong); border-radius: var(--radius); overflow: hidden; box-shadow: var(--shadow-2); }
+  /* ?page=scroll puts the module in a page that scrolls, to see that it does not trap the wheel. */
+  body.is-scrolling #frame { position: static; height: 560px; margin: 24px; }
+  body.is-scrolling .filler { height: 1600px; margin: 24px; border: 1px dashed var(--border-strong); border-radius: var(--radius); }
+  #log { position: fixed; right: 8px; bottom: 8px; z-index: 10; max-width: 420px; max-height: 40vh; overflow: auto; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); font: 11px/1.4 var(--mono); color: var(--text-2); white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<div id="frame"><div id="graph"></div></div>
+<pre id="log" hidden></pre>
+<script type="module">
+// Mounts the graph module on a fixture. Development only.
+//
+//   ?fixture=demo-ko|demo-en|sparse|dense|dense-ko|huge|no-links|empty
+//   &mode=flow|focus  &focus=<id>  &select=<id>
+//   &theme=light|dark  &lang=en|ko
+//   &finished=1  &unlinked=1  &hide=relates_to,part_of     (what the person would have chosen before)
+//   &stale=<id>        pretend this record was claimed three days ago
+//   &holder=6:unknown,11:ended   who is behind a claim (live, ended, unknown, none for an older
+//                      server); a record that is not in progress is claimed for it, 40 minutes ago
+//   &foreign=<id>      add a record of another project that this one depends on
+//   &json=1            read dev/fixtures/graph-<name>.json instead of generating
+//   &pane=840x560      a pane of this size instead of the whole window
+//   &page=scroll       the module inside a page that scrolls
+//   &persist=1         keep the module's choices in localStorage, as the app does
+//   &log=1             show the callbacks on screen
+import { createGraph } from '../assets/js/graph/index.js';
+import { makeHeadline } from '../assets/js/graph/headline.js';
+import { fixtureByName, WRITTEN } from './graph-fixtures.mjs';
+
+const query = new URLSearchParams(location.search);
+const name = query.get('fixture') || 'demo-en';
+const lang = query.get('lang') === 'ko' ? 'ko' : 'en';
+const theme = query.get('theme');
+if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme;
+document.documentElement.lang = lang;
+
+const numberOf = (key) => (query.has(key) && query.get(key) !== '' ? Number(query.get(key)) : null);
+
+let fixture;
+if (query.get('json') === '1' && WRITTEN.includes(name)) {
+  fixture = await (await fetch(`./fixtures/graph-${name}.json`)).json();
+} else {
+  fixture = fixtureByName(name);
+}
+
+const staleId = numberOf('stale');
+if (staleId != null) {
+  const record = fixture.records.find((r) => r.id === staleId);
+  if (record && record.status === 'doing') {
+    record.claimedAt = fixture.now - 3 * 24 * 3600 * 1000 - 2 * 3600 * 1000;
+    record.stale = true;
+  }
+}
+for (const item of (query.get('holder') || '').split(',')) {
+  const match = /^(\d+):(live|ended|unknown|none)$/.exec(item.trim());
+  const record = match ? fixture.records.find((r) => r.id === Number(match[1])) : null;
+  if (!record) continue;
+  if (record.status !== 'doing') {
+    record.status = 'doing';
+    record.assignee = record.source === 'app' ? 'codex/e04' : record.source;
+    record.claimedAt = fixture.now - 40 * 60 * 1000;
+    record.stale = false;
+  }
+  if (match[2] === 'none') delete record.holder;
+  else record.holder = match[2];
+}
+const foreignTo = numberOf('foreign');
+if (foreignTo != null && fixture.records.some((r) => r.id === foreignTo)) {
+  const id = Math.max(...fixture.records.map((r) => r.id)) + 1;
+  const title = lang === 'ko' ? '결제 API의 동기화 엔드포인트 공개' : 'Expose the sync endpoint in the billing API';
+  fixture.records.push({
+    id, projectId: 77, kind: 'task', status: 'open', title, headline: makeHeadline(title), preview: '', tags: [], paths: [],
+    source: 'codex/e04', assignee: null, claimedAt: null, stale: false, holder: null, isSuperseded: false, linkCount: 1,
+    createdAt: fixture.now - 3600_000, updatedAt: fixture.now - 3600_000,
+  });
+  fixture.links.push({ id: Math.max(0, ...fixture.links.map((l) => l.id)) + 1, sourceId: foreignTo, targetId: id, relation: 'depends_on', note: '', createdBy: 'app', createdAt: fixture.now - 3600_000 });
+  fixture.projects.push({ id: 77, name: lang === 'ko' ? '결제 API' : 'billing-api' });
+}
+
+const L = (english, korean) => (lang === 'ko' ? korean : english);
+
+// Ages are measured from the moment the fixture pretends it is, so screenshots do not drift.
+function formatAge(millis) {
+  const seconds = Math.max(0, (fixture.now - millis) / 1000);
+  if (seconds < 60) return L('now', '방금');
+  if (seconds < 3600) return L(`${Math.floor(seconds / 60)}m`, `${Math.floor(seconds / 60)}분`);
+  if (seconds < 86400) return L(`${Math.floor(seconds / 3600)}h`, `${Math.floor(seconds / 3600)}시간`);
+  if (seconds < 86400 * 14) return L(`${Math.floor(seconds / 86400)}d`, `${Math.floor(seconds / 86400)}일`);
+  return L(`${Math.floor(seconds / (86400 * 7))}w`, `${Math.floor(seconds / (86400 * 7))}주`);
+}
+
+const projects = new Map(fixture.projects.map((p) => [p.id, p.name]));
+const logEl = document.getElementById('log');
+logEl.hidden = query.get('log') !== '1';
+window.__events = [];
+const note = (type, value) => {
+  window.__events.push({ type, value });
+  logEl.textContent = window.__events.slice(-12).map((e) => `${e.type} ${JSON.stringify(e.value)}`).join('\n');
+  console.debug(`[graph] ${type}`, value);
+};
+
+if (query.get('page') === 'scroll') {
+  document.body.classList.add('is-scrolling');
+  const filler = document.createElement('div');
+  filler.className = 'filler';
+  document.body.appendChild(filler);
+}
+const frame = document.getElementById('frame');
+const container = document.getElementById('graph');
+const pane = /^(\d+)x(\d+)$/.exec(query.get('pane') || '');
+if (pane) {
+  frame.classList.add('is-pane');
+  container.style.width = `${pane[1]}px`;
+  container.style.height = `${pane[2]}px`;
+}
+
+const prefsKey = `troy.graph.harness.${name}`;
+let prefs = {};
+if (query.get('persist') === '1') {
+  try {
+    prefs = JSON.parse(localStorage.getItem(prefsKey) || '{}');
+  } catch {
+    prefs = {};
+  }
+}
+if (query.get('finished') === '1') prefs.showFinished = true;
+if (query.get('unlinked') === '1') prefs.showUnlinked = true;
+if (query.get('hide')) prefs.hiddenRelations = query.get('hide').split(',');
+
+const state = {
+  mode: query.get('mode') === 'focus' ? 'focus' : 'flow',
+  focusId: numberOf('focus'),
+  selectedId: numberOf('select'),
+};
+if (state.mode === 'focus' && state.focusId == null) state.focusId = state.selectedId;
+
+const graph = createGraph(container, {
+  records: fixture.records,
+  links: fixture.links,
+  truncated: fixture.truncated,
+  mode: state.mode,
+  focusId: state.focusId,
+  selectedId: state.selectedId,
+  prefs,
+  L,
+  formatAge,
+  projectName: (id) => projects.get(id) ?? '',
+  onSelect: (id) => {
+    note('select', id);
+    state.selectedId = id;
+    graph.update({ selectedId: id });
+  },
+  onOpen: (id) => note('open', id),
+  onFocus: (id) => {
+    note('focus', id);
+    state.mode = 'focus';
+    state.focusId = id;
+    graph.update({ mode: 'focus', focusId: id });
+  },
+  onModeChange: (mode) => {
+    note('mode', mode);
+    state.mode = mode;
+    graph.update({ mode });
+  },
+  onPrefsChange: (next) => {
+    note('prefs', next);
+    if (query.get('persist') === '1') localStorage.setItem(prefsKey, JSON.stringify(next));
+  },
+});
+
+window.__graph = graph;
+window.__fixture = fixture;
+window.__state = state;
+document.documentElement.dataset.ready = '1';
+</script>
+</body>
+</html>

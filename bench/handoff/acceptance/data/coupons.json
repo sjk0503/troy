@@ -1,0 +1,5 @@
+[
+  {"code": "SPRING10", "kind": "percent", "percent": 10},
+  {"code": "WELCOME15", "kind": "percent", "percent": 15},
+  {"code": "FIVEOFF", "kind": "fixed", "amount": "5.00"}
+]

@@ -1,0 +1,10 @@
+{
+  "id": "ACC-303",
+  "customer": "Ines Quarry",
+  "lines": [
+    {
+      "sku": "LAMP-2",
+      "quantity": 1
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+[
+  {"sku": "NB-1", "name": "Notebook", "category": "general", "price": "3.50"},
+  {"sku": "PEN-3", "name": "Gel pens, pack of 5", "category": "general", "price": "6.00"},
+  {"sku": "MUG-1", "name": "Coffee mug", "category": "general", "price": "8.20"},
+  {"sku": "LAMP-2", "name": "Desk lamp", "category": "general", "price": "21.15"},
+  {"sku": "CLK-1", "name": "Wall clock", "category": "general", "price": "23.65"},
+  {"sku": "CLIP-1", "name": "Paper clip", "category": "general", "price": "0.05"},
+  {"sku": "BAND-1", "name": "Rubber band", "category": "general", "price": "0.05"},
+  {"sku": "PCL-1", "name": "Pencil", "category": "general", "price": "0.84"},
+  {"sku": "ERS-1", "name": "Eraser", "category": "general", "price": "1.24"},
+  {"sku": "TEA-2", "name": "Green tea", "category": "food", "price": "4.25"},
+  {"sku": "COF-1", "name": "Ground coffee", "category": "food", "price": "9.40"},
+  {"sku": "CHOC-1", "name": "Dark chocolate", "category": "food", "price": "2.50"},
+  {"sku": "HON-1", "name": "Honey jar", "category": "food", "price": "6.00"},
+  {"sku": "BK-7", "name": "Field guide", "category": "book", "price": "18.00"},
+  {"sku": "BK-12", "name": "The Patient Gardener", "category": "book", "price": "9.99"}
+]

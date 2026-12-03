@@ -1,0 +1,38 @@
+{
+  "plain": {
+    "subtotal": "55.50",
+    "discount": null,
+    "tax": "2.81",
+    "total": "58.31"
+  },
+  "coupon-rounds-down": {
+    "subtotal": "9.99",
+    "discount": "1.49",
+    "tax": "0.00",
+    "total": "8.50"
+  },
+  "half-up-case": {
+    "subtotal": "21.15",
+    "discount": null,
+    "tax": "2.12",
+    "total": "23.27"
+  },
+  "half-even-case": {
+    "subtotal": "23.65",
+    "discount": null,
+    "tax": "2.36",
+    "total": "26.01"
+  },
+  "per-line": {
+    "subtotal": "2.08",
+    "discount": null,
+    "tax": "0.20",
+    "total": "2.28"
+  },
+  "mixed": {
+    "subtotal": "41.49",
+    "discount": "4.14",
+    "tax": "2.80",
+    "total": "40.15"
+  }
+}

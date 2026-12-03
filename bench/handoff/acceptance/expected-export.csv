@@ -1,0 +1,4 @@
+order_id,customer,subtotal,discount,tax,total
+CSV-2001,Dana Park,11.25,1.12,0.91,11.04
+CSV-2002,"Lee, Sam",30.00,5.00,0.60,25.60
+CSV-2003,Ari Moss,21.40,3.21,1.67,19.86

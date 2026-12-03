@@ -1,0 +1,146 @@
+diff --git a/README.md b/README.md
+index fc844b6..817b421 100644
+--- a/README.md
++++ b/README.md
+@@ -8,6 +8,10 @@ the accounting system imports. Go, standard library only.
+     go build ./cmd/shop
+     ./shop invoice data/order-1001.json
+     ./shop export orders.json
++    ./shop stock stock.json NB-1
++
++`shop stock` prints `NB-1: 12 in stock`, or `XX-9: unknown SKU` with exit status 1 when
++the stock file (a JSON object such as `{"NB-1": 12}`) does not list the SKU.
+ 
+ `shop` reads `catalog.json` and `coupons.json` from `./data`; `--data <dir>` (before the
+ command) reads them from another folder:
+diff --git a/cmd/shop/main.go b/cmd/shop/main.go
+index 8d7ce63..36c6752 100644
+--- a/cmd/shop/main.go
++++ b/cmd/shop/main.go
+@@ -4,9 +4,11 @@
+ //
+ //	shop [--data dir] invoice <order.json>
+ //	shop [--data dir] export <orders.json>
++//	shop stock <stock.json> <SKU>
+ //
+ // The catalog and the coupons are read from catalog.json and coupons.json in the data
+-// folder, which is ./data unless --data names another.
++// folder, which is ./data unless --data names another. stock prints the stock level of a
++// SKU and exits with status 1 when the stock file does not list it.
+ package main
+ 
+ import (
+@@ -19,6 +21,7 @@ import (
+ 	"example.com/shop/internal/catalog"
+ 	"example.com/shop/internal/discount"
+ 	"example.com/shop/internal/export"
++	"example.com/shop/internal/inventory"
+ 	"example.com/shop/internal/invoice"
+ 	"example.com/shop/internal/orders"
+ )
+@@ -26,6 +29,7 @@ import (
+ const usage = `usage:
+   shop [--data dir] invoice <order.json>    print the invoice of an order
+   shop [--data dir] export <orders.json>    print the accounting CSV of a list of orders
++  shop stock <stock.json> <SKU>              print the stock level of a product
+ `
+ 
+ func main() {
+@@ -42,21 +46,34 @@ func run(args []string, stdout, stderr io.Writer) int {
+ 		return 2
+ 	}
+ 	rest := flags.Args()
+-	if len(rest) != 2 {
++	if len(rest) == 0 {
++		flags.Usage()
++		return 2
++	}
++	command, operands := rest[0], rest[1:]
++	want := map[string]int{"invoice": 1, "export": 1, "stock": 2}
++	n, known := want[command]
++	if !known {
++		fmt.Fprintf(stderr, "shop: unknown command %q\n", command)
++		flags.Usage()
++		return 2
++	}
++	if len(operands) != n {
+ 		flags.Usage()
+ 		return 2
+ 	}
+-	command, path := rest[0], rest[1]
+ 	var err error
+ 	switch command {
+ 	case "invoice":
+-		err = printInvoice(stdout, *dataDir, path)
++		err = printInvoice(stdout, *dataDir, operands[0])
+ 	case "export":
+-		err = printExport(stdout, *dataDir, path)
+-	default:
+-		fmt.Fprintf(stderr, "shop: unknown command %q\n", command)
+-		flags.Usage()
+-		return 2
++		err = printExport(stdout, *dataDir, operands[0])
++	case "stock":
++		var found bool
++		found, err = printStock(stdout, operands[0], operands[1])
++		if err == nil && !found {
++			return 1
++		}
+ 	}
+ 	if err != nil {
+ 		fmt.Fprintf(stderr, "shop: %v\n", err)
+@@ -112,3 +129,19 @@ func printExport(w io.Writer, dataDir, path string) error {
+ 	}
+ 	return export.Write(w, invoices)
+ }
++
++// printStock prints the stock level of a SKU. It reports false when the stock file does
++// not list the SKU, after printing that it is unknown.
++func printStock(w io.Writer, path, sku string) (bool, error) {
++	stock, err := inventory.Load(path)
++	if err != nil {
++		return false, err
++	}
++	level, ok := stock.Level(sku)
++	if !ok {
++		_, err := fmt.Fprintf(w, "%s: unknown SKU\n", sku)
++		return false, err
++	}
++	_, err = fmt.Fprintf(w, "%s: %d in stock\n", sku, level)
++	return true, err
++}
+diff --git a/cmd/shop/main_test.go b/cmd/shop/main_test.go
+index 198c385..8e69a1a 100644
+--- a/cmd/shop/main_test.go
++++ b/cmd/shop/main_test.go
+@@ -69,3 +69,30 @@ func TestUsageErrors(t *testing.T) {
+ 		}
+ 	}
+ }
++
++func TestStockCommand(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "stock.json")
++	if err := os.WriteFile(path, []byte(`{"NB-1": 12, "TEA-2": 0}`), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	tests := []struct {
++		sku  string
++		code int
++		want string
++	}{
++		{"NB-1", 0, "NB-1: 12 in stock\n"},
++		{"TEA-2", 0, "TEA-2: 0 in stock\n"},
++		{"XX-9", 1, "XX-9: unknown SKU\n"},
++	}
++	for _, tt := range tests {
++		var out, errs bytes.Buffer
++		code := run([]string{"stock", path, tt.sku}, &out, &errs)
++		if code != tt.code || out.String() != tt.want {
++			t.Errorf("stock %s = %d, %q; want %d, %q", tt.sku, code, out.String(), tt.code, tt.want)
++		}
++	}
++	var out, errs bytes.Buffer
++	if code := run([]string{"stock", path}, &out, &errs); code != 2 {
++		t.Errorf("stock without a SKU exited %d, want 2", code)
++	}
++}

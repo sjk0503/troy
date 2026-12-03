@@ -1,18 +1,6 @@
-# SwiftPM
-/.build/
-/.build-*/
-/.swiftpm/
-Package.resolved
-
-# Assembled app and release archives
+# Built binaries and release archives
 /build/
 /dist/
-*.dSYM
-
-# Xcode
-/*.xcodeproj
-xcuserdata/
-DerivedData/
 
 # macOS
 .DS_Store

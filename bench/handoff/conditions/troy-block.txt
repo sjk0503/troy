@@ -1,0 +1,22 @@
+<system-reminder>
+The MCP server "troy" is connected to this session. Its instructions:
+
+{instructions}
+
+Its tools troy_save and troy_update are loaded. Their definitions:
+
+{loaded}
+
+Its other tools are loaded on demand: {deferred}.
+
+In this session MCP tools are called from the shell. To call one, run
+    {tool} <tool name> <<'JSON'
+    {{"the": "arguments"}}
+    JSON
+and `{tool} --describe <tool name>` prints the definition of a tool that is not loaded yet.
+</system-reminder>
+
+<system-reminder>
+SessionStart hook additional context:
+{state}
+</system-reminder>

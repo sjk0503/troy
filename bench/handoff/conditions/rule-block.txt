@@ -1,0 +1,5 @@
+<system-reminder>
+Contents of {dir}/CLAUDE.md (project instructions, checked into the codebase):
+
+{rule}
+</system-reminder>

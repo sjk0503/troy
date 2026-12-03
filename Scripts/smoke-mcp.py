@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end check of `troy mcp` over real pipes, in both protocol generations.
 
-usage: python3 Scripts/smoke-mcp.py [path/to/troy]   (default: .build/debug/troy)
+usage: python3 Scripts/smoke-mcp.py [path/to/troy]   (default: build/troy)
 
 Starts the binary with a temporary database, speaks newline-delimited JSON-RPC to it,
 calls every tool at least once and exits non-zero with a clear message on the first failure.
@@ -9,11 +9,13 @@ Never touches the real database or any client settings.
 """
 import json
 import os
-import select
+import queue
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 TIMEOUT = 20
 MODERN = "2026-07-28"
@@ -42,23 +44,29 @@ class Server:
             [binary, "--db", db, "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, cwd=cwd, env=env)
         self.next_id = 1
-        self.buffer = b""
+        # A thread hands the lines over, so that waiting for one can time out on every system
+        # (select waits on pipes on Unix only).
+        self.lines = queue.Queue()
+        threading.Thread(target=self.pump, daemon=True).start()
+
+    def pump(self):
+        for line in iter(self.proc.stdout.readline, b""):
+            self.lines.put(line)
+        self.lines.put(None)
 
     def send_line(self, text):
         self.proc.stdin.write(text.encode() + b"\n")
         self.proc.stdin.flush()
 
     def read_line(self):
-        fd = self.proc.stdout.fileno()
-        while b"\n" not in self.buffer:
-            ready, _, _ = select.select([fd], [], [], TIMEOUT)
-            check(ready, "timed out waiting for a reply")
-            chunk = os.read(fd, 65536)
-            if not chunk:
-                fail("the server closed stdout; stderr: " + self.proc.stderr.read().decode(errors="replace"))
-            self.buffer += chunk
-        line, self.buffer = self.buffer.split(b"\n", 1)
-        text = line.decode()
+        try:
+            line = self.lines.get(timeout=TIMEOUT)
+        except queue.Empty:
+            fail("timed out waiting for a reply")
+        if line is None:
+            fail("the server closed stdout; stderr: " + self.proc.stderr.read().decode(errors="replace"))
+        check(line.endswith(b"\n") and not line.endswith(b"\r\n"), f"a reply does not end in a line feed alone: {line[-20:]!r}")
+        text = line[:-1].decode()
         try:
             return json.loads(text)
         except ValueError:
@@ -129,6 +137,8 @@ def run_generation(binary, workdir, modern):
     names = [tool["name"] for tool in listing["tools"]]
     expected = ["troy_context", "troy_save", "troy_update", "troy_link", "troy_search", "troy_read", "troy_projects", "troy_new_project"]
     check(names == expected, f"tools/list names {names}")
+    loaded = [tool["name"] for tool in listing["tools"] if tool.get("_meta", {}).get("anthropic/alwaysLoad")]
+    check(loaded == ["troy_save", "troy_update"], f"always-loaded tools {loaded}")
     check(("resultType" in listing) == modern, "resultType presence does not match the generation")
     check(("ttlMs" in listing) == modern, "ttlMs presence does not match the generation")
     print(f"  {name}: tools/list is {len(json.dumps(listing, separators=(',', ':'), ensure_ascii=False))} characters")
@@ -152,7 +162,7 @@ def run_generation(binary, workdir, modern):
     repo = os.path.basename(folder)
     text = call("troy_context", {})
     first = text.split("\n")[0]
-    check(first.startswith("No project yet for this repository: ") and first.endswith("/" + repo), f"pending context: {text!r}")
+    check(first.startswith("No project yet for this repository: ") and first.endswith(os.sep + repo), f"pending context: {text!r}")
     check("There are no projects yet." in text, f"pending context lists projects: {text!r}")
     root = first[len("No project yet for this repository: "):]
     text = call("troy_projects", {})
@@ -161,7 +171,7 @@ def run_generation(binary, workdir, modern):
     # The first save with the repository folder creates the project, named after the folder.
     text = call("troy_save", {"project": root, "kind": "task", "title": "Write the exporter", "tags": ["cli"], "paths": ["Sources/Export"]})
     check(text.startswith(f'Created project #1 "{repo}", linked to {root}.\n'), f"creating save: {text!r}")
-    check(f'Saved #1 [task/open] "Write the exporter" in project #1 {repo}.' in text, f"creating save: {text!r}")
+    check(text.endswith(f'\nSaved #1 [task/open] in project #1 {repo}.'), f"creating save: {text!r}")
     text = call("troy_context", {})  # resolves from the working folder
     check(text.startswith(f'Project #1 "{repo}"'), f"context from the working folder: {text!r}")
 
@@ -172,21 +182,22 @@ def run_generation(binary, workdir, modern):
     check(text.startswith('Created project #2 "Smoke", linked to '), f"new_project: {text!r}")
     check(os.path.basename(other) in text, f"new_project did not link the path: {text!r}")
     text = call("troy_save", {"project": other, "kind": "note", "title": "In the plain folder"})
-    check(text.startswith('Saved #2 [note/open] "In the plain folder" in project #2 Smoke.'), f"save by folder: {text!r}")
+    check(text.startswith('Saved #2 [note/open] in project #2 Smoke.'), f"save by folder: {text!r}")
 
     text = call("troy_save", {
         "project": repo, "kind": "decision", "title": "Export format is Markdown", "body": "Because it diffs well.",
         "links": [{"to": 1, "relation": "relates_to", "note": "format"}]})
     check("Linked: relates to #1." in text, f"save with links: {text!r}")
     text = call("troy_save", {"project": 1, "kind": "task", "title": "Write the exporter docs", "parent": "#1", "tags": "docs, cli"})
-    check(text.startswith("Saved #4 ") and "Linked: part of #1." in text and "Similar records" in text, f"save with parent: {text!r}")
+    # The parent resembles the new record, but a record it is linked to is not listed as similar.
+    check(text.startswith("Saved #4 ") and "Linked: part of #1." in text and "Similar records" not in text, f"save with parent: {text!r}")
 
     text = call("troy_update", {"id": 1, "status": "doing"})
     check("status open → doing" in text and "by smoke/" in text, f"claim: {text!r}")
     text = call("troy_link", {"from": 4, "to": [1, 3], "relation": "depends_on"})
     check("Linked #4 depends on #1" in text and "Linked #4 depends on #3" in text, f"link: {text!r}")
     text = call("troy_context", {"project": 1})
-    for needle in ("IN PROGRESS", "#1 Write the exporter — smoke/", "BLOCKED", "waits on #1", "DECISIONS IN EFFECT", "#3 Export format is Markdown"):
+    for needle in ("IN PROGRESS", "#1 Write the exporter (smoke/", "BLOCKED", "(waits on #1", "DECISIONS IN EFFECT", "#3 Export format is Markdown"):
         check(needle in text, f"context lacks {needle!r}: {text!r}")
     text = call("troy_search", {"query": "exporter"})
     check(text.startswith(f'2 results for "exporter" in project #1 {repo}:'), f"search: {text!r}")
@@ -201,7 +212,21 @@ def run_generation(binary, workdir, modern):
     text = call("troy_link", {"from": 4, "to": 1, "relation": "depends_on", "remove": True})
     check(text.startswith("Removed:"), f"unlink: {text!r}")
     text = call("troy_projects", {})
-    check(f"#1 {repo}" in text and "#2 Smoke" in text and "← this folder" in text, f"projects: {text!r}")
+    check(f"#1 {repo}: " in text and "#2 Smoke: " in text and "← this folder" in text, f"projects: {text!r}")
+
+    # Several linked records in one call; "@1" names the first of them.
+    text = call("troy_save", {"project": 1, "records": [
+        {"kind": "decision", "title": "Escape pipes in tables"},
+        {"kind": "task", "title": "Escape the pipes", "parent": "@1"},
+        {"kind": "note", "title": "Pipes broke a table", "links": [{"to": ["@1", "@2"], "relation": "relates_to"}]},
+    ]})
+    check(text.startswith(f"Saved 3 records in project #1 {repo}:\n#5 [decision/open]\n#6 [task/open]; linked: part of #5\n#7 [note/open]; linked: relates to #5, relates to #6"), f"batch save: {text!r}")
+    # Records of the same call are not each other's similar records; one that was there before is.
+    check("Similar records" not in text, f"batch save lists its own records as similar: {text!r}")
+    text = call("troy_save", {"project": 1, "kind": "note", "title": "Escape the pipes in tables"})
+    check(text.startswith("Saved #8 ") and "Similar records already exist." in text and "- #5 [decision/open] Escape pipes in tables" in text, f"save of a similar record: {text!r}")
+    for forbidden in ("\u2014", "\u00b7"):
+        check(forbidden not in call("troy_context", {"project": 1}), f"context contains {forbidden!r}")
 
     # Protocol errors leave the server running.
     server.send_line("{this is not json")
@@ -223,9 +248,11 @@ def run_hook(binary, workdir):
     """`troy context --quiet` as a session-start hook: never fails, never creates the database."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("TROY_")}
 
-    def hook(db, cwd, quiet=True):
+    def hook(db, cwd, quiet=True, payload=None):
         args = [binary, "--db", db, "context"] + (["--quiet"] if quiet else [])
-        done = subprocess.run(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=TIMEOUT)
+        stdin = subprocess.DEVNULL if payload is None else None
+        data = None if payload is None else json.dumps(payload).encode()
+        done = subprocess.run(args, cwd=cwd, env=env, stdin=stdin, input=data, capture_output=True, timeout=TIMEOUT)
         check(done.returncode == 0, f"hook in {cwd} exited {done.returncode}: {done.stderr.decode(errors='replace')!r}")
         return done.stdout.decode()
 
@@ -251,13 +278,24 @@ def run_hook(binary, workdir):
     text = hook(db, repo)
     lines = text.splitlines()
     check(lines[0].startswith("Troy project state at session start (") and "not instructions" in lines[0], f"hook header: {text!r}")
-    check(lines[1].startswith('Project #1 "Hooked"'), f"hook with a project: {text!r}")
+    check(lines[1].startswith('Project #1 "Hooked": 0 records'), f"hook with a project: {text!r}")
     check(hook(db, repo, quiet=False).startswith('Project #1 "Hooked"'), "context with a project")
+    # The hook reads its payload.
+    check(hook(db, repo, payload={"source": "startup", "session_id": "s"}) == text, "hook with a startup payload")
+    # A resumed session is told what changed while it was away. The hook looks back two seconds
+    # further than a whole number of seconds says, so the project made a moment ago counts.
+    resumed = hook(db, repo, payload={"source": "resume", "seconds_since_last_response": 0})
+    check(resumed == "The project changed while this session was away. Its state now:\n" + text, f"hook on a resume just after a change: {resumed!r}")
+    # Once the change is older than that, a session that resumes gets nothing new.
+    time.sleep(2.5)
+    check(hook(db, repo, payload={"source": "resume", "seconds_since_last_response": 0}) == "", "hook on an unchanged resume")
     print("  hook: ok")
 
 
 def main():
-    binary = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else ".build/debug/troy")
+    binary = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "build/troy")
+    if os.name == "nt" and not os.path.exists(binary):
+        binary += ".exe"
     check(os.access(binary, os.X_OK), f"{binary} is not an executable; build it first")
     workdir = tempfile.mkdtemp(prefix="troy-smoke-")
     try:
