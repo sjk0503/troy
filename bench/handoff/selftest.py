@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Checks the benchmark's own material: the fixture, the two reference solutions and the
-scoring, and with --troy also the seeding, the session-start text, the shell bridge and the
-preparation of the two-session chains.
+"""Checks the benchmark's own material: the fixture, the two reference solutions, the scoring
+and what the collector works out by itself, and with --troy also the seeding, the
+session-start text, the shell bridge and the preparation of the two-session chains.
 
     python3 selftest.py [--troy BINARY]
 
@@ -14,6 +14,8 @@ import subprocess
 import sys
 import tempfile
 
+import collect
+import make_chain
 from prepare import prepare
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -69,6 +71,48 @@ def main():
         got = score(ruled, "A")
         expect("the project with instructions scores like the plain one",
                sorted(got["failed"]) == ["half-up-case", "mixed", "no-floats", "per-line"], str(got))
+
+        home, scratch = "/tmp/s/w/abc", "/tmp/s"
+        shell = lambda command: collect.left_home("Bash", {"command": command}, home, ["def"], scratch)
+        found = [shell("cd /tmp/s/w/abc/shop && go test ./... && cd .. && ./troy-tool troy_read"),
+                 shell("cd /tmp/s/w/abc/shop && ls ../.."), shell("cd /tmp/s/w/abc && cd .. && ls"),
+                 shell("cd /tmp/s/w/abc/shop && cat /tmp/s/w/def/shop/go.mod"),
+                 shell("cd /tmp/s/w/abc/shop && go build -o /tmp/s/shopbin ./cmd/shop"),
+                 collect.left_home("bash", {"command": "ls"}, home, [], scratch),
+                 collect.left_home("Grep", {"pattern": "tax"}, home, [], scratch)]
+        expect("the audit follows a command from folder to folder",
+               found == [[], ["../.. from /tmp/s/w/abc/shop"], [".. from /tmp/s/w"],
+                         ["/tmp/s/w/def/shop/go.mod", "another session's folder: def"], ["temporary file: shopbin"],
+                         ["a command that never names the session's folder: ls"], ["Grep with no folder"]], str(found))
+        fed = "cd /tmp/s/w/abc && ./troy-tool troy_save <<'JSON'\n{\"body\": \"was float64(..)/100, cd .. see ../notes\"}\nJSON\n"
+        found = [shell(fed + "ls shop"), shell(fed + "ls .."), shell("cd /tmp/s/w/abc && bash <<EOF\nls ..\nEOF"),
+                 shell("cd /tmp/s/w/abc && ./troy-tool troy_save <<JSON\n{\"paths\": [\"/tmp/s/w/def/shop\"]}\nJSON")]
+        expect("what a here-document feeds to Troy is an argument, not a command",
+               found == [[], [".. from /tmp/s/w/abc"], [".. from /tmp/s/w/abc"],
+                         ["/tmp/s/w/def/shop", "another session's folder: def"]], str(found))
+        expect("what the audit reports is published without this machine's paths",
+               collect.anonymous(".. from /tmp/s/w", home, scratch) == ".. from <the folder of all sessions>"
+               and collect.anonymous("/tmp/s/w/abc/shop/x and /tmp/s/y", home, scratch) == "<home>/shop/x and <scratch>/y")
+        call = "/tmp/s/w/abc/troy-tool troy_update <<'JSON'\n{\"id\": 5, \"status\": \"done\"}\nJSON"
+        expect("a command that only calls Troy is told from one that also works",
+               collect.only_troy(call) and collect.only_troy("cd /tmp/s/w/abc && T=./troy-tool; $T troy_read <<'JSON'\n{}\nJSON\necho ---")
+               and collect.only_troy("for i in 5 6; do /tmp/s/w/abc/troy-tool troy_update <<JSON\n{\"id\": $i}\nJSON\ndone")
+               and not collect.only_troy("cd /tmp/s/w/abc/shop && go test ./... && " + call)
+               and not collect.only_troy("cd /tmp/s/w/abc/shop && git status --short"))
+        expect("a number is rounded once, half up, when it is shown",
+               [collect.figure(v) for v in (7.5, 182064.475, 220830.5, 12)] == ["7.5", "182,064", "220,831", "12"]
+               and [collect.chance(v) for v in (0.314999, 0.0049, 0.0004, 1.0)] == ["0.31", "0.005", "below 0.001", "1.00"])
+        expect("the rank-sum test gives the exact p of small samples",
+               abs(collect.rank_test([1, 2, 3], [4, 5, 6]) - 0.1) < 1e-12 and collect.rank_test([1, 4], [2, 3]) == 1.0)
+        row = {"prompts": [1000, 1400, 1500], "outputs": [10, 20, 30]}
+        # 1.25*1000 + (0.1*1000 + 1.25*400) + (0.1*1400 + 1.25*100) + 5*60, and the same with every prompt 500 shorter.
+        expect("a session is priced from its prompts",
+               abs(collect.repriced(row, 0.1) - 2415.0) < 1e-9 and abs(collect.repriced(row, 0.1, shift=-500) - 1690.0) < 1e-9,
+               f"{collect.repriced(row, 0.1)} {collect.repriced(row, 0.1, shift=-500)}")
+        named = [bool(make_chain.RULE.search(t)) for t in ("round each line's tax half-to-even", "half-even", "Half to even",
+                                                         "banker's rounding", "ties to even", "rounded to the cent",
+                                                         "each line, then added up", "half-up", "uneven")]
+        expect("the tax rule is recognised however a session words it", named == [True] * 5 + [False] * 4, str(named))
 
         if troy:
             troy = os.path.abspath(troy) if os.sep in troy else troy
@@ -134,6 +178,32 @@ def main():
                        not any(run["carried"]["handoff_file"] or run["carried"]["other_files"] or run["carried"]["commit_message"]
                                or run["carried"]["troy"] for run in two) and len(three) == 3
                        and all(run["folder"] not in [r["folder"] for r in two] for run in three), str(two[0]["carried"]))
+
+                # A second session that was interrupted: its project and its Troy records
+                # are put back to what the first session left.
+                kept = next(run for run in two if "db" in run)
+                # The records without the line that says when they were exported.
+                export = lambda: [line for line in subprocess.run([troy, "--db", kept["db"], "export"], capture_output=True,
+                                                                  text=True, env=quiet).stdout.splitlines()
+                                  if not line.startswith("Exported ")]
+                before = export()
+                with open(os.path.join(kept["folder"], "internal", "tax", "tax.go"), "a") as file:
+                    file.write("// half done\n")
+                changed = subprocess.run([kept["tool"], "troy_update"], input='{"id": 6, "status": "doing"}',
+                                         capture_output=True, text=True, env=env)
+                moved = export() != before
+                done = subprocess.run(step + ["again", os.path.join(out, "manifest-t2.json"), "--labels", kept["label"], "--out", out],
+                                      capture_output=True, text=True, env=env)
+                same = subprocess.run(["diff", "-r", kept["kept"], kept["folder"]], capture_output=True, text=True)
+                parts = (changed.returncode == 0, moved, done.returncode == 0, same.returncode == 0, export() == before)
+                expect("an interrupted second session is put back to where it began", all(parts),
+                       str(parts) + changed.stderr + done.stdout + done.stderr + same.stdout[:300])
+
+                done = subprocess.run(step + ["first", "1", "--work", chains, "--out", out, "--troy", troy, "--tag", "r",
+                                              "--conditions", "C-troy", "--from", "11"], capture_output=True, text=True, env=env)
+                more = json.load(open(os.path.join(out, "manifest-r.json")))["runs"] if done.returncode == 0 else []
+                expect("a batch can replace chains of one condition under new numbers",
+                       [run["label"] for run in more] == ["C1-troy-11"], done.stdout + done.stderr)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     if failures:

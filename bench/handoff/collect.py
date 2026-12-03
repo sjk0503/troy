@@ -4,6 +4,7 @@ how its project scores on the hidden checks.
 
     python3 collect.py <manifest.json> <transcript dir> [<manifest.json> <transcript dir> ...]
                        [--troy BINARY] [--scratch DIR] [--exclude LABEL,LABEL] [--publish results.json]
+                       [--prefix-shift RUN=TOKENS,RUN=TOKENS]
     python3 collect.py --rows <results.json>
 
 A transcript dir is the folder Claude Code keeps for one workflow run: journal.jsonl, which
@@ -17,10 +18,19 @@ its sessions; sessions of the same condition are pooled. A session that continue
 project of an earlier one (the correcting sessions of make_followup.py, the later sessions
 of make_chain.py) is also added up with the sessions before it: "A-none+fix" is a session
 and its correction, "C-troy" a chain of two sessions. Where only some chains of a condition
-needed a correction, "C-none/right" is each chain up to its right result. --scratch names a folder in which sessions may keep temporary files; anything
-else outside a session's own folder is reported. --exclude leaves sessions out by label
-(label@batch when several batches are given); say why wherever the results are shown.
---publish writes one row per session without any path, the form kept in results/.
+needed a correction, "C-none/right" is each chain up to its right result.
+
+The client's own prefix is in every prompt, so sessions are only comparable when they ran
+with the same one. If it changed between workflow runs (the list printed as "first prompts
+by workflow run" shows it: the same condition starts at another size), --prefix-shift names
+the runs (the names of their transcript dirs) and the tokens to add to every prompt of
+their sessions, and all sessions are then priced at one prefix.
+
+--scratch names a folder in which sessions may keep temporary files; anything else outside
+a session's own folder is reported. --exclude leaves sessions out by label (label@batch when
+several batches are given); say why wherever the results are shown. --publish writes one row
+per session, the form kept in results/: no path of this machine is in it, the folders in
+what the audit reports are written as <home>, <scratch> and <repository>.
 
 --rows reads such a file back and prints the same tables from it, so every published number
 can be worked out again without the transcripts: prices and comparisons are computed from
@@ -74,6 +84,8 @@ def left_home(tool, given, home, others, scratch):
     that climbs out, a search with no folder given, or the folder name of another session.
     Go's caches and the system's programs are ordinary. A shell command is followed roughly,
     one `cd` after another, so a subshell can hide a step; read what this reports as leads.
+    What a here-document feeds to Troy's bridge is a JSON argument, not part of the command:
+    its words are not followed (a path in it that starts at the root is still reported).
     """
     found = []
     text = json.dumps(given)
@@ -89,19 +101,29 @@ def left_home(tool, given, home, others, scratch):
         else:
             found.append(path)
     found += [f"another session's folder: {name}" for name in others if re.search(rf"(?<![\w-]){name}(?![\w-])", text)]
-    if tool == "Bash":
+    if tool.lower() == "bash":
         command = given.get("command", "")
+        fed = [match.span(3) for match in
+               re.finditer(r"^([^\n]*)<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n(.*?)^[ \t]*\2\b", command, flags=re.S | re.M)
+               if "troy" in match.group(1)]
         here = None  # unknown until the command changes into a folder
-        words = re.split(r"[\s;|&()<>]+", command)
-        for i, word in enumerate(words):
-            word = word.strip("\"'")
-            if i and words[i - 1] == "cd":
+        before = ""
+        for match in re.finditer(r"[^\s;|&()<>]+", command):
+            if any(start <= match.start() < end for start, end in fed):
+                before = ""
+                continue
+            word, step = match.group().strip("\"'"), before == "cd"
+            before = match.group()
+            if step:
                 if word.startswith("/"):
                     here = os.path.normpath(word)
                 elif here is not None and word not in ("-", ""):
                     here = os.path.normpath(os.path.join(here, word))
             if (word == ".." or word.startswith("../") or "/../" in word) and not word.startswith("/"):
-                where = os.path.normpath(os.path.join(here, word)) if here is not None else None
+                if step:
+                    where = here  # the step was taken just above
+                else:
+                    where = os.path.normpath(os.path.join(here, word)) if here is not None else None
                 if where is None or not (where + "/").startswith(home + "/"):
                     found.append(f"{word} from {here or 'the start folder'}")
         if not command.lstrip().startswith(("cd /", "(cd /")) and home not in command:
@@ -111,9 +133,22 @@ def left_home(tool, given, home, others, scratch):
     return found
 
 
+def only_troy(command):
+    """Whether a shell command does nothing but call Troy's bridge: a request made of such
+    commands is a round trip that Troy alone caused. Changing folder, setting a variable,
+    looping over the calls and printing a separator do not make it more than that."""
+    body = re.sub(r"<<-?\s*['\"]?(\w+)['\"]?.*?\n\1\b", "", command, flags=re.S)  # what is fed to a call
+    parts = [part.strip() for part in re.split(r"&&|\|\||;|\n|\|", body) if part.strip()]
+    calls = [part for part in parts if "troy-tool" in part or re.search(r"\btroy_[a-z_]+\b", part)]
+    other = [part for part in parts if part not in calls
+             and not re.match(r"(cd|echo|for|done|true)\b|\w+=", part)]
+    return bool(calls) and not other
+
+
 def usage(path, run, others, scratch):
     responses, order = {}, []
     tools, troy_commands, outside = {}, 0, []
+    called = {}  # the tool calls of each request
     first = last = None
     model = None
     home = os.path.dirname(run["folder"])
@@ -137,8 +172,9 @@ def usage(path, run, others, scratch):
                     continue
                 name = block.get("name", "?")
                 given = block.get("input") or {}
-                if name == "Bash" and "troy-tool" in given.get("command", ""):
+                if name.lower() == "bash" and "troy-tool" in given.get("command", ""):
                     troy_commands += 1
+                called.setdefault(message["id"], []).append((name, given.get("command", "")))
                 tools[name] = tools.get(name, 0) + 1
                 outside += left_home(name, given, home, others, scratch)
     total = {"input": 0, "cache_write": 0, "cache_read": 0, "output": 0}
@@ -151,10 +187,13 @@ def usage(path, run, others, scratch):
     prompts = [responses[i].get("input_tokens", 0) + responses[i].get("cache_creation_input_tokens", 0)
                + responses[i].get("cache_read_input_tokens", 0) for i in order]
     outputs = [responses[i].get("output_tokens", 0) for i in order]
+    shell = lambda name: name.lower() == "bash"
+    with_troy = [calls for calls in called.values() if any(shell(name) and "troy-tool" in command for name, command in calls)]
     return {
         "model": model, "requests": len(responses), "tool_calls": sum(tools.values()), "tools": tools,
-        "troy_commands": troy_commands,
-        "outside": sorted({o for o in outside if not o.startswith("temporary file: ")}),
+        "troy_commands": troy_commands, "troy_requests": len(with_troy),
+        "troy_only_requests": sum(1 for calls in with_troy if all(shell(name) and only_troy(command) for name, command in calls)),
+        "outside": sorted({anonymous(o, home, scratch) for o in outside if not o.startswith("temporary file: ")}),
         "temporary": sorted({o[len("temporary file: "):] for o in outside if o.startswith("temporary file: ")}),
         "prompts": prompts, "outputs": outputs,
         "seconds": round((last - first).total_seconds()) if first and last else None, **total,
@@ -202,10 +241,12 @@ def repriced(row, read, shift=0):
     """The session's cost in input-token units with a cache that always hits: the first prompt
     is written once, every later request reads the prompt before it and writes what was added,
     and output costs OUTPUT. `shift` moves every prompt by a constant, to price the same
-    requests in a client whose own fixed prefix has another size. This takes the luck out of
-    the reported cache numbers (which session of a batch happened to write the shared prefix).
+    requests in a client whose own fixed prefix has another size; a session that ran with
+    another prefix than the rest carries its own correction (row["prefix_shift"]). This takes
+    the luck out of the reported cache numbers (which session of a batch happened to write
+    the shared prefix).
     """
-    prompts = [size + shift for size in row["prompts"]]
+    prompts = [size + shift + row.get("prefix_shift", 0) for size in row["prompts"]]
     if not prompts:
         return 0.0
     cost = CACHE_WRITE * prompts[0]
@@ -219,13 +260,28 @@ def middle(values):
 
 
 def figure(value):
-    """A median for the tables: a half stays visible on a small count (4.5 requests), and a
-    large number is rounded half up."""
+    """A number for the tables: a half stays visible on a small count (4.5 requests), and a
+    large number is rounded half up. Costs are kept exact until they are shown, so that a
+    median is rounded once."""
     if value != value:
         return "nan"
     if abs(value) < 1000 and value != int(value):
         return f"{value:,.1f}"
-    return f"{math.floor(value + 0.5):,}"
+    return f"{math.floor(value + 0.5 + 1e-9):,}"
+
+
+def chance(p):
+    """A p value as the tables give it: two decimals, three below 0.01."""
+    return "below 0.001" if p < 0.001 else f"{p:.3f}" if p < 0.01 else f"{p:.2f}"
+
+
+def anonymous(text, home, scratch):
+    """An audit report without this machine's paths."""
+    for path, name in ((home, "<home>"), (os.path.dirname(home), "<the folder of all sessions>"), (scratch, "<scratch>"),
+                       (os.path.dirname(os.path.dirname(HERE)), "<repository>")):
+        if path:
+            text = text.replace(path, name)
+    return text
 
 
 def rank_test(one, other):
@@ -258,7 +314,7 @@ def rank_test(one, other):
     return extreme / count
 
 
-def gather(batches, excluded, troy, scratch):
+def gather(batches, excluded, troy, scratch, shifts=None):
     """One row per finished session of the batches, in the order of the manifests."""
     rows, missing, left_out = [], [], []
     names = {os.path.basename(os.path.dirname(run["folder"])) for batch in batches for run in batch["manifest"]["runs"]}
@@ -270,13 +326,16 @@ def gather(batches, excluded, troy, scratch):
                 excluded.discard(label)
                 left_out.append(label)
                 continue
-            path = next((p for p in (transcript(folder, run["label"]) for folder in batch["folders"]) if p), None)
-            if path is None:
+            found = next(((folder, p) for folder in batch["folders"] for p in [transcript(folder, run["label"])] if p), None)
+            if found is None:
                 missing.append(label)
                 continue
+            where, path = os.path.basename(found[0].rstrip("/")), found[1]
             others = names - {os.path.basename(os.path.dirname(run["folder"]))}
             row = {"label": label, "batch": batch["name"], "condition": run["condition"], **usage(path, run, others, scratch),
-                   "check": score(run), "troy": troy_calls(run, troy)}
+                   "check": score(run), "troy": troy_calls(run, troy), "run": where}
+            if (shifts or {}).get(where):
+                row["prefix_shift"] = shifts[where]
             if "after" in run:
                 # The session it continues is in an earlier batch; the latest one with that label.
                 row["after"] = next((r["label"] for r in reversed(rows) if r["label"].split("@")[0] == run["after"]), None)
@@ -299,7 +358,7 @@ def report(rows, missing=(), left_out=()):
               if check["of"] else f' {row["seconds"]:>4}s  not scored'))
         if row["troy"]:
             print(f'{"":<10} troy calls: ' + ", ".join(f'{name} x{tool["calls"]}' for name, tool in sorted(row["troy"].items())))
-        # Read back from a published file these two are counts, not lists.
+        # The first published files kept only how many there were.
         if row["outside"]:
             print(f'{"":<10} outside its folder: {row["outside"] if isinstance(row["outside"], int) else row["outside"][:6]}')
         if row["temporary"]:
@@ -310,15 +369,28 @@ def report(rows, missing=(), left_out=()):
     if left_out:
         print("left out on request:", ", ".join(left_out))
     print()
+    # The same condition starts at the same size in every run unless the client's prefix changed.
+    if any("run" in row for row in rows):
+        print("first prompts by workflow run (condition: sessions, smallest to largest):")
+        for where in dict.fromkeys(row["run"] for row in rows):
+            group = [row for row in rows if row["run"] == where and row["prompts"]]
+            parts = []
+            for condition in sorted({row["condition"] for row in group}):
+                sizes = [row["prompts"][0] for row in group if row["condition"] == condition]
+                parts.append(f"{condition} {len(sizes)}: {min(sizes):,}-{max(sizes):,}")
+            moved = next((row["prefix_shift"] for row in group if row.get("prefix_shift")), 0)
+            print(f"  {where}  " + "  ".join(parts) + (f"  (priced with every prompt moved by {moved:+,})" if moved else ""))
+        print()
 
     # The first prompt of a session without Troy is the client's own prefix and the task line.
     # Pricing at SMALL_PREFIX moves it to that size, and every other prompt by the same amount.
-    bare = [row["prompts"][0] for row in rows if row["condition"].endswith("none") and row["prompts"]]
+    start = lambda row: row["prompts"][0] + row.get("prefix_shift", 0)
+    bare = [start(row) for row in rows if row["condition"].endswith("none") and row["prompts"]]
     shift = SMALL_PREFIX - middle(bare) if bare else 0
     for row in rows:
         row["grown"] = row["prompts"][-1] + row["outputs"][-1] - row["prompts"][0] if row["prompts"] else 0
-        row["cost"] = {"as_run": round(repriced(row, 0.1)), "small_prefix": round(repriced(row, 0.1, shift)),
-                       "small_prefix_read_0.05": round(repriced(row, 0.05, shift)), "reported": round(measured(row, 0.1))}
+        row["cost"] = {"as_run": round(repriced(row, 0.1), 3), "small_prefix": round(repriced(row, 0.1, shift), 3),
+                       "small_prefix_read_0.05": round(repriced(row, 0.05, shift), 3), "reported": round(measured(row, 0.1), 3)}
     # A session that continues in the project of an earlier one is also added up with all
     # the sessions before it: a session and its correction, a chain of two sessions.
     by_label = {row["label"]: row for row in rows}
@@ -330,7 +402,8 @@ def report(rows, missing=(), left_out=()):
         both = {"label": last["label"] + " and before", "sum": True, "root": chain[0]["label"], "batch": last["batch"],
                 "condition": last.get("sum_as") or chain[0]["condition"] + "+fix", "model": last["model"],
                 "check": last["check"], "troy": {}, "troy_commands": 0, "tools": {}, "outside": [], "temporary": [],
-                "prompts": [chain[0]["prompts"][0]], "outputs": [], "grown": sum(row["grown"] for row in chain),
+                "prompts": [chain[0]["prompts"][0]], "prefix_shift": chain[0].get("prefix_shift", 0), "outputs": [],
+                "grown": sum(row["grown"] for row in chain),
                 "cost": {key: sum(row["cost"][key] for row in chain) for key in last["cost"]}}
         for key in ("requests", "tool_calls", "troy_calls", "input", "cache_write", "cache_read", "output", "seconds"):
             both[key] = sum(row[key] for row in chain)
@@ -344,9 +417,9 @@ def report(rows, missing=(), left_out=()):
             sums += [dict(fixed.get(row["root"], row), condition=name[:-len("+fix")] + "/right") for row in base]
     rows += sums
     print(f"first prompt of a session without Troy, median: {figure(middle(bare))} tokens; also priced with a prefix of {SMALL_PREFIX:,} tokens")
-    span = lambda values: f'{figure(middle(values))} ({min(values):,.0f}-{max(values):,.0f})'
+    span = lambda values: f'{figure(middle(values))} ({figure(min(values))}-{figure(max(values))})'
     columns = [("requests", lambda r: r["requests"]), ("troy calls", lambda r: r["troy_calls"]),
-               ("first prompt", lambda r: r["prompts"][0]), ("grown by", lambda r: r["grown"]),
+               ("first prompt", start), ("grown by", lambda r: r["grown"]),
                ("output", lambda r: r["output"]), ("cost as run", lambda r: r["cost"]["as_run"]),
                (f"cost at {SMALL_PREFIX // 1000}k", lambda r: r["cost"]["small_prefix"]),
                (f"at {SMALL_PREFIX // 1000}k, read 0.05", lambda r: r["cost"]["small_prefix_read_0.05"]),
@@ -376,16 +449,31 @@ def report(rows, missing=(), left_out=()):
                        ("C-troy", "C-none"), ("C-file", "C-none"), ("C-troy", "C-file"),
                        ("C-troy", "C-none+fix"), ("C-file", "C-none+fix"),
                        ("C-troy", "C-none/right"), ("C-file", "C-none/right"),
-                       ("C-troy/right", "C-none/right"), ("C-file/right", "C-none/right"), ("C-troy/right", "C-file/right")):
+                       ("C-troy/right", "C-none/right"), ("C-file/right", "C-none/right"), ("C-troy/right", "C-file/right"),
+                       # Another build of Troy, measured in a batch of its own (make_chain.py --name).
+                       ("C1-troy2", "C1-troy"), ("C2-troy2", "C2-troy"), ("C-troy2", "C-troy"), ("C-troy2", "C-file"),
+                       ("C-troy2", "C-none"), ("C-troy2", "C-none+fix"), ("C-troy2", "C-none/right")):
         if one not in summary or other not in summary:
             continue
         for name, key in (("as run", "as_run"), (f"at {SMALL_PREFIX // 1000}k", "small_prefix")):
             a = [r["cost"][key] for r in rows if r["condition"] == one]
             b = [r["cost"][key] for r in rows if r["condition"] == other]
-            print(f"  {one} / {other}, {name:<7}: {middle(a) / middle(b):.2f}  p = {rank_test(a, b):.3f}")
+            print(f"  {one} / {other}, {name:<7}: {middle(a) / middle(b):.2f}  p {chance(rank_test(a, b))}")
         a = [r["requests"] for r in rows if r["condition"] == one]
         b = [r["requests"] for r in rows if r["condition"] == other]
-        print(f"  {one} / {other}, requests: {middle(a):g} against {middle(b):g}  p = {rank_test(a, b):.3f}")
+        print(f"  {one} / {other}, requests: {middle(a):g} against {middle(b):g}  p {chance(rank_test(a, b))}")
+
+    # What the audit reported, for every session that has a report.
+    single = [row for row in rows if not row.get("sum")]
+    flagged = [row for row in single if row["outside"] or row["temporary"]]
+    print()
+    print(f"audit: {len(flagged)} of {len(single)} sessions named something outside their own folder"
+          + (":" if flagged else ""))
+    for condition in sorted({row["condition"] for row in flagged}):
+        group = [row for row in flagged if row["condition"] == condition]
+        print(f'  {condition}: a temporary file in the scratch folder in {sum(1 for row in group if row["temporary"])},'
+              f' something else in {sum(1 for row in group if row["outside"])}'
+              f' ({", ".join(row["label"] for row in group if row["outside"]) or "-"})')
 
     # What Troy itself added to the sessions that had it, from its own usage log.
     used = [row for row in rows if row["troy"]]
@@ -394,11 +482,19 @@ def report(rows, missing=(), left_out=()):
         print("Troy's own calls (sessions that made the call; median calls, argument and result tokens of all its calls):")
         for condition in sorted({row["condition"] for row in used}):
             group = [row for row in rows if row["condition"] == condition]
+            plain = [start(row) for row in single if row["condition"] == re.sub(r"troy\d*$", "none", condition) and row["prompts"]]
+            if plain:
+                print(f'  {condition} first prompt longer than without Troy by '
+                      f'{figure(middle([start(row) for row in group]) - middle(plain))} tokens (medians)')
             for tool in sorted({name for row in group for name in row["troy"]}):
                 made = [row["troy"][tool] for row in group if tool in row["troy"]]
                 print(f'  {condition} {tool:<12} {len(made):>2}/{len(group)} sessions  calls {figure(middle([m["calls"] for m in made]))}'
                       f'  arguments {figure(middle([m["argument_tokens"] for m in made]))}'
                       f'  results {figure(middle([m["result_tokens"] for m in made]))}')
+            print(f'  {condition} shell commands with a Troy call {figure(middle([row["troy_commands"] for row in group]))} (median)')
+            if all("troy_only_requests" in row for row in group):
+                print(f'  {condition} requests with a Troy call {figure(middle([row["troy_requests"] for row in group]))}, with nothing else '
+                      f'{figure(middle([row["troy_only_requests"] for row in group]))}, of {figure(middle([row["requests"] for row in group]))} (medians)')
     # Where the first session of a chain left the tax rule, and what became of the chain.
     carried = [row for row in rows if "carried" in row and not row.get("sum")]
     if carried:
@@ -441,8 +537,9 @@ def main():
     troy, publish, scratch = option("--troy", "troy"), option("--publish"), option("--scratch")
     scratch = os.path.abspath(scratch) if scratch else None
     excluded = set(filter(None, (option("--exclude") or "").split(",")))
+    shifts = {name: int(tokens) for name, tokens in (pair.split("=") for pair in filter(None, (option("--prefix-shift") or "").split(",")))}
     plain = [a for i, a in enumerate(args) if not a.startswith("--")
-             and (i == 0 or args[i - 1] not in ("--troy", "--publish", "--scratch", "--exclude"))]
+             and (i == 0 or args[i - 1] not in ("--troy", "--publish", "--scratch", "--exclude", "--prefix-shift"))]
     # Each manifest with the transcript dirs that follow it.
     batches = []
     for a in plain:
@@ -455,16 +552,21 @@ def main():
     if not batches or not all(batch["folders"] for batch in batches):
         sys.exit(__doc__.strip().split("\n\n")[1])
     manifest = {"model": batches[0]["manifest"].get("model"), "effort": batches[0]["manifest"].get("effort")}
-    rows, missing, left_out = gather(batches, excluded, troy, scratch)
+    unknown = set(shifts) - {os.path.basename(folder.rstrip("/")) for batch in batches for folder in batch["folders"]}
+    if unknown:
+        sys.exit("--prefix-shift names runs that were not given: " + ", ".join(sorted(unknown)))
+    rows, missing, left_out = gather(batches, excluded, troy, scratch, shifts)
     if excluded:
         sys.exit("--exclude names sessions that are in no manifest: " + ", ".join(sorted(excluded)))
     rows = report(rows, missing, left_out)
 
     if publish:
         kept = ("label", "batch", "condition", "model", "requests", "tool_calls", "tools", "troy", "troy_calls", "troy_commands",
+                "troy_requests", "troy_only_requests",
                 "input", "cache_write", "cache_read", "output", "prompts", "outputs", "seconds", "check", "cost")
-        published = [{**{key: row[key] for key in kept}, "outside": len(row["outside"]), "temporary": len(row["temporary"]),
-                      **{key: row[key] for key in ("after", "sum_as", "carried") if key in row}} for row in rows if not row.get("sum")]
+        published = [{**{key: row[key] for key in kept}, "outside": row["outside"], "temporary": row["temporary"],
+                      **{key: row[key] for key in ("after", "sum_as", "carried", "prefix_shift") if key in row}}
+                     for row in rows if not row.get("sum")]
         write_rows(publish, {"model": manifest.get("model"), "effort": manifest.get("effort"), "excluded": left_out}, published)
 
 
