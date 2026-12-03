@@ -28,16 +28,28 @@ their sessions, and all sessions are then priced at one prefix.
 
 --scratch names a folder in which sessions may keep temporary files; anything else outside
 a session's own folder is reported. --exclude leaves sessions out by label (label@batch when
-several batches are given); say why wherever the results are shown. --publish writes one row
-per session, the form kept in results/: no path of this machine is in it, the folders in
-what the audit reports are written as <home>, <scratch> and <repository>.
+several batches are given); say why wherever the results are shown.
 
---rows reads such a file back and prints the same tables from it, so every published number
-can be worked out again without the transcripts: prices and comparisons are computed from
-the prompt and output sizes of each request, which the rows carry.
+--publish writes one row per session, the form kept in results/. No path of this machine is
+meant to be in it. In what the audit reports, the folders the collector knows are written
+as <home>, <the folder of all sessions>, <scratch> and <repository>; any other path that
+starts at the root, in a home folder (~) or with a variable is written <elsewhere>; a
+relative path is kept up to the step (..) that takes it out of those folders; and of a
+command that never names the session's folder, or that ran before the folder was entered,
+only the program's name is kept. The lines
+printed while collecting show every report whole, as a lead to follow. What goes into the
+file is printed once more at the end, to be read before the file is committed, and nothing
+is written if a path is left all the same.
+
+The sizes of Troy's own calls come from its usage log, which Troy keeps for 90 days:
+collect within that time of preparing the sessions.
+
+--rows reads such a file back and prints the same tables from it, so every number of the
+tables can be worked out again without the transcripts: prices and comparisons are computed
+from the prompt and output sizes of each request, which the rows carry. One list is not
+printed from the rows, the first prompts by workflow run: it needs the transcript folders.
 """
 
-import itertools
 import json
 import math
 import os
@@ -49,6 +61,10 @@ from datetime import datetime
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ACCEPT = os.path.join(HERE, "accept.py")
+# One of the things the audit reports, followed by the start of the command.
+NEVER = "a command that never names the session's folder"
+RELATIVE = " with a relative path: "
+EARLY = "a command run before the session's folder was entered"
 
 # Prices as multiples of the input price, as in Scripts/cost-model.py.
 CACHE_WRITE, OUTPUT = 1.25, 5.0
@@ -60,6 +76,14 @@ DECISION = {"half-even-case", "per-line", "mixed"}
 # The size of a client's own fixed prefix (system prompt and built-in tools) that the
 # sessions are priced at a second time. An assumption, not a measurement.
 SMALL_PREFIX = 20_000
+
+# A session started by a workflow hands its reply back with a call of this tool. The call is
+# the reply, not part of the work.
+REPLY = "SubagentHandback"
+
+# Troy keeps its usage log this many days (usage.KeepDays), and `troy stats` looks no further
+# back: a session's calls can be read from the log until then.
+LOG_DAYS = "90"
 
 
 def transcript(folder, label):
@@ -80,26 +104,36 @@ def transcript(folder, label):
 
 def left_home(tool, given, home, others, scratch):
     """What a tool call names outside the session's own home (the folder above its project,
-    which also holds its Troy database and tool): an absolute path elsewhere, a relative path
-    that climbs out, a search with no folder given, or the folder name of another session.
+    which also holds its Troy database and tool): an absolute path elsewhere (judged by where
+    it lands, so one that climbs out of the home through .. is elsewhere), a step (`cd`) to a
+    folder elsewhere, a relative path that climbs out (given with the folder it starts from),
+    a home folder (~, $HOME), a relative path given to a file tool or a search with no folder
+    given (both start where the session was started, which is not its folder), or the folder
+    name of another session. A path that lands right in the scratch folder is a temporary
+    file, however it is written. What a command runs before it changes into a folder by its
+    full path also runs where the session was started: see `early`.
     Go's caches and the system's programs are ordinary. A shell command is followed roughly,
     one `cd` after another, so a subshell can hide a step; read what this reports as leads.
     What a here-document feeds to Troy's bridge is a JSON argument, not part of the command:
     its words are not followed (a path in it that starts at the root is still reported).
     """
+    def temporary(path):
+        """What the audit says of a path right in the scratch folder, or of that folder."""
+        if not scratch or path == os.path.dirname(home):
+            return None  # the folder of all sessions may lie there; it is not a temporary file
+        if path == scratch:
+            return "temporary file: (the scratch folder itself)"
+        return "temporary file: " + os.path.basename(path) if os.path.dirname(path) == scratch else None
+
     found = []
     text = json.dumps(given)
-    for path in re.findall(r"(?<![\w.-])/(?:tmp|home|root|Users|var|srv|opt|mnt)/[^\s\"'\\);|&<>]*", text):
-        if path.startswith(home) or "/go-build" in path or "/.cache/" in path or path.startswith("/tmp/go"):
+    for path in re.findall(r"(?<![\w.-])/(?:tmp|home|root|Users|var|srv|opt|mnt)(?:/[^\s\"'\\);|&<>]*)?(?![\w.-])", text):
+        straight = os.path.normpath(path)  # where it lands: <home>/shop/../../x is not in the home, nor is a folder named <home>2
+        if (straight + "/").startswith(home + "/") or "/go-build" in path or "/.cache/" in path or path.startswith("/tmp/go"):
             continue
         if "/tool-results/" in path:
             continue  # the client's own copy of a long tool result of this session
-        if scratch and os.path.dirname(path.rstrip("/")) == scratch:
-            found.append("temporary file: " + os.path.basename(path.rstrip("/")))
-        elif scratch and path.rstrip("/") == scratch:
-            found.append("temporary file: (the scratch folder itself)")
-        else:
-            found.append(path)
+        found.append(temporary(straight) or path)
     found += [f"another session's folder: {name}" for name in others if re.search(rf"(?<![\w-]){name}(?![\w-])", text)]
     if tool.lower() == "bash":
         command = given.get("command", "")
@@ -114,34 +148,108 @@ def left_home(tool, given, home, others, scratch):
                 continue
             word, step = match.group().strip("\"'"), before == "cd"
             before = match.group()
+            if re.match(r"(~|\$HOME|\$\{HOME\})(/|$)", word):
+                found.append(word)  # the home folder of the user the sessions ran as
+            origin = here  # where a relative path in this word starts
             if step:
                 if word.startswith("/"):
                     here = os.path.normpath(word)
+                    if not (here + "/").startswith(home + "/") and here != scratch:
+                        found.append(temporary(here) or here)  # a step to a folder that is not the session's
                 elif here is not None and word not in ("-", ""):
                     here = os.path.normpath(os.path.join(here, word))
             if (word == ".." or word.startswith("../") or "/../" in word) and not word.startswith("/"):
-                if step:
-                    where = here  # the step was taken just above
-                else:
-                    where = os.path.normpath(os.path.join(here, word)) if here is not None else None
-                if where is None or not (where + "/").startswith(home + "/"):
-                    found.append(f"{word} from {here or 'the start folder'}")
+                where = os.path.normpath(os.path.join(origin, word)) if origin is not None else None
+                if where is not None and (where + "/").startswith(home + "/"):
+                    continue
+                found.append(where is not None and temporary(where) or f"{word} from {origin or 'the start folder'}")
         if not command.lstrip().startswith(("cd /", "(cd /")) and home not in command:
-            found.append("a command that never names the session's folder: " + command[:80])
-    elif tool in ("Grep", "Glob") and not given.get("path"):
-        found.append(f"{tool} with no folder")
+            found.append(f"{NEVER}: {command[:80]}")
+        else:
+            found += [f"{EARLY}: {part[:80]}" for part in early(command, home)]
+    else:
+        if tool.lower() in ("grep", "glob") and not given.get("path"):
+            found.append(f"{tool} with no folder")
+        for key in ("file_path", "path", "notebook_path"):
+            if isinstance(given.get(key), str) and given[key] and not os.path.isabs(given[key]):
+                found.append(f"{tool}{RELATIVE}{given[key]}")
+    return list(dict.fromkeys(found))  # each report once, in the order found
+
+
+QUOTED = r"""'[^']*'|"(?:\\.|[^"\\])*"|\$\{[^}]*\}"""  # text that holds no command: a ; or | in it ends none
+# A filter with no file to read: it can only cut what is piped into it.
+FILTER = r"(head|tail)(\s+(-\S+|\d+))*$|grep(\s+-[a-qs-zA-QS-Z]+)*\s+[^\s-]\S*$|cut(\s+-\S+)+$"
+
+
+def early(command, home):
+    """What a shell command runs before it first changes into a folder by its full path.
+    Until then it is where the session was started, which is not the session's folder, so a
+    relative path there reaches other things. Ordinary before that step, and not returned:
+    setting a variable, the words of a loop, printing (unless into a file), a filter with no
+    file to read, a program of the session's own home called by its full path (Troy's bridge)
+    and a command whose arguments are all full paths (those are reported apart when they
+    lead elsewhere). A command that hides what it runs in a substitution is returned. Read
+    roughly, like the rest: a variable is known only when the command itself set it."""
+    # What a here-document feeds to a command is an argument: its lines go.
+    body = re.sub(r"<<-?\s*['\"]?(\w+)['\"]?([^\n]*)\n(?:.*?\n)??\1\b", r"\2", command, flags=re.S).replace("\\\n", " ")
+    parts, start = [], 0
+    for end in re.finditer(QUOTED + r"|(&&|\|\||\|&|;|\n|\||(?<![>&])&(?![&>]))", body):
+        if end.group(1):
+            parts.append(body[start:end.start()])
+            start = end.end()
+    value, found = {}, []
+    expand = lambda word: re.sub(r"\$\{?(\w+)\}?", lambda name: value.get(name.group(1), name.group()), word.strip("\"'"))
+    for part in parts + [body[start:]]:
+        part = re.sub(r"^[\s({]*(?:(?:do|then|else)\b\s*)?", "", part).strip()
+        words = re.findall(r"(?:" + QUOTED + r"|[^\s\"'])+", part)
+        if words and words[0] == "export":
+            words = words[1:]
+        while words and re.fullmatch(r"\w+=.*", words[0], flags=re.S):
+            name, _, assigned = words[0].partition("=")
+            value[name] = expand(assigned)
+            words = words[1:]
+        if not words:
+            continue
+        program, arguments = expand(words[0]), [expand(word) for word in words[1:] if not word.startswith("-")]
+        if program in ("cd", "pushd") and arguments and arguments[0].startswith("/"):
+            break
+        bare = re.sub(QUOTED, "Q", part)
+        quiet = (program in ("true", ":", "for", "done") or (program + "/").startswith(home + "/")
+                 or (program in ("echo", "printf") and not re.search(r">(?!&|\s*/dev/null)", bare)) or re.match(FILTER, bare)
+                 or (arguments and all(word.startswith("/") for word in arguments) and not program.startswith("/")
+                     and program not in ("cd", "pushd")))
+        if not quiet or "$(" in bare or "`" in bare or re.search(r'"[^"]*(\$\(|`)', part):
+            found.append(part)
     return found
 
 
 def only_troy(command):
     """Whether a shell command does nothing but call Troy's bridge: a request made of such
     commands is a round trip that Troy alone caused. Changing folder, setting a variable,
-    looping over the calls and printing a separator do not make it more than that."""
-    body = re.sub(r"<<-?\s*['\"]?(\w+)['\"]?.*?\n\1\b", "", command, flags=re.S)  # what is fed to a call
-    parts = [part.strip() for part in re.split(r"&&|\|\||;|\n|\|", body) if part.strip()]
-    calls = [part for part in parts if "troy-tool" in part or re.search(r"\btroy_[a-z_]+\b", part)]
+    looping over the calls, feeding a call with echo or printf, cutting what the calls print
+    with head, tail, grep or cut and printing a separator do not make it more than that. The
+    command is read roughly, not parsed: what cannot be placed counts as other work."""
+    # What a here-document feeds to a call is an argument: its lines go, the rest of the line
+    # that opens it stays.
+    body = re.sub(r"<<-?\s*['\"]?(\w+)['\"]?([^\n]*)\n(?:.*?\n)??\1\b", r"\2", command, flags=re.S)
+    body = body.replace("\\\n", " ")  # a continued line
+    # Quoted text and ${...} hold no commands: a ; or | inside them does not end one. A command
+    # substitution does run one, also inside double quotes, so it stays where it can be seen.
+    keep = lambda found: "$(" if found.group()[0] == '"' and re.search(r"\$\(|`", found.group()) else "Q"
+    body = re.sub(r"'[^']*'|\"(?:\\.|[^\"\\])*\"|\$\{[^}]*\}", keep, body)
+    if "$(" in body or "`" in body:
+        return False  # a command substitution runs a command of its own
+    ends = r"&&|\|\||\|&|;|\n|\||(?<![>&])&(?![&>])"  # the last one is the & of a background job, not of 2>&1
+    parts = [re.sub(r"^(?:do|then)\b\s*", "", part.strip()) for part in re.split(ends, body)]
+    parts = [part for part in parts if part]
+    # A call runs the bridge: by its path, or by a variable or quoted text followed by a tool's
+    # name. A part that only names the bridge (cat troy-tool, T=./troy-tool) is not a call.
+    calls = [part for part in parts if re.match(r"[^\s=]*troy-tool[^\s=]*(\s|$)|(\$\w+|Q)\s+troy_[a-z_]+(\s|$)", part)]
+    # No work: a step, a word of a loop, text for a call, a variable, and a filter with no file
+    # to read, which can only cut what the calls printed. Text sent into a file is work.
+    quiet = r"(cd|echo|printf|for|done|true|:)(\s|$)|\w+=\S*$|" + FILTER
     other = [part for part in parts if part not in calls
-             and not re.match(r"(cd|echo|for|done|true)\b|\w+=", part)]
+             and (not re.match(quiet, part) or re.search(r">(?!&|\s*/dev/null)", part))]
     return bool(calls) and not other
 
 
@@ -163,6 +271,8 @@ def usage(path, run, others, scratch):
             if entry.get("type") != "assistant":
                 continue
             message = entry["message"]
+            if entry.get("isApiErrorMessage") or message.get("model") == "<synthetic>":
+                continue  # the client's own line for a request that failed: nothing was sent or answered
             if message["id"] not in responses:
                 order.append(message["id"])
             responses[message["id"]] = message.get("usage") or {}
@@ -188,11 +298,15 @@ def usage(path, run, others, scratch):
                + responses[i].get("cache_read_input_tokens", 0) for i in order]
     outputs = [responses[i].get("output_tokens", 0) for i in order]
     shell = lambda name: name.lower() == "bash"
+    alone = lambda calls: all(shell(name) and only_troy(command) for name, command in calls)
     with_troy = [calls for calls in called.values() if any(shell(name) and "troy-tool" in command for name, command in calls)]
+    # What the session did last: its last request with a call other than the reply.
+    worked = [calls for calls in called.values() if any(name != REPLY for name, _ in calls)]
     return {
         "model": model, "requests": len(responses), "tool_calls": sum(tools.values()), "tools": tools,
         "troy_commands": troy_commands, "troy_requests": len(with_troy),
-        "troy_only_requests": sum(1 for calls in with_troy if all(shell(name) and only_troy(command) for name, command in calls)),
+        "troy_only_requests": sum(1 for calls in with_troy if alone(calls)),
+        "troy_only_last": bool(worked) and alone(worked[-1]),
         "outside": sorted({anonymous(o, home, scratch) for o in outside if not o.startswith("temporary file: ")}),
         "temporary": sorted({o[len("temporary file: "):] for o in outside if o.startswith("temporary file: ")}),
         "prompts": prompts, "outputs": outputs,
@@ -203,15 +317,22 @@ def usage(path, run, others, scratch):
 def troy_calls(run, troy):
     """What the session itself called, from Troy's own usage log: the log's totals at the end
     of the session less what was in it when the session began ("seeded"). A session that was
-    not the last one to use the database has its end recorded in the manifest ("until")."""
+    not the last one to use the database has its end recorded in the manifest ("until").
+    Troy drops log entries older than LOG_DAYS days: collect before then."""
     if "db" not in run:
         return {}
     if "until" in run:
         after = run["until"]
     else:
-        done = subprocess.run([troy, "--db", run["db"], "stats", "--json", "--days", "1"],
+        done = subprocess.run([troy, "--db", run["db"], "stats", "--json", "--days", LOG_DAYS],
                               capture_output=True, text=True, env={**os.environ, "TROY_USAGE": "off"})
+        if done.returncode != 0:
+            sys.exit(f'{run["label"]}: troy stats failed: {done.stderr.strip()}')
         after = {tool["name"]: tool for tool in json.loads(done.stdout)["tools"]}
+    for name, before in run.get("seeded", {}).items():
+        if any(after.get(name, {}).get(key, 0) < before[key] for key in ("calls", "argument_tokens", "result_tokens")):
+            sys.exit(f'{run["label"]}: Troy\'s usage log no longer holds what was in it when the session was prepared '
+                     f'(it keeps {LOG_DAYS} days), so the session\'s own calls cannot be told from it')
     calls = {}
     for name, tool in after.items():
         before = run.get("seeded", {}).get(name, {"calls": 0, "argument_tokens": 0, "result_tokens": 0})
@@ -239,8 +360,8 @@ def measured(row, read):
 
 def repriced(row, read, shift=0):
     """The session's cost in input-token units with a cache that always hits: the first prompt
-    is written once, every later request reads the prompt before it and writes what was added,
-    and output costs OUTPUT. `shift` moves every prompt by a constant, to price the same
+    is written once, every later request reads the prompt before it and writes what was added
+    (a prompt that came out smaller reads no more than itself), and output costs OUTPUT. `shift` moves every prompt by a constant, to price the same
     requests in a client whose own fixed prefix has another size; a session that ran with
     another prefix than the rest carries its own correction (row["prefix_shift"]). This takes
     the luck out of the reported cache numbers (which session of a batch happened to write
@@ -251,7 +372,7 @@ def repriced(row, read, shift=0):
         return 0.0
     cost = CACHE_WRITE * prompts[0]
     for before, now in zip(prompts, prompts[1:]):
-        cost += read * before + CACHE_WRITE * max(0, now - before)
+        cost += read * min(before, now) + CACHE_WRITE * max(0, now - before)
     return cost + OUTPUT * sum(row["outputs"])
 
 
@@ -276,7 +397,8 @@ def chance(p):
 
 
 def anonymous(text, home, scratch):
-    """An audit report without this machine's paths."""
+    """An audit report with the folders the collector knows written by their role. Any other
+    path stays: in the lines the collector prints it is the lead to follow."""
     for path, name in ((home, "<home>"), (os.path.dirname(home), "<the folder of all sessions>"), (scratch, "<scratch>"),
                        (os.path.dirname(os.path.dirname(HERE)), "<repository>")):
         if path:
@@ -284,34 +406,94 @@ def anonymous(text, home, scratch):
     return text
 
 
+# The folders `anonymous` names, with how deep each lies in a folder that is also named:
+# a session's home is one step below the folder of all sessions.
+KNOWN = (("<home>", 1), ("<the folder of all sessions>", 0), ("<scratch>", 0), ("<repository>", 0))
+# What starts a path that is not relative: the root, a home folder, a variable.
+ROOTED = re.compile(r"""["']?[/~$]""")
+# Such a start in rows that are about to be published. /tmp and /dev/null are on every
+# machine these scripts run on and say nothing about this one.
+LEFT = re.compile(r"""(?<![\w.>~$}*?\]/-])(?:~[\w.-]*/|\$\{?\w+\}?/|/(?!(?:tmp|dev/null)(?![\w./-]))(?=[\w.~-]))[^\s"'\\);|&<>]*""")
+
+
+def placed(path):
+    """A folder or a file as a published row names it."""
+    for name, _ in KNOWN:
+        if path == name or path.startswith(name + "/"):
+            parts = path.split("/")
+            return path if ".." not in parts else "/".join(parts[:parts.index("..")] + ["<elsewhere>"])
+    return "<elsewhere>" if ROOTED.match(path) and path not in ("/tmp", "/dev/null") else path
+
+
+def climbed(path, origin):
+    """A relative path as a published row keeps it: as the session typed it for as long as it
+    stays in the folders the collector knows, and <elsewhere> after the step that leaves them."""
+    if ROOTED.match(path):
+        return "<elsewhere>"
+    depth = 0
+    for name, below in KNOWN:
+        if origin == name or origin.startswith(name + "/"):
+            depth = below + len([part for part in origin[len(name):].split("/") if part])
+    parts = path.split("/")
+    for place, part in enumerate(parts):
+        if part == "..":
+            depth -= 1
+            if depth < 0:
+                more = any(rest not in ("", ".") for rest in parts[place + 1:])
+                return "/".join(parts[:place + 1] + (["<elsewhere>"] if more else []))
+        elif part not in ("", "."):
+            depth += 1
+    return path
+
+
+def published(report):
+    """An audit report as a published row keeps it. Nothing in it names a folder or a file of
+    this machine but the ones the collector knows by their role: a path that starts at the
+    root, in a home folder (~) or with a variable is written <elsewhere>, a relative path is
+    kept up to the step (..) that takes it out of those folders, and of a command that never
+    names the session's folder, or that ran before the folder was entered, only the program's
+    name is kept."""
+    for kind in (NEVER, EARLY):
+        if report.startswith(kind):
+            program = report[len(kind):].lstrip(": ").split()[:1]
+            return kind + (": " + program[0] if program and re.fullmatch(r"[\w.+-]+", program[0]) else "")
+    tool, relative, path = report.partition(RELATIVE)
+    if relative:
+        return (tool if re.fullmatch(r"\w+", tool) else "a tool") + RELATIVE + climbed(path, "")
+    path, climbs, origin = report.partition(" from ")
+    if climbs:
+        return f"{climbed(path, origin)} from {placed(origin)}"
+    words = []
+    for word in report.split(" "):
+        words.append(placed(word))
+        if words[-1] != word:
+            break  # nothing is kept of what follows a path that was not
+    return " ".join(words)
+
+
 def rank_test(one, other):
-    """The two-sided p of the rank-sum (Mann-Whitney) test, ties at their middle rank: exact
-    for samples small enough to go through every split, the normal approximation with the
-    corrections for ties and continuity beyond that."""
+    """The two-sided p of the rank-sum (Mann-Whitney) test, ties at their middle rank. Exact
+    for samples of any size: the ways to split the pooled sessions in two are counted by their
+    rank sum, not gone through one by one."""
     values = sorted(one + other)
-    rank, ties, i = {}, 0, 0
+    rank, i = {}, 0
     while i < len(values):
         j = i
         while j < len(values) and values[j] == values[i]:
             j += 1
-        rank[values[i]] = (i + 1 + j) / 2
-        ties += (j - i) ** 3 - (j - i)
+        rank[values[i]] = i + 1 + j  # twice the middle rank, which is a whole number
         i = j
     ranks = [rank[v] for v in one] + [rank[v] for v in other]
-    expected = len(one) * (len(ranks) + 1) / 2
+    expected = len(one) * (len(ranks) + 1)  # twice the rank sum expected of `one`
     distance = abs(sum(ranks[:len(one)]) - expected)
-    if math.comb(len(ranks), len(one)) > 3_000_000:
-        n = len(ranks)
-        variance = len(one) * len(other) / 12 * ((n + 1) - ties / (n * (n - 1)))
-        if variance <= 0:
-            return 1.0
-        return min(1.0, math.erfc(max(0.0, distance - 0.5) / math.sqrt(2 * variance)))
-    count = extreme = 0
-    for chosen in itertools.combinations(ranks, len(one)):
-        count += 1
-        if abs(sum(chosen) - expected) >= distance - 1e-9:
-            extreme += 1
-    return extreme / count
+    ways = [{} for _ in range(len(one) + 1)]  # ways[k][s]: the choices of k sessions whose ranks add up to s
+    ways[0][0] = 1
+    for r in ranks:
+        for k in range(len(one) - 1, -1, -1):
+            for s, count in ways[k].items():
+                ways[k + 1][s + r] = ways[k + 1].get(s + r, 0) + count
+    extreme = sum(count for s, count in ways[len(one)].items() if abs(s - expected) >= distance)
+    return extreme / math.comb(len(ranks), len(one))
 
 
 def gather(batches, excluded, troy, scratch, shifts=None):
@@ -326,19 +508,30 @@ def gather(batches, excluded, troy, scratch, shifts=None):
                 excluded.discard(label)
                 left_out.append(label)
                 continue
-            found = next(((folder, p) for folder in batch["folders"] for p in [transcript(folder, run["label"])] if p), None)
-            if found is None:
+            finished = [(folder, p) for folder in batch["folders"] for p in [transcript(folder, run["label"])] if p]
+            if not finished:
                 missing.append(label)
                 continue
-            where, path = os.path.basename(found[0].rstrip("/")), found[1]
+            if len(finished) > 1:
+                sys.exit(f"{label} finished in more than one transcript dir: " + ", ".join(folder for folder, _ in finished))
+            where, path = os.path.basename(finished[0][0].rstrip("/")), finished[0][1]
+            # A label is not a key: another batch has the same ones. The prompt names the folder.
+            with open(path) as lines:
+                asked = next((entry for entry in map(json.loads, lines) if entry.get("type") == "user"), {})
+            if json.dumps(run["folder"])[1:-1] not in json.dumps(asked.get("message")):
+                sys.exit(f"{label}: the session in {path} was not given {run['folder']}; is the transcript dir another batch's?")
             others = names - {os.path.basename(os.path.dirname(run["folder"]))}
             row = {"label": label, "batch": batch["name"], "condition": run["condition"], **usage(path, run, others, scratch),
                    "check": score(run), "troy": troy_calls(run, troy), "run": where}
             if (shifts or {}).get(where):
                 row["prefix_shift"] = shifts[where]
             if "after" in run:
-                # The session it continues is in an earlier batch; the latest one with that label.
-                row["after"] = next((r["label"] for r in reversed(rows) if r["label"].split("@")[0] == run["after"]), None)
+                # The session it continues is in an earlier batch, under the label alone.
+                earlier = [r["label"] for r in rows if r["label"].split("@")[0] == run["after"]]
+                if len(earlier) > 1:
+                    sys.exit(f'{label} continues {run["after"]}, which is in more than one batch: ' + ", ".join(earlier)
+                             + "; leave out the ones it does not continue with --exclude")
+                row["after"] = earlier[0] if earlier else None
             for key in ("sum_as", "carried"):
                 if key in run:
                     row[key] = run[key]
@@ -356,6 +549,8 @@ def report(rows, missing=(), left_out=()):
               f' in {row["input"]:>5} write {row["cache_write"]:>7} read {row["cache_read"]:>8} out {row["output"]:>6}' + (
               f' {row["seconds"]:>4}s  score {check["score"]}/{check["of"]}  failed {",".join(check["failed"]) or "-"}'
               if check["of"] else f' {row["seconds"]:>4}s  not scored'))
+        if not check["of"] and check["failed"]:
+            print(f'{"":<10} {check["failed"][0].strip()}')
         if row["troy"]:
             print(f'{"":<10} troy calls: ' + ", ".join(f'{name} x{tool["calls"]}' for name, tool in sorted(row["troy"].items())))
         # The first published files kept only how many there were.
@@ -385,8 +580,11 @@ def report(rows, missing=(), left_out=()):
     # The first prompt of a session without Troy is the client's own prefix and the task line.
     # Pricing at SMALL_PREFIX moves it to that size, and every other prompt by the same amount.
     start = lambda row: row["prompts"][0] + row.get("prefix_shift", 0)
-    bare = [start(row) for row in rows if row["condition"].endswith("none") and row["prompts"]]
-    shift = SMALL_PREFIX - middle(bare) if bare else 0
+    bare = [start(row) for row in rows if re.search(r"none\d*$", row["condition"]) and row["prompts"]]
+    if not bare:
+        sys.exit("no session without Troy among these: the smaller prefix is set from their first prompt, "
+                 "so give a batch with a condition that ends in 'none' as well")
+    shift = SMALL_PREFIX - middle(bare)
     for row in rows:
         row["grown"] = row["prompts"][-1] + row["outputs"][-1] - row["prompts"][0] if row["prompts"] else 0
         row["cost"] = {"as_run": round(repriced(row, 0.1), 3), "small_prefix": round(repriced(row, 0.1, shift), 3),
@@ -414,7 +612,13 @@ def report(rows, missing=(), left_out=()):
         base = [row for row in sums if row["condition"] == name[:-len("+fix")]]
         fixed = {row["root"]: row for row in sums if row["condition"] == name}
         if base and len(fixed) < len(base):
-            sums += [dict(fixed.get(row["root"], row), condition=name[:-len("+fix")] + "/right") for row in base]
+            right = lambda row: row["check"]["of"] and not (set(row["check"]["failed"]) & DECISION)
+            # A chain that is wrong and has no finished correction did not reach the right result.
+            open_ends = [row["label"] for row in base if row["root"] not in fixed and not right(row)]
+            if open_ends:
+                print(f'not in {name[:-len("+fix")]}/right, wrong and without a finished correction: ' + ", ".join(open_ends))
+            sums += [dict(fixed.get(row["root"], row), condition=name[:-len("+fix")] + "/right")
+                     for row in base if row["root"] in fixed or right(row)]
     rows += sums
     print(f"first prompt of a session without Troy, median: {figure(middle(bare))} tokens; also priced with a prefix of {SMALL_PREFIX:,} tokens")
     span = lambda values: f'{figure(middle(values))} ({figure(min(values))}-{figure(max(values))})'
@@ -502,6 +706,9 @@ def report(rows, missing=(), left_out=()):
             if all("troy_only_requests" in row for row in group):
                 print(f'  {condition} requests with a Troy call {figure(middle([row["troy_requests"] for row in group]))}, with nothing else '
                       f'{figure(middle([row["troy_only_requests"] for row in group]))}, of {figure(middle([row["requests"] for row in group]))} (medians)')
+            if all("troy_only_last" in row for row in group):
+                print(f'  {condition} sessions whose last request before the reply held nothing but Troy calls: '
+                      f'{sum(1 for row in group if row["troy_only_last"])}/{len(group)}')
     # Where the first session of a chain left the tax rule, and what became of the chain.
     carried = [row for row in rows if "carried" in row and not row.get("sum")]
     if carried:
@@ -533,9 +740,21 @@ def write_rows(path, about, rows):
         out.write("\n ]\n}\n")
 
 
+def reader(args, usage):
+    """`option(name, default)` for these arguments: the value that follows a name. A name
+    given last, without its value, ends with the usage and not with a traceback."""
+    def option(name, default=None):
+        if name not in args:
+            return default
+        if args.index(name) + 1 == len(args):
+            sys.exit(f"{name} needs a value\n\n{usage}")
+        return args[args.index(name) + 1]
+    return option
+
+
 def main():
     args = sys.argv[1:]
-    option = lambda name, default=None: args[args.index(name) + 1] if name in args else default
+    option = reader(args, __doc__.strip().split("\n\n")[1])
     if option("--rows"):
         with open(option("--rows")) as file:
             kept = json.load(file)
@@ -553,12 +772,20 @@ def main():
         if os.path.isfile(a):
             name = os.path.basename(a)
             name = name[len("manifest-"):] if name.startswith("manifest-") else name
-            batches.append({"name": name[:-len(".json")] if name.endswith(".json") else name, "manifest": json.load(open(a)), "folders": []})
+            name = name[:-len(".json")] if name.endswith(".json") else name
+            if any(batch["name"] == name for batch in batches):
+                sys.exit(f"two manifests are called {name}: label@batch would not say which session is meant")
+            batches.append({"name": name, "manifest": json.load(open(a)), "folders": []})
         elif os.path.isdir(a) and batches:
             batches[-1]["folders"].append(a)
+        else:
+            sys.exit(f"{a}: neither a manifest nor a transcript dir that follows one")
     if not batches or not all(batch["folders"] for batch in batches):
         sys.exit(__doc__.strip().split("\n\n")[1])
     manifest = {"model": batches[0]["manifest"].get("model"), "effort": batches[0]["manifest"].get("effort")}
+    mixed = sorted({f'{batch["manifest"].get("model")} at {batch["manifest"].get("effort")}' for batch in batches})
+    if len(mixed) > 1:
+        sys.exit("the batches are not of one model and effort, and their sessions would be pooled: " + ", ".join(mixed))
     unknown = set(shifts) - {os.path.basename(folder.rstrip("/")) for batch in batches for folder in batch["folders"]}
     if unknown:
         sys.exit("--prefix-shift names runs that were not given: " + ", ".join(sorted(unknown)))
@@ -569,12 +796,26 @@ def main():
 
     if publish:
         kept = ("label", "batch", "condition", "model", "requests", "tool_calls", "tools", "troy", "troy_calls", "troy_commands",
-                "troy_requests", "troy_only_requests",
+                "troy_requests", "troy_only_requests", "troy_only_last",
                 "input", "cache_write", "cache_read", "output", "prompts", "outputs", "seconds", "check", "cost")
-        published = [{**{key: row[key] for key in kept}, "outside": row["outside"], "temporary": row["temporary"],
-                      **{key: row[key] for key in ("after", "sum_as", "carried", "prefix_shift") if key in row}}
-                     for row in rows if not row.get("sum")]
-        write_rows(publish, {"model": manifest.get("model"), "effort": manifest.get("effort"), "excluded": left_out}, published)
+        # What accept.py said of a project it could not score stays on this machine, too.
+        sessions = [{**{key: row[key] for key in kept},
+                     "check": {**row["check"], "failed": [name if not name.startswith("accept.py: ") else "accept.py could not score the project"
+                                                         for name in row["check"]["failed"]]},
+                     "outside": sorted({published(found) for found in row["outside"]}), "temporary": row["temporary"],
+                     **{key: row[key] for key in ("after", "sum_as", "carried", "prefix_shift") if key in row}}
+                    for row in rows if not row.get("sum")]
+        # Nothing of this machine goes out: a path here means the cleaning above missed one.
+        left = sorted({found.group() for found in LEFT.finditer(json.dumps(sessions, ensure_ascii=False))})
+        if left:
+            sys.exit(f"not published: {len(left)} paths of this machine are in the rows, the first is {left[0]}")
+        write_rows(publish, {"model": manifest.get("model"), "effort": manifest.get("effort"), "excluded": left_out}, sessions)
+        written = sorted({found for row in sessions for found in row["outside"] + row["temporary"]})
+        if written:
+            print()
+            print(f"what the audit reports in {publish} (read it before the file is committed):")
+            for found in written:
+                print("  " + found)
 
 
 if __name__ == "__main__":

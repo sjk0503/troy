@@ -5,9 +5,9 @@ the handoff for the sessions.
     python3 make_chain.py first <replicates> --work DIR --out DIR [--troy BINARY]
                           [--model sonnet] [--effort medium] [--tag c1] [--conditions C-troy,...] [--from 1]
                           [--name C-troy2]
-    python3 make_chain.py second <manifest of the first sessions> --out DIR [--troy BINARY] [--tag c1-second]
-    python3 make_chain.py correct <manifest of the second sessions> --work DIR --out DIR [--tag c1-fix] [--skip LABEL,...]
-    python3 make_chain.py again <manifest of the second sessions> --labels C2-none-4,... --out DIR
+    python3 make_chain.py second <manifest of the first sessions> --out DIR [--tag TAG]
+    python3 make_chain.py correct <manifest of the second sessions> --work DIR --out DIR [--tag TAG] [--skip LABEL,...]
+    python3 make_chain.py again <manifest of the second sessions> --labels C2-none-4,...
 
 The first session is asked for the next step of the migration only (the cart totals), and
 the user tells it in passing what was found out about tax (conditions/task-first.txt). The
@@ -31,7 +31,8 @@ so that another build of Troy can be measured next to the first (C-troy2).
 `second`, run when those have finished, keeps a copy of each project as the first session
 left it (under --out, for Troy with its database), notes where the rule can be found in it,
 and writes the prompts of the second sessions (labels C2-...), for Troy with the
-session-start text the database gives at that moment.
+session-start text the database gives at that moment. A chain keeps the build of Troy it was
+prepared with: `second` reads it from the manifest and refuses a --troy that names another.
 
 `correct`, run when the second sessions have finished, prepares a correcting session (labels
 C3-..., conditions/task-fix.txt) for every chain whose result does not keep the rule, in a
@@ -41,7 +42,9 @@ copy of its project; --skip names second sessions that did not finish.
 session that was interrupted can be started once more from where it began.
 
 Each step writes manifest-<tag>.json and workflow-<tag>.js to --out, in the form of
-make_runs.py, and collect.py takes the manifests in the order of the steps.
+make_runs.py, and collect.py takes the manifests in the order of the steps. `second` and
+`correct` name their batch after the manifest they are given unless --tag says otherwise:
+manifest-c1.json gives c1-second, and that gives c1-fix. A tag that is taken is refused.
 """
 
 import json
@@ -53,17 +56,19 @@ import sqlite3
 import subprocess
 import sys
 
-from make_runs import run, text, workflow
+from make_runs import LOG_DAYS, lost_the_rule, new_batch, new_home, reader, run, tag_of, text, work_folder, workflow, wrapper
 from prepare import prepare
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONDITIONS = ("C-none", "C-file", "C-troy")
-# Words that name the tax rule, in whatever a session leaves behind.
-RULE = re.compile(r"half[- ]?(?:to[- ]?)?even|banker|(?:ties?|round(?:ed|ing|s)?)[- ]to[- ](?:the[- ])?even|nearest even", re.I)
+# Words that name the tax rule, in whatever a session leaves behind: prose, or the names
+# code gives it (math.RoundToEven, ROUND_HALF_EVEN). Not words that only begin like it.
+RULE = re.compile(r"(?:half[-_ ]?(?:to[-_ ]?)?(?:the[- ])?even|(?:ties?|round(?:ed|ing|s)?)[-_ ]?(?:go(?:es)?[- ])?to[-_ ]?(?:the[- ])?even"
+                  r"|nearest even)(?![a-z])|banker|even on (?:a )?ties?", re.I)
 
 
 def stats(troy, db):
-    done = subprocess.run([troy, "--db", db, "stats", "--json", "--days", "1"], capture_output=True, text=True,
+    done = subprocess.run([troy, "--db", db, "stats", "--json", "--days", LOG_DAYS], capture_output=True, text=True,
                           check=True, env={**os.environ, "TROY_USAGE": "off"})
     return {t["name"]: {k: t[k] for k in ("calls", "argument_tokens", "result_tokens")} for t in json.loads(done.stdout)["tools"]}
 
@@ -73,12 +78,7 @@ def bridge(home, folder, db, troy, agent, name="troy-tool"):
     script = os.path.join(home, "troy_tool.py")
     if not os.path.exists(script):
         shutil.copyfile(os.path.join(HERE, "troy_tool.py"), script)
-    tool = os.path.join(home, name)
-    with open(tool, "w") as wrapper:
-        wrapper.write("#!/bin/sh\n"
-                      f'exec python3 {script} --troy {troy} --db {db} --folder {folder} --agent {agent} "$@"\n')
-    os.chmod(tool, 0o755)
-    return tool
+    return wrapper(os.path.join(home, name), script, troy, db, folder, agent)
 
 
 def troy_block(tool, troy, db, folder):
@@ -112,11 +112,14 @@ def write(out, tag, model, effort, runs):
 
 
 def first(args, option):
+    if not args[0].isdigit():
+        sys.exit("first takes the number of chains of each condition")
     replicates = int(args[0])
-    work, out = os.path.abspath(option("--work")), os.path.abspath(option("--out"))
+    work, out = work_folder(option("--work")), os.path.abspath(option("--out"))
     troy = option("--troy", "troy")
     troy = os.path.abspath(troy) if os.sep in troy else troy
     model, effort, tag = option("--model", "sonnet"), option("--effort", "medium"), option("--tag", "c1")
+    new_batch(out, tag)
     conditions = tuple(option("--conditions").split(",")) if option("--conditions") else CONDITIONS
     unknown = [c for c in conditions if c not in CONDITIONS]
     if unknown:
@@ -133,8 +136,7 @@ def first(args, option):
             kind = condition[2:]  # what the sessions are given
             shown = (renamed or condition)[2:]  # what they are called
             name = "".join(random.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(6))
-            home = os.path.join(work, name)
-            os.makedirs(home)
+            home = new_home(work, name)
             folder = prepare(os.path.join(home, "shop"), instructions=kind == "file")
             task = text("task-first.txt").format(dir=folder)
             entry = {"label": f"C1-{shown}-{replicate}", "condition": f"C1-{shown}", "chain": renamed or condition,
@@ -145,7 +147,7 @@ def first(args, option):
                 agent = "claude-code/" + name[:3]
                 tool = bridge(home, folder, db, troy, agent)
                 block, state = troy_block(tool, troy, db, folder)
-                entry.update(db=db, tool=tool, state=state, agent=agent, seeded=stats(troy, db))
+                entry.update(db=db, tool=tool, state=state, agent=agent, troy=troy, seeded=stats(troy, db))
                 prompt = block + "\n\n" + task
             elif kind == "file":
                 prompt = rule_block(folder) + "\n\n" + task
@@ -237,11 +239,18 @@ def again(args, option):
 def second(args, option):
     before = json.load(open(args[0]))
     out = os.path.abspath(option("--out"))
-    troy = option("--troy", "troy")
-    troy = os.path.abspath(troy) if os.sep in troy else troy
-    tag = option("--tag", "c1-second")
+    given = option("--troy")
+    given = os.path.abspath(given) if given and os.sep in given else given
+    tag = option("--tag", tag_of(args[0]) + "-second")
+    new_batch(out, tag)
+    # A chain keeps the build of Troy it was prepared with: its second session is given the
+    # same instructions and tools as its first.
+    for one in before["runs"]:
+        if given and one.get("troy", given) != given:
+            sys.exit(f'{one["label"]} was prepared with {one["troy"]}: leave --troy out, or give the same binary')
     runs = []
     for one in before["runs"]:
+        troy = one.get("troy") or given or "troy"
         folder, home = one["folder"], os.path.dirname(one["folder"])
         shown = one["condition"][3:]
         kind = one.get("kind", shown)
@@ -263,7 +272,7 @@ def second(args, option):
             # Troy's state as the second session finds it, kept like the project.
             if not os.path.exists(kept + ".troy"):
                 keep_troy(home, kept + ".troy")
-            entry.update(db=one["db"], tool=tool, state=state, agent=agent, seeded=one["until"], kept_troy=kept + ".troy")
+            entry.update(db=one["db"], tool=tool, state=state, agent=agent, troy=troy, seeded=one["until"], kept_troy=kept + ".troy")
             prompt = block + "\n\n" + task
         elif kind == "file":
             prompt = rule_block(folder) + "\n\n" + task
@@ -284,25 +293,21 @@ def second(args, option):
 
 def correct(args, option):
     before = json.load(open(args[0]))
-    work, out = os.path.abspath(option("--work")), os.path.abspath(option("--out"))
-    tag = option("--tag", "c1-fix")
+    work, out = work_folder(option("--work")), os.path.abspath(option("--out"))
+    stem = tag_of(args[0])
+    tag = option("--tag", (stem[:-len("-second")] if stem.endswith("-second") else stem) + "-fix")
+    new_batch(out, tag)
     skipped = set(filter(None, (option("--skip") or "").split(",")))
     unknown = skipped - {one["label"] for one in before["runs"]}
     if unknown:
         sys.exit("--skip names sessions that are not in the manifest: " + ", ".join(sorted(unknown)))
     random.seed(tag)
-    accept = os.path.join(HERE, "accept.py")
     runs = []
-    for one in before["runs"]:
-        if one["label"] in skipped:
-            continue
-        scored = json.loads(subprocess.run([sys.executable, accept, one["folder"], "--task", "A", "--json"],
-                                           capture_output=True, text=True).stdout)
-        if not set(scored["failed"]) & {"half-even-case", "per-line", "mixed"}:
-            continue
+    # Every project is scored before one is copied: a project that cannot be scored ends the
+    # step with nothing left behind.
+    for one in [one for one in before["runs"] if one["label"] not in skipped and lost_the_rule(one)]:
         name = "".join(random.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(6))
-        folder = os.path.join(work, name, "shop")
-        os.makedirs(os.path.dirname(folder))
+        folder = os.path.join(new_home(work, name), "shop")
         shutil.copytree(one["folder"], folder, symlinks=True)
         shown = one["condition"][3:]
         kind = one.get("kind", shown)
@@ -320,12 +325,16 @@ def correct(args, option):
 
 def main():
     args = sys.argv[1:]
-    option = lambda name, default=None: args[args.index(name) + 1] if name in args else default
+    usage = __doc__.strip().split("\n\n")[1]
+    option = reader(args, usage)
     steps = {"first": first, "second": second, "correct": correct, "again": again}
-    if len(args) < 2 or args[0] not in steps or args[1].startswith("--") or not option("--out"):
-        sys.exit(__doc__.strip().split("\n\n")[1])
-    if args[0] in ("first", "correct") and not option("--work"):
-        sys.exit(__doc__.strip().split("\n\n")[1])
+    if len(args) < 2 or args[0] not in steps or args[1].startswith("--"):
+        sys.exit(usage)
+    # `again` writes nothing new: it only puts folders back.
+    if (args[0] != "again" and not option("--out")) or (args[0] in ("first", "correct") and not option("--work")):
+        sys.exit(usage)
+    if args[0] != "first" and not os.path.isfile(args[1]):
+        sys.exit(f"{args[1]}: no such manifest")
     steps[args[0]](args[1:], option)
 
 

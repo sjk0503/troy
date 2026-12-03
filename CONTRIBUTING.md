@@ -8,7 +8,7 @@ agents talk to, a command line tool, and the server of the web app people look a
 
 - Go 1.26 or later. Nothing else to build: there is no cgo and no build step for the web app.
 - Node 22 or later, only to run the web app's own tests.
-- Python 3, only for the MCP smoke test.
+- Python 3, for the MCP smoke test and for the handoff benchmark's scripts (`bench/handoff`).
 
 ## Build, test, run
 
@@ -95,4 +95,5 @@ There is no strings file. Anything a person reads in the app needs both language
 ## Pull requests
 
 Keep them small and say what changed and why. CI runs the Go tests, the web app's tests, the
-MCP smoke test, a run of the real server and the install scripts on three systems.
+MCP smoke test, a run of the real server and the install scripts on three systems, and the
+handoff benchmark's self-test on Linux.

@@ -53,7 +53,9 @@ jobs:
           fi
 
       # The benchmark's own material: what the unfinished project scores, the two reference
-      # solutions, seeding, the session-start text and the shell bridge.
+      # solutions, what the collector works out by itself, seeding, the session-start text, the
+      # shell bridge and the preparation of the chains. Its scripts need a POSIX shell and have
+      # been run on Linux only.
       - name: Benchmark self-test
         if: runner.os == 'Linux'
         run: python3 bench/handoff/selftest.py --troy build/troy

@@ -88,7 +88,7 @@ func TestGraphExport_MarkdownExportContainsEveryRecordAndLink(t *testing.T) {
 		"The plan.\n\nSecond paragraph.", "Details 한국어", "tags: core, swift", "paths: Sources/TroyCore",
 		"status: doing by claude-code/a3f", "superseded", fmt.Sprintf("## Project #%d Troy", p.ID),
 		fmt.Sprintf("## Project #%d Side", q.ID), "Memory for agents", osPath("/work/troy"), "## Links",
-		fmt.Sprintf("#%d part_of #%d", child.ID, epic.ID), fmt.Sprintf("#%d supersedes #%d — better", newer.ID, old.ID),
+		fmt.Sprintf("#%d part_of #%d", child.ID, epic.ID), fmt.Sprintf("#%d supersedes #%d: better", newer.ID, old.ID),
 		fmt.Sprintf("#%d relates_to #%d", child.ID, side.ID),
 	} {
 		expect(t, strings.Contains(markdown, piece), "%q is missing from the export", piece)

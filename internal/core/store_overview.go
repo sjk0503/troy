@@ -348,7 +348,7 @@ func (s *Store) buildExport(db *sqlitedb.DB, projectID *int64) (string, error) {
 		for _, link := range links {
 			fmt.Fprintf(&out, "- #%d %s #%d", link.SourceID, string(link.Relation), link.TargetID)
 			if link.Note != "" {
-				out.WriteString(" — " + link.Note)
+				out.WriteString(": " + link.Note)
 			}
 			out.WriteString("\n")
 		}
