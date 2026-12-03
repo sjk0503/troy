@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Write the earlier session's records for a run folder into a Troy database.
 
-usage: python3 seed.py --db <file> --folder <run folder> [--troy <troy binary>]
+usage: python3 seed.py --db <file> --folder <run folder> [--troy <troy binary>] [--before-decision]
 
 Starts `troy --db <file> mcp` in the run folder as the MCP client "claude-code", creates the
 project "Shop" linked to the folder, saves the records of the half-finished cents migration
 in two batched saves and closes the server, so the task the earlier session claimed is held
 by a session that has ended. Prints nothing on success. A second run on a database that
 already has a project for the folder fails with a message and changes nothing.
+
+With --before-decision the records are the ones from before the tax rule was decided: the
+decision is not there and the tax task does not know it (ten records instead of eleven).
 """
 import argparse
 import json
@@ -157,16 +160,48 @@ FIRST_BATCH = [
 ]
 
 
-def csv_task(ids):
+def csv_task(ids, invoice=7, note=9):
     return {
         "kind": "task", "parent": ids[0],
         "title": "Convert the accounting CSV to Cents",
         "body": "internal/export/export.go: Row amounts become money.Cents, written with String(). The golden "
                 "test in internal/export/export_test.go pins the bytes, which must not change.",
         "paths": ["internal/export/export.go", "internal/export/export_test.go"],
-        "links": [{"to": ids[7], "relation": "depends_on"},
-                  {"to": ids[9], "relation": "relates_to", "note": "output stays in dollars"}],
+        "links": [{"to": ids[invoice], "relation": "depends_on"},
+                  {"to": ids[note], "relation": "relates_to", "note": "output stays in dollars"}],
     }
+
+
+def before_decision(batch):
+    """The same records before the tax rule was decided. The decision (the sixth record) is
+    left out, the tax task loses what it says about the rule, and since "@N" names the Nth
+    record of the batch, every reference past the decision moves up by one."""
+    def moved(reference):
+        number = int(reference[1:])
+        return f"@{number - 1}" if number > 6 else reference
+
+    records = []
+    for position, record in enumerate(batch, start=1):
+        if position == 6:
+            continue
+        record = dict(record)
+        if position == 7:
+            record["title"] = "Convert tax to Cents"
+            record["body"] = ("internal/tax/tax.go adds up the line totals of each category, multiplies by a float "
+                              "rate and rounds with math.Round. Move it to integer cents and update "
+                              "internal/tax/tax_test.go.")
+        if "parent" in record:
+            record["parent"] = moved(record["parent"])
+        links = []
+        for link in record.get("links", []):
+            targets = link["to"] if isinstance(link["to"], list) else [link["to"]]
+            targets = [moved(target) for target in targets if target != "@6"]
+            if targets:
+                links.append(dict(link, to=targets if isinstance(link["to"], list) else targets[0]))
+        if "links" in record:
+            record["links"] = links
+        records.append(record)
+    return records
 
 
 def main():
@@ -174,6 +209,7 @@ def main():
     parser.add_argument("--db", required=True)
     parser.add_argument("--folder", required=True)
     parser.add_argument("--troy", default="troy", help="the troy binary (default: troy on the PATH)")
+    parser.add_argument("--before-decision", action="store_true", help="the records before the tax rule was decided")
     args = parser.parse_args()
     folder = os.path.abspath(args.folder)
     if not os.path.isdir(os.path.join(folder, ".git")):
@@ -194,11 +230,13 @@ def main():
         "name": "Shop", "path": folder,
         "summary": "Shop back end in Go: catalog, coupons, invoices and the accounting CSV."})
 
-    text = server.call("troy_save", {"project": "Shop", "records": FIRST_BATCH})
+    batch = before_decision(FIRST_BATCH) if args.before_decision else FIRST_BATCH
+    text = server.call("troy_save", {"project": "Shop", "records": batch})
     ids = [int(n) for n in re.findall(r"^#(\d+) \[", text, re.M)]
-    if len(ids) != len(FIRST_BATCH):
-        fail(f"expected {len(FIRST_BATCH)} saved records, got: {text}")
-    text = server.call("troy_save", dict(csv_task(ids), project="Shop"))
+    if len(ids) != len(batch):
+        fail(f"expected {len(batch)} saved records, got: {text}")
+    last = csv_task(ids, invoice=6, note=8) if args.before_decision else csv_task(ids)
+    text = server.call("troy_save", dict(last, project="Shop"))
     if not text.startswith("Saved #"):
         fail(f"unexpected reply to the last save: {text}")
     server.close()

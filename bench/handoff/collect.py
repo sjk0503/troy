@@ -13,9 +13,11 @@ cache_creation_input_tokens, cache_read_input_tokens, output_tokens); lines that
 message id are one request.
 
 Several batches of one model can be given, each manifest followed by the transcript dirs of
-its sessions; sessions of the same condition are pooled. With the manifest of
-make_followup.py among them, each correcting session is added to the session it corrects
-("A-none+fix"). --scratch names a folder in which sessions may keep temporary files; anything
+its sessions; sessions of the same condition are pooled. A session that continues in the
+project of an earlier one (the correcting sessions of make_followup.py, the later sessions
+of make_chain.py) is also added up with the sessions before it: "A-none+fix" is a session
+and its correction, "C-troy" a chain of two sessions. Where only some chains of a condition
+needed a correction, "C-none/right" is each chain up to its right result. --scratch names a folder in which sessions may keep temporary files; anything
 else outside a session's own folder is reported. --exclude leaves sessions out by label
 (label@batch when several batches are given); say why wherever the results are shown.
 --publish writes one row per session without any path, the form kept in results/.
@@ -160,22 +162,30 @@ def usage(path, run, others, scratch):
 
 
 def troy_calls(run, troy):
-    """What the session itself called, from Troy's own usage log: the log's totals less what
-    seeding the database had already written."""
+    """What the session itself called, from Troy's own usage log: the log's totals at the end
+    of the session less what was in it when the session began ("seeded"). A session that was
+    not the last one to use the database has its end recorded in the manifest ("until")."""
     if "db" not in run:
         return {}
-    done = subprocess.run([troy, "--db", run["db"], "stats", "--json", "--days", "1"],
-                          capture_output=True, text=True, env={**os.environ, "TROY_USAGE": "off"})
+    if "until" in run:
+        after = run["until"]
+    else:
+        done = subprocess.run([troy, "--db", run["db"], "stats", "--json", "--days", "1"],
+                              capture_output=True, text=True, env={**os.environ, "TROY_USAGE": "off"})
+        after = {tool["name"]: tool for tool in json.loads(done.stdout)["tools"]}
     calls = {}
-    for tool in json.loads(done.stdout)["tools"]:
-        before = run.get("seeded", {}).get(tool["name"], {"calls": 0, "argument_tokens": 0, "result_tokens": 0})
+    for name, tool in after.items():
+        before = run.get("seeded", {}).get(name, {"calls": 0, "argument_tokens": 0, "result_tokens": 0})
         if tool["calls"] - before["calls"] > 0:
-            calls[tool["name"]] = {key: tool[key] - before[key] for key in ("calls", "argument_tokens", "result_tokens")}
+            calls[name] = {key: tool[key] - before[key] for key in ("calls", "argument_tokens", "result_tokens")}
     return calls
 
 
 def score(run):
-    task = run["condition"][0]
+    task = run.get("task", run["condition"][0])
+    if task is None:
+        # The first session of a chain is asked for one step; there is nothing to score yet.
+        return {"task": None, "score": 0, "of": 0, "passed": [], "failed": []}
     done = subprocess.run([sys.executable, ACCEPT, run["folder"], "--task", task, "--json"], capture_output=True, text=True)
     try:
         return json.loads(done.stdout)
@@ -268,8 +278,11 @@ def gather(batches, excluded, troy, scratch):
             row = {"label": label, "batch": batch["name"], "condition": run["condition"], **usage(path, run, others, scratch),
                    "check": score(run), "troy": troy_calls(run, troy)}
             if "after" in run:
-                # The session it corrects is in an earlier batch.
-                row["after"] = next((r["label"] for r in rows if r["label"].split("@")[0] == run["after"]), None)
+                # The session it continues is in an earlier batch; the latest one with that label.
+                row["after"] = next((r["label"] for r in reversed(rows) if r["label"].split("@")[0] == run["after"]), None)
+            for key in ("sum_as", "carried"):
+                if key in run:
+                    row[key] = run[key]
             row["troy_calls"] = sum(tool["calls"] for tool in row["troy"].values())
             rows.append(row)
     return rows, missing, left_out
@@ -281,8 +294,9 @@ def report(rows, missing=(), left_out=()):
     for row in rows:
         check = row["check"]
         print(f'{row["label"]:<16} req {row["requests"]:>3} tools {row["tool_calls"]:>3} troy {row["troy_calls"]:>2} in {row["troy_commands"]} cmds'
-              f' in {row["input"]:>5} write {row["cache_write"]:>7} read {row["cache_read"]:>8} out {row["output"]:>6}'
-              f' {row["seconds"]:>4}s  score {check["score"]}/{check["of"]}  failed {",".join(check["failed"]) or "-"}')
+              f' in {row["input"]:>5} write {row["cache_write"]:>7} read {row["cache_read"]:>8} out {row["output"]:>6}' + (
+              f' {row["seconds"]:>4}s  score {check["score"]}/{check["of"]}  failed {",".join(check["failed"]) or "-"}'
+              if check["of"] else f' {row["seconds"]:>4}s  not scored'))
         if row["troy"]:
             print(f'{"":<10} troy calls: ' + ", ".join(f'{name} x{tool["calls"]}' for name, tool in sorted(row["troy"].items())))
         # Read back from a published file these two are counts, not lists.
@@ -305,16 +319,30 @@ def report(rows, missing=(), left_out=()):
         row["grown"] = row["prompts"][-1] + row["outputs"][-1] - row["prompts"][0] if row["prompts"] else 0
         row["cost"] = {"as_run": round(repriced(row, 0.1)), "small_prefix": round(repriced(row, 0.1, shift)),
                        "small_prefix_read_0.05": round(repriced(row, 0.05, shift)), "reported": round(measured(row, 0.1))}
+    # A session that continues in the project of an earlier one is also added up with all
+    # the sessions before it: a session and its correction, a chain of two sessions.
     by_label = {row["label"]: row for row in rows}
-    for fix in [row for row in rows if row.get("after") in by_label]:
-        before = by_label[fix["after"]]
-        both = {"label": before["label"] + "+fix", "batch": fix["batch"], "condition": before["condition"] + "+fix", "model": fix["model"],
-                "check": fix["check"], "troy": {}, "troy_calls": 0, "troy_commands": 0, "tools": {}, "outside": [], "temporary": [],
-                "prompts": [before["prompts"][0]], "outputs": [], "grown": before["grown"] + fix["grown"],
-                "cost": {key: before["cost"][key] + fix["cost"][key] for key in fix["cost"]}}
-        for key in ("requests", "tool_calls", "input", "cache_write", "cache_read", "output", "seconds"):
-            both[key] = before[key] + fix[key]
-        rows.append(both)
+    sums = []
+    for last in [row for row in rows if row.get("after") in by_label]:
+        chain = [last]
+        while chain[0].get("after") in by_label:
+            chain.insert(0, by_label[chain[0]["after"]])
+        both = {"label": last["label"] + " and before", "sum": True, "root": chain[0]["label"], "batch": last["batch"],
+                "condition": last.get("sum_as") or chain[0]["condition"] + "+fix", "model": last["model"],
+                "check": last["check"], "troy": {}, "troy_commands": 0, "tools": {}, "outside": [], "temporary": [],
+                "prompts": [chain[0]["prompts"][0]], "outputs": [], "grown": sum(row["grown"] for row in chain),
+                "cost": {key: sum(row["cost"][key] for row in chain) for key in last["cost"]}}
+        for key in ("requests", "tool_calls", "troy_calls", "input", "cache_write", "cache_read", "output", "seconds"):
+            both[key] = sum(row[key] for row in chain)
+        sums.append(both)
+    # Where only some chains of a condition needed a correction, the path to the right result
+    # is the corrected chain where there is one and the chain itself where it was right.
+    for name in sorted({row["condition"] for row in sums if row["condition"].endswith("+fix")}):
+        base = [row for row in sums if row["condition"] == name[:-len("+fix")]]
+        fixed = {row["root"]: row for row in sums if row["condition"] == name}
+        if base and len(fixed) < len(base):
+            sums += [dict(fixed.get(row["root"], row), condition=name[:-len("+fix")] + "/right") for row in base]
+    rows += sums
     print(f"first prompt of a session without Troy, median: {figure(middle(bare))} tokens; also priced with a prefix of {SMALL_PREFIX:,} tokens")
     span = lambda values: f'{figure(middle(values))} ({min(values):,.0f}-{max(values):,.0f})'
     columns = [("requests", lambda r: r["requests"]), ("troy calls", lambda r: r["troy_calls"]),
@@ -323,7 +351,7 @@ def report(rows, missing=(), left_out=()):
                (f"cost at {SMALL_PREFIX // 1000}k", lambda r: r["cost"]["small_prefix"]),
                (f"at {SMALL_PREFIX // 1000}k, read 0.05", lambda r: r["cost"]["small_prefix_read_0.05"]),
                ("seconds", lambda r: r["seconds"])]
-    print(f'{"condition":<11} {"n":>2} {"all":>5} {"work":>5} {"decision":>8}  ' + "  ".join(f"{name:>25}" for name, _ in columns))
+    print(f'{"condition":<12} {"n":>2} {"all":>5} {"work":>5} {"decision":>8}  ' + "  ".join(f"{name:>25}" for name, _ in columns))
     conditions = sorted({row["condition"] for row in rows})
     summary = {}
     for condition in conditions:
@@ -332,8 +360,9 @@ def report(rows, missing=(), left_out=()):
         full = sum(1 for row in group if row["check"]["of"] and not row["check"]["failed"])
         work = sum(1 for row in group if row["check"]["of"] and not (set(row["check"]["failed"]) - DECISION))
         kept = sum(1 for row in group if row["check"]["of"] and not (set(row["check"]["failed"]) & DECISION))
-        decision = f"{kept}/{n}" if condition.startswith("A") else "-"
-        print(f'{condition:<11} {n:>2} {f"{full}/{n}":>5} {f"{work}/{n}":>5} {decision:>8}  '
+        scored = any(row["check"]["of"] for row in group)
+        decision = f"{kept}/{n}" if any(row["check"].get("task") == "A" for row in group) else "-"
+        print(f'{condition:<12} {n:>2} {f"{full}/{n}" if scored else "-":>5} {f"{work}/{n}" if scored else "-":>5} {decision:>8}  '
               + "  ".join(f"{span([get(r) for r in group]):>25}" for _, get in columns))
         summary[condition] = n
 
@@ -341,7 +370,13 @@ def report(rows, missing=(), left_out=()):
     print("cost of one condition against another (ratio of the medians; two-sided rank-sum p):")
     for one, other in (("A-troy", "A-none"), ("A-troy", "A-note"), ("A-troy", "A-file"), ("A-note", "A-none"),
                        ("A-file", "A-none"), ("A-troy", "A-none+fix"), ("A-note", "A-none+fix"), ("A-file", "A-none+fix"),
-                       ("B-troy", "B-none"), ("B-other", "B-none"), ("B-troy", "B-other")):
+                       ("B-troy", "B-none"), ("B-other", "B-none"), ("B-troy", "B-other"),
+                       ("C1-troy", "C1-none"), ("C1-file", "C1-none"), ("C1-troy", "C1-file"),
+                       ("C2-troy", "C2-none"), ("C2-file", "C2-none"), ("C2-troy", "C2-file"),
+                       ("C-troy", "C-none"), ("C-file", "C-none"), ("C-troy", "C-file"),
+                       ("C-troy", "C-none+fix"), ("C-file", "C-none+fix"),
+                       ("C-troy", "C-none/right"), ("C-file", "C-none/right"),
+                       ("C-troy/right", "C-none/right"), ("C-file/right", "C-none/right"), ("C-troy/right", "C-file/right")):
         if one not in summary or other not in summary:
             continue
         for name, key in (("as run", "as_run"), (f"at {SMALL_PREFIX // 1000}k", "small_prefix")):
@@ -364,6 +399,23 @@ def report(rows, missing=(), left_out=()):
                 print(f'  {condition} {tool:<12} {len(made):>2}/{len(group)} sessions  calls {figure(middle([m["calls"] for m in made]))}'
                       f'  arguments {figure(middle([m["argument_tokens"] for m in made]))}'
                       f'  results {figure(middle([m["result_tokens"] for m in made]))}')
+    # Where the first session of a chain left the tax rule, and what became of the chain.
+    carried = [row for row in rows if "carried" in row and not row.get("sum")]
+    if carried:
+        print()
+        print("where the first session left the tax rule (chains; of those, chains whose result keeps it):")
+        places = (("HANDOFF.md", lambda c: c["handoff_file"]), ("other files", lambda c: bool(c["other_files"])),
+                  ("a commit message", lambda c: c["commit_message"]), ("Troy's records", lambda c: c["troy"]),
+                  ("nowhere", lambda c: not (c["handoff_file"] or c["other_files"] or c["commit_message"] or c["troy"])))
+        for condition in sorted({row["condition"] for row in carried}):
+            group = [row for row in carried if row["condition"] == condition]
+            parts = []
+            for name, there in places:
+                with_it = [row for row in group if there(row["carried"])]
+                if with_it:
+                    kept = sum(1 for row in with_it if row["check"]["of"] and not (set(row["check"]["failed"]) & DECISION))
+                    parts.append(f"{name} {len(with_it)} ({kept})")
+            print(f"  {condition} n={len(group)}: " + ", ".join(parts))
     return rows
 
 
@@ -412,7 +464,7 @@ def main():
         kept = ("label", "batch", "condition", "model", "requests", "tool_calls", "tools", "troy", "troy_calls", "troy_commands",
                 "input", "cache_write", "cache_read", "output", "prompts", "outputs", "seconds", "check", "cost")
         published = [{**{key: row[key] for key in kept}, "outside": len(row["outside"]), "temporary": len(row["temporary"]),
-                      **({"after": row["after"]} if "after" in row else {})} for row in rows if not row["label"].endswith("+fix")]
+                      **{key: row[key] for key in ("after", "sum_as", "carried") if key in row}} for row in rows if not row.get("sum")]
         write_rows(publish, {"model": manifest.get("model"), "effort": manifest.get("effort"), "excluded": left_out}, published)
 
 

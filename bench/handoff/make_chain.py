@@ -1,0 +1,253 @@
+#!/usr/bin/env python3
+"""Prepares the two-session chains: the benchmark's second experiment, in which nobody writes
+the handoff for the sessions.
+
+    python3 make_chain.py first <replicates> --work DIR --out DIR [--troy BINARY]
+                          [--model sonnet] [--effort medium] [--tag c1]
+    python3 make_chain.py second <manifest of the first sessions> --out DIR [--troy BINARY] [--tag c1-second]
+    python3 make_chain.py correct <manifest of the second sessions> --work DIR --out DIR [--tag c1-fix]
+
+The first session is asked for the next step of the migration only (the cart totals), and
+the user tells it in passing what was found out about tax (conditions/task-first.txt). The
+second session, a fresh one in the project the first left behind, is asked to continue and
+finish (conditions/task-a.txt). Whether the tax rule reaches it is up to what the first
+session did with it.
+
+Conditions:
+  C-none  nothing but the tasks
+  C-file  the project's CLAUDE.md tells agents to keep a HANDOFF.md
+          (conditions/project-instructions.md); both sessions are given it the way a client
+          loads project instructions
+  C-troy  Troy is connected in both sessions. Its database starts with the records from
+          before the tax rule was decided (seed.py --before-decision)
+
+`first` makes the project folders and the prompts of the first sessions (labels C1-...).
+`second`, run when those have finished, keeps a copy of each project as the first session
+left it (under --out), notes where the rule can be found in it, and writes the prompts of
+the second sessions (labels C2-...), for Troy with the session-start text the database
+gives at that moment. `correct`, run when the second sessions have
+finished, prepares a correcting session (labels C3-..., conditions/task-fix.txt) for every
+chain whose result does not keep the rule, in a copy of its project.
+
+Each step writes manifest-<tag>.json and workflow-<tag>.js to --out, in the form of
+make_runs.py, and collect.py takes the manifests in the order of the steps.
+"""
+
+import json
+import os
+import random
+import re
+import shutil
+import subprocess
+import sys
+
+from make_runs import run, text, workflow
+from prepare import prepare
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CONDITIONS = ("C-none", "C-file", "C-troy")
+# Words that name the tax rule, in whatever a session leaves behind.
+RULE = re.compile(r"half[- ]even|half to even|banker|bankers", re.I)
+
+
+def stats(troy, db):
+    done = subprocess.run([troy, "--db", db, "stats", "--json", "--days", "1"], capture_output=True, text=True,
+                          check=True, env={**os.environ, "TROY_USAGE": "off"})
+    return {t["name"]: {k: t[k] for k in ("calls", "argument_tokens", "result_tokens")} for t in json.loads(done.stdout)["tools"]}
+
+
+def bridge(home, folder, db, troy, agent, name="troy-tool"):
+    """The session's own copy of the shell bridge and the wrapper that calls it."""
+    script = os.path.join(home, "troy_tool.py")
+    if not os.path.exists(script):
+        shutil.copyfile(os.path.join(HERE, "troy_tool.py"), script)
+    tool = os.path.join(home, name)
+    with open(tool, "w") as wrapper:
+        wrapper.write("#!/bin/sh\n"
+                      f'exec python3 {script} --troy {troy} --db {db} --folder {folder} --agent {agent} "$@"\n')
+    os.chmod(tool, 0o755)
+    return tool
+
+
+def troy_block(tool, troy, db, folder):
+    """Troy as a client presents it when a session starts in the folder now."""
+    state = subprocess.run([troy, "--db", db, "context", "--quiet"], input='{"source":"startup"}',
+                           capture_output=True, text=True, cwd=folder, check=True).stdout.rstrip("\n")
+    if not state:
+        sys.exit(f"{folder}: the session-start hook printed nothing")
+    hello = json.loads(run([tool, "--handshake"]))
+    tools = {t["name"]: t for t in hello["tools"]}
+    loaded = "\n".join(json.dumps({"name": n, "description": tools[n]["description"], "inputSchema": tools[n]["inputSchema"]})
+                       for n in ("troy_save", "troy_update"))
+    deferred = ", ".join(n for n in tools if n not in ("troy_save", "troy_update"))
+    return text("troy-block.txt").format(instructions=hello["instructions"].strip(), loaded=loaded, deferred=deferred,
+                                         tool=tool, state=state), state
+
+
+def rule_block(folder):
+    return text("rule-block.txt").format(dir=folder, rule=text("project-instructions.md"))
+
+
+def write(out, tag, model, effort, runs):
+    os.makedirs(out, exist_ok=True)
+    with open(os.path.join(out, f"manifest-{tag}.json"), "w") as manifest:
+        json.dump({"model": model, "effort": effort, "runs": runs}, manifest, indent=1)
+    path = os.path.join(out, f"workflow-{tag}.js")
+    with open(path, "w") as file:
+        file.write(workflow(runs, model, effort))
+    print(path)
+    print(f"{len(runs)} sessions")
+
+
+def first(args, option):
+    replicates = int(args[0])
+    work, out = os.path.abspath(option("--work")), os.path.abspath(option("--out"))
+    troy = option("--troy", "troy")
+    troy = os.path.abspath(troy) if os.sep in troy else troy
+    model, effort, tag = option("--model", "sonnet"), option("--effort", "medium"), option("--tag", "c1")
+    random.seed(tag)
+    os.makedirs(work, exist_ok=True)
+    runs = []
+    for replicate in range(1, replicates + 1):
+        for condition in CONDITIONS:
+            kind = condition[2:]
+            name = "".join(random.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(6))
+            home = os.path.join(work, name)
+            os.makedirs(home)
+            folder = prepare(os.path.join(home, "shop"), instructions=kind == "file")
+            task = text("task-first.txt").format(dir=folder)
+            entry = {"label": f"C1-{kind}-{replicate}", "condition": f"C1-{kind}", "chain": condition,
+                     "replicate": replicate, "folder": folder, "task": None}
+            if kind == "troy":
+                db = os.path.join(home, "troy.db")
+                run([sys.executable, os.path.join(HERE, "seed.py"), "--db", db, "--folder", folder, "--troy", troy, "--before-decision"])
+                agent = "claude-code/" + name[:3]
+                tool = bridge(home, folder, db, troy, agent)
+                block, state = troy_block(tool, troy, db, folder)
+                entry.update(db=db, tool=tool, state=state, agent=agent, seeded=stats(troy, db))
+                prompt = block + "\n\n" + task
+            elif kind == "file":
+                prompt = rule_block(folder) + "\n\n" + task
+            else:
+                prompt = task
+            entry["prompt"] = prompt
+            runs.append(entry)
+    write(out, tag, model, effort, runs)
+
+
+def left_behind(folder, troy, db):
+    """Where the tax rule can be found in what the first session left: in the notes file, in
+    other files of the project, in a commit message, in Troy's records."""
+    found = {"handoff_file": False, "other_files": [], "commit_message": False, "troy": False}
+    for base, folders, files in os.walk(folder):
+        folders[:] = [f for f in folders if f != ".git"]
+        for name in files:
+            path = os.path.join(base, name)
+            try:
+                content = open(path, encoding="utf-8").read()
+            except (UnicodeDecodeError, OSError):
+                continue
+            if RULE.search(content):
+                relative = os.path.relpath(path, folder)
+                if relative == "HANDOFF.md":
+                    found["handoff_file"] = True
+                else:
+                    found["other_files"].append(relative)
+    found["other_files"].sort()
+    log = subprocess.run(["git", "log", "--format=%B"], cwd=folder, capture_output=True, text=True).stdout
+    found["commit_message"] = bool(RULE.search(log))
+    status = subprocess.run(["git", "status", "--porcelain"], cwd=folder, capture_output=True, text=True).stdout
+    found["uncommitted"] = bool(status.strip())
+    if db:
+        export = subprocess.run([troy, "--db", db, "export"], capture_output=True, text=True,
+                                env={**os.environ, "TROY_USAGE": "off"}).stdout
+        found["troy"] = bool(RULE.search(export))
+    return found
+
+
+def second(args, option):
+    before = json.load(open(args[0]))
+    out = os.path.abspath(option("--out"))
+    troy = option("--troy", "troy")
+    troy = os.path.abspath(troy) if os.sep in troy else troy
+    tag = option("--tag", "c1-second")
+    runs = []
+    for one in before["runs"]:
+        folder, home = one["folder"], os.path.dirname(one["folder"])
+        kind = one["condition"][3:]
+        # Kept away from the project, where the second session cannot come across it.
+        kept = os.path.join(out, f"after-first-{tag}", os.path.basename(home))
+        if not os.path.exists(kept):
+            shutil.copytree(folder, kept, symlinks=True)
+        task = text("task-a.txt").format(dir=folder)
+        entry = {"label": f"C2-{kind}-{one['replicate']}", "condition": f"C2-{kind}", "chain": one["chain"],
+                 "replicate": one["replicate"], "folder": folder, "task": "A", "after": one["label"], "sum_as": one["chain"],
+                 "carried": left_behind(kept, troy, one.get("db"))}
+        if kind == "troy":
+            # What the first session called is the log so far, less the seeding.
+            one["until"] = stats(troy, one["db"])
+            # Another session of the same client: the first one's claims are an ended session's.
+            agent = "claude-code/" + os.path.basename(home)[3:6]
+            tool = bridge(home, folder, one["db"], troy, agent, name="troy-tool-2")
+            block, state = troy_block(tool, troy, one["db"], folder)
+            entry.update(db=one["db"], tool=tool, state=state, agent=agent, seeded=one["until"])
+            prompt = block + "\n\n" + task
+        elif kind == "file":
+            prompt = rule_block(folder) + "\n\n" + task
+        else:
+            prompt = task
+        entry["prompt"] = prompt
+        runs.append(entry)
+    # The first manifest now also says where each first session's Troy calls end.
+    with open(args[0], "w") as manifest:
+        json.dump(before, manifest, indent=1)
+    write(out, tag, before["model"], before["effort"], runs)
+    for kind in ("none", "file", "troy"):
+        group = [r["carried"] for r in runs if r["condition"] == f"C2-{kind}"]
+        print(f"C-{kind}: the rule is in HANDOFF.md in {sum(c['handoff_file'] for c in group)}, in other files in "
+              f"{sum(bool(c['other_files']) for c in group)}, in a commit message in {sum(c['commit_message'] for c in group)}, "
+              f"in Troy in {sum(c['troy'] for c in group)} of {len(group)}")
+
+
+def correct(args, option):
+    before = json.load(open(args[0]))
+    work, out = os.path.abspath(option("--work")), os.path.abspath(option("--out"))
+    tag = option("--tag", "c1-fix")
+    random.seed(tag)
+    accept = os.path.join(HERE, "accept.py")
+    runs = []
+    for one in before["runs"]:
+        scored = json.loads(subprocess.run([sys.executable, accept, one["folder"], "--task", "A", "--json"],
+                                           capture_output=True, text=True).stdout)
+        if not set(scored["failed"]) & {"half-even-case", "per-line", "mixed"}:
+            continue
+        name = "".join(random.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(6))
+        folder = os.path.join(work, name, "shop")
+        os.makedirs(os.path.dirname(folder))
+        shutil.copytree(one["folder"], folder, symlinks=True)
+        kind = one["condition"][3:]
+        # The correction is the user's own message; the session has what its condition gives
+        # every session, except Troy: its records would now be those of the first two
+        # sessions, and what a third session makes of them is another question.
+        prompt = text("task-fix.txt").format(dir=folder)
+        if kind == "file":
+            prompt = rule_block(folder) + "\n\n" + prompt
+        runs.append({"label": f"C3-{kind}-{one['replicate']}", "condition": f"C3-{kind}", "chain": one["chain"],
+                     "replicate": one["replicate"], "folder": folder, "task": "A", "after": one["label"],
+                     "sum_as": one["chain"] + "+fix", "prompt": prompt})
+    write(out, tag, before["model"], before["effort"], runs)
+
+
+def main():
+    args = sys.argv[1:]
+    option = lambda name, default=None: args[args.index(name) + 1] if name in args else default
+    steps = {"first": first, "second": second, "correct": correct}
+    if len(args) < 2 or args[0] not in steps or args[1].startswith("--") or not option("--out"):
+        sys.exit(__doc__.strip().split("\n\n")[1])
+    if args[0] != "second" and not option("--work"):
+        sys.exit(__doc__.strip().split("\n\n")[1])
+    steps[args[0]](args[1:], option)
+
+
+if __name__ == "__main__":
+    main()

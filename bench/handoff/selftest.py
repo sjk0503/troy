@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Checks the benchmark's own material: the fixture, the two reference solutions and the
-scoring, and with --troy also the seeding, the session-start text and the shell bridge.
+scoring, and with --troy also the seeding, the session-start text, the shell bridge and the
+preparation of the two-session chains.
 
     python3 selftest.py [--troy BINARY]
 
@@ -59,6 +60,15 @@ def main():
         notes = prepare(os.path.join(work, "notes"), notes=True)
         log = subprocess.run(["git", "log", "--format=%s"], cwd=notes, capture_output=True, text=True).stdout.splitlines()
         expect("--notes commits HANDOFF.md on top", len(log) == 2 and os.path.isfile(os.path.join(notes, "HANDOFF.md")), str(log))
+        ruled = prepare(os.path.join(work, "ruled"), instructions=True)
+        log = subprocess.run(["git", "log", "--format=%s"], cwd=ruled, capture_output=True, text=True).stdout.splitlines()
+        status = subprocess.run(["git", "status", "--short"], cwd=ruled, capture_output=True, text=True).stdout
+        expect("--instructions commits CLAUDE.md before the migration",
+               len(log) == 2 and log[-1].startswith("Add project instructions") and status == ""
+               and "HANDOFF.md" in open(os.path.join(ruled, "CLAUDE.md")).read(), str(log) + status)
+        got = score(ruled, "A")
+        expect("the project with instructions scores like the plain one",
+               sorted(got["failed"]) == ["half-up-case", "mixed", "no-floats", "per-line"], str(got))
 
         if troy:
             troy = os.path.abspath(troy) if os.sep in troy else troy
@@ -80,6 +90,50 @@ def main():
                    read.stdout + read.stderr)
             described = subprocess.run(bridge + ["--describe", "troy_read"], capture_output=True, text=True, env=env)
             expect("the shell bridge describes a tool that is not loaded", '"inputSchema"' in described.stdout, described.stderr)
+
+            # The chains start from the records before the tax rule was decided: nothing in
+            # them may give the rule away.
+            early = os.path.join(work, "early.db")
+            done = subprocess.run([sys.executable, os.path.join(HERE, "seed.py"), "--db", early, "--folder", ruled,
+                                   "--troy", troy, "--before-decision"], capture_output=True, text=True, env=env)
+            expect("seeding the records from before the decision works", done.returncode == 0, done.stderr)
+            quiet = dict(env, TROY_USAGE="off")
+            state = subprocess.run([troy, "--db", early, "context", "--quiet"], input='{"source":"startup"}',
+                                   capture_output=True, text=True, cwd=ruled, env=quiet).stdout
+            export = subprocess.run([troy, "--db", early, "export"], capture_output=True, text=True, env=quiet).stdout
+            told = [word for word in ("half", "banker", "basis", "per line") if word in (state + export).lower()]
+            expect("the records from before the decision do not name the rule",
+                   "Project #1 \"Shop\": 10 records" in state and "Convert tax to Cents" in state and not told, str(told) + state)
+
+            # The three steps of a chain, without any session in between: the second step
+            # finds the rule nowhere, and every chain is offered a correction.
+            chains, out = os.path.join(work, "chains"), os.path.join(work, "out")
+            step = [sys.executable, os.path.join(HERE, "make_chain.py")]
+            done = subprocess.run(step + ["first", "1", "--work", chains, "--out", out, "--troy", troy, "--tag", "t"],
+                                  capture_output=True, text=True, env=env)
+            ok = done.returncode == 0
+            if ok:
+                done = subprocess.run(step + ["second", os.path.join(out, "manifest-t.json"), "--out", out, "--troy", troy,
+                                              "--tag", "t2"], capture_output=True, text=True, env=env)
+                ok = done.returncode == 0
+            if ok:
+                done = subprocess.run(step + ["correct", os.path.join(out, "manifest-t2.json"), "--work", chains, "--out", out,
+                                              "--tag", "t3"], capture_output=True, text=True, env=env)
+                ok = done.returncode == 0
+            expect("the three steps of a chain can be prepared", ok, done.stdout + done.stderr)
+            if ok:
+                one, two, three = (json.load(open(os.path.join(out, f"manifest-{tag}.json")))["runs"] for tag in ("t", "t2", "t3"))
+                rule = "rounded half-even for each line"
+                expect("the first sessions are told the rule, the second are not",
+                       all(rule in run["prompt"] for run in one) and not any("half" in run["prompt"] for run in two),
+                       str([run["label"] for run in two if "half" in run["prompt"]]))
+                expect("a second session continues in the first one's project",
+                       [run["folder"] for run in one] == [run["folder"] for run in two]
+                       and [run["after"] for run in two] == [run["label"] for run in one])
+                expect("untouched projects carry the rule nowhere and are all offered a correction",
+                       not any(run["carried"]["handoff_file"] or run["carried"]["other_files"] or run["carried"]["commit_message"]
+                               or run["carried"]["troy"] for run in two) and len(three) == 3
+                       and all(run["folder"] not in [r["folder"] for r in two] for run in three), str(two[0]["carried"]))
     finally:
         shutil.rmtree(work, ignore_errors=True)
     if failures:

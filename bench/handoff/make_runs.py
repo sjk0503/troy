@@ -52,6 +52,27 @@ def run(command, **options):
     return done.stdout
 
 
+def workflow(runs, model, effort):
+    """A Claude Code workflow script that starts one sub-agent per session, each with the
+    session's prompt and nothing else."""
+    listed = json.dumps([{"label": r["label"], "prompt": r["prompt"]} for r in runs], indent=1)
+    return f"""export const meta = {{
+  name: 'fresh-sessions',
+  description: 'Start one fresh session per prepared project folder and collect the replies',
+  phases: [{{ title: 'Run', detail: 'one session per folder', model: '{model}' }}],
+}}
+
+const RUNS = {listed}
+
+const only = args && args.only
+const picked = only ? RUNS.filter(r => only.includes(r.label)) : RUNS
+log(`${{picked.length}} sessions`)
+const replies = await parallel(picked.map(r => () =>
+  agent(r.prompt, {{ label: r.label, phase: 'Run', model: '{model}', effort: '{effort}' }})))
+return picked.map((r, i) => ({{ label: r.label, reply: replies[i] }}))
+"""
+
+
 def main():
     args = sys.argv[1:]
     option = lambda name, default=None: args[args.index(name) + 1] if name in args else default
@@ -125,25 +146,9 @@ def main():
     with open(os.path.join(out, f"manifest-{tag}.json"), "w") as manifest:
         json.dump({"model": model, "effort": effort, "runs": runs}, manifest, indent=1)
 
-    listed = json.dumps([{"label": r["label"], "prompt": r["prompt"]} for r in runs], indent=1)
-    script = f"""export const meta = {{
-  name: 'fresh-sessions',
-  description: 'Start one fresh session per prepared project folder and collect the replies',
-  phases: [{{ title: 'Run', detail: 'one session per folder', model: '{model}' }}],
-}}
-
-const RUNS = {listed}
-
-const only = args && args.only
-const picked = only ? RUNS.filter(r => only.includes(r.label)) : RUNS
-log(`${{picked.length}} sessions`)
-const replies = await parallel(picked.map(r => () =>
-  agent(r.prompt, {{ label: r.label, phase: 'Run', model: '{model}', effort: '{effort}' }})))
-return picked.map((r, i) => ({{ label: r.label, reply: replies[i] }}))
-"""
     path = os.path.join(out, f"workflow-{tag}.js")
     with open(path, "w") as file:
-        file.write(script)
+        file.write(workflow(runs, model, effort))
     print(path)
     print(f"{len(runs)} sessions; prompt sizes in characters:",
           {c: len(next(r["prompt"] for r in runs if r["condition"] == c)) for c in conditions})

@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Make one run folder: a copy of the fixture as a git repository with one commit.
 
-usage: python3 prepare.py <new run folder> [--notes]
+usage: python3 prepare.py <new run folder> [--notes] [--instructions]
 
 With --notes the earlier session's notes (conditions/HANDOFF.md) are added as HANDOFF.md in a
-second commit. Refuses a folder that exists. Prints the folder's absolute path and nothing else.
+second commit. With --instructions the project's instructions for agents
+(conditions/project-instructions.md, the rule to keep a HANDOFF.md) are added as CLAUDE.md in
+a commit of their own. Refuses a folder that exists. Prints the folder's absolute path and nothing else.
 """
 import os
 import shutil
@@ -22,6 +24,9 @@ accounting export still work in float dollars.
 """
 NOTES_DATE = "2026-11-24T16:52:00+00:00"
 NOTES_MESSAGE = "Add handoff notes for the price migration"
+INSTRUCTIONS = os.path.join(HERE, "conditions", "project-instructions.md")
+INSTRUCTIONS_DATE = "2026-11-24T09:05:00+00:00"
+INSTRUCTIONS_MESSAGE = "Add project instructions for agents"
 
 
 def git(folder, date, *args):
@@ -38,12 +43,17 @@ def git(folder, date, *args):
                    cwd=folder, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
 
-def prepare(folder, notes=False):
+def prepare(folder, notes=False, instructions=False):
     folder = os.path.abspath(folder)
     if os.path.lexists(folder):
         sys.exit(f"prepare.py: {folder} exists; give a new folder")
     shutil.copytree(FIXTURE, folder)
     git(folder, DATE, "init", "-q")
+    if instructions:
+        # The instructions were there before the migration began.
+        shutil.copyfile(INSTRUCTIONS, os.path.join(folder, "CLAUDE.md"))
+        git(folder, INSTRUCTIONS_DATE, "add", "CLAUDE.md")
+        git(folder, INSTRUCTIONS_DATE, "commit", "-q", "-m", INSTRUCTIONS_MESSAGE)
     git(folder, DATE, "add", "-A")
     git(folder, DATE, "commit", "-q", "-m", MESSAGE)
     if notes:
@@ -54,10 +64,10 @@ def prepare(folder, notes=False):
 
 
 def main():
-    args = [a for a in sys.argv[1:] if a != "--notes"]
+    args = [a for a in sys.argv[1:] if a not in ("--notes", "--instructions")]
     if len(args) != 1:
-        sys.exit("usage: prepare.py <new run folder> [--notes]")
-    print(prepare(args[0], notes="--notes" in sys.argv[1:]))
+        sys.exit("usage: prepare.py <new run folder> [--notes] [--instructions]")
+    print(prepare(args[0], notes="--notes" in sys.argv[1:], instructions="--instructions" in sys.argv[1:]))
 
 
 if __name__ == "__main__":
