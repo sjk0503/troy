@@ -23,17 +23,22 @@ Conditions:
   C-troy  Troy is connected in both sessions. Its database starts with the records from
           before the tax rule was decided (seed.py --before-decision)
 
-`first` makes the project folders and the prompts of the first sessions (labels C1-...);
+`first` makes the project folders and the prompts of the first sessions (labels C1-...).
 --conditions and --from (the number of the first replicate) make a batch that replaces
-chains of an earlier one, and --name gives the chains of a batch of one condition another
-name, so that another build of Troy can be measured next to the first (C-troy2). `second`, run when those have finished, keeps a copy of each
-project as the first session left it (under --out, for Troy with its database), notes where
-the rule can be found in it, and writes the prompts of the second sessions (labels C2-...),
-for Troy with the session-start text the database gives at that moment. `correct`, run when
-the second sessions have finished, prepares a correcting session (labels C3-...,
-conditions/task-fix.txt) for every chain whose result does not keep the rule, in a copy of
-its project; --skip names second sessions that did not finish. `again` puts the projects of the named second sessions back to those copies, so
-that a session that was interrupted can be started once more from where it began.
+chains of an earlier one. --name gives the chains of a batch of one condition another name,
+so that another build of Troy can be measured next to the first (C-troy2).
+
+`second`, run when those have finished, keeps a copy of each project as the first session
+left it (under --out, for Troy with its database), notes where the rule can be found in it,
+and writes the prompts of the second sessions (labels C2-...), for Troy with the
+session-start text the database gives at that moment.
+
+`correct`, run when the second sessions have finished, prepares a correcting session (labels
+C3-..., conditions/task-fix.txt) for every chain whose result does not keep the rule, in a
+copy of its project; --skip names second sessions that did not finish.
+
+`again` puts the projects of the named second sessions back to those copies, so that a
+session that was interrupted can be started once more from where it began.
 
 Each step writes manifest-<tag>.json and workflow-<tag>.js to --out, in the form of
 make_runs.py, and collect.py takes the manifests in the order of the steps.

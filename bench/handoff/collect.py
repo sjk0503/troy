@@ -441,18 +441,25 @@ def report(rows, missing=(), left_out=()):
 
     print()
     print("cost of one condition against another (ratio of the medians; two-sided rank-sum p):")
-    for one, other in (("A-troy", "A-none"), ("A-troy", "A-note"), ("A-troy", "A-file"), ("A-note", "A-none"),
-                       ("A-file", "A-none"), ("A-troy", "A-none+fix"), ("A-note", "A-none+fix"), ("A-file", "A-none+fix"),
-                       ("B-troy", "B-none"), ("B-other", "B-none"), ("B-troy", "B-other"),
-                       ("C1-troy", "C1-none"), ("C1-file", "C1-none"), ("C1-troy", "C1-file"),
-                       ("C2-troy", "C2-none"), ("C2-file", "C2-none"), ("C2-troy", "C2-file"),
-                       ("C-troy", "C-none"), ("C-file", "C-none"), ("C-troy", "C-file"),
-                       ("C-troy", "C-none+fix"), ("C-file", "C-none+fix"),
-                       ("C-troy", "C-none/right"), ("C-file", "C-none/right"),
-                       ("C-troy/right", "C-none/right"), ("C-file/right", "C-none/right"), ("C-troy/right", "C-file/right"),
-                       # Another build of Troy, measured in a batch of its own (make_chain.py --name).
-                       ("C1-troy2", "C1-troy"), ("C2-troy2", "C2-troy"), ("C-troy2", "C-troy"), ("C-troy2", "C-file"),
-                       ("C-troy2", "C-none"), ("C-troy2", "C-none+fix"), ("C-troy2", "C-none/right")):
+    pairs = [("A-troy", "A-none"), ("A-troy", "A-note"), ("A-troy", "A-file"), ("A-note", "A-none"),
+             ("A-file", "A-none"), ("A-troy", "A-none+fix"), ("A-note", "A-none+fix"), ("A-file", "A-none+fix"),
+             ("B-troy", "B-none"), ("B-other", "B-none"), ("B-troy", "B-other"),
+             ("C1-troy", "C1-none"), ("C1-file", "C1-none"), ("C1-troy", "C1-file"),
+             ("C2-troy", "C2-none"), ("C2-file", "C2-none"), ("C2-troy", "C2-file"),
+             ("C-troy", "C-none"), ("C-file", "C-none"), ("C-troy", "C-file"),
+             ("C-troy", "C-none+fix"), ("C-file", "C-none+fix"),
+             ("C-troy", "C-none/right"), ("C-file", "C-none/right"),
+             ("C-troy/right", "C-none/right"), ("C-file/right", "C-none/right"), ("C-troy/right", "C-file/right")]
+    # Other builds of Troy, each measured in batches of its own (--suffix of make_runs.py,
+    # --name of make_chain.py), against the first build and against one another.
+    builds = sorted({found.group(1) for row in rows for found in [re.search(r"troy(\d+)$", row["condition"])] if found})
+    for n, build in enumerate(builds):
+        for earlier in [""] + builds[:n]:
+            pairs += [(f"{stem}-troy{build}", f"{stem}-troy{earlier}") for stem in ("A", "B", "C1", "C2", "C")]
+        pairs += [(f"A-troy{build}", "A-none"), (f"A-troy{build}", "A-file"), (f"A-troy{build}", "A-none+fix"),
+                  (f"B-troy{build}", "B-none"), (f"C-troy{build}", "C-file"), (f"C-troy{build}", "C-none"),
+                  (f"C-troy{build}", "C-none+fix"), (f"C-troy{build}", "C-none/right")]
+    for one, other in pairs:
         if one not in summary or other not in summary:
             continue
         for name, key in (("as run", "as_run"), (f"at {SMALL_PREFIX // 1000}k", "small_prefix")):

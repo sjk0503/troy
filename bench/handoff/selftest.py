@@ -204,6 +204,24 @@ def main():
                 more = json.load(open(os.path.join(out, "manifest-r.json")))["runs"] if done.returncode == 0 else []
                 expect("a batch can replace chains of one condition under new numbers",
                        [run["label"] for run in more] == ["C1-troy-11"], done.stdout + done.stderr)
+
+                # Another build of Troy is measured under a name of its own, as Troy all the same.
+                done = subprocess.run(step + ["first", "1", "--work", chains, "--out", out, "--troy", troy, "--tag", "n",
+                                              "--conditions", "C-troy", "--name", "C-troy2"], capture_output=True, text=True, env=env)
+                if done.returncode == 0:
+                    done = subprocess.run(step + ["second", os.path.join(out, "manifest-n.json"), "--out", out, "--troy", troy,
+                                                  "--tag", "n2"], capture_output=True, text=True, env=env)
+                named = [json.load(open(os.path.join(out, f"manifest-{tag}.json")))["runs"] for tag in ("n", "n2")] if done.returncode == 0 else [[], []]
+                expect("a batch of chains can carry another name",
+                       [(run["label"], run["chain"], "db" in run) for part in named for run in part]
+                       == [("C1-troy2-1", "C-troy2", True), ("C2-troy2-1", "C-troy2", True)], done.stdout + done.stderr)
+                done = subprocess.run([sys.executable, os.path.join(HERE, "make_runs.py"), "1", "--work", chains, "--out", out,
+                                       "--troy", troy, "--tag", "x", "--conditions", "A-troy,B-none", "--suffix", "2"],
+                                      capture_output=True, text=True, env=env)
+                named = json.load(open(os.path.join(out, "manifest-x.json")))["runs"] if done.returncode == 0 else []
+                expect("a batch of single sessions can carry another name",
+                       [(run["label"], run["condition"], "db" in run) for run in named]
+                       == [("A-troy2-1", "A-troy2", True), ("B-none2-1", "B-none2", False)], done.stdout + done.stderr)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     if failures:

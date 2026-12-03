@@ -5,6 +5,7 @@ each session.
 
     python3 make_runs.py <replicates> --work DIR --out DIR [--troy BINARY]
                          [--model sonnet] [--effort medium] [--tag t1] [--conditions A-none,A-troy,...]
+                         [--suffix 2]
 
 Conditions (the texts are in conditions/):
   A-none  the handoff task, nothing else
@@ -15,6 +16,9 @@ Conditions (the texts are in conditions/):
   B-troy  the same task with Troy connected
   B-other the same task with a block of the same shape for a server that has nothing to do
           with the project (a made-up calendar); a control, left out unless asked for
+
+--suffix names the conditions of a batch differently (A-troy2), so that another build of
+Troy can be measured next to the first.
 
 Run folders are DIR/<six random characters>/shop under --work: the path is all a session
 sees of its condition. Keep --work away from this folder, which holds the answers.
@@ -88,6 +92,7 @@ def main():
     unknown = [c for c in conditions if c not in CONDITIONS + CONTROLS]
     if unknown:
         sys.exit("unknown condition: " + ", ".join(unknown))
+    suffix = option("--suffix", "")
 
     random.seed(tag)
     os.makedirs(out, exist_ok=True)
@@ -96,13 +101,13 @@ def main():
     runs = []
     for replicate in range(1, replicates + 1):
         for condition in conditions:
-            label = f"{condition}-{replicate}"
+            label = f"{condition}{suffix}-{replicate}"
             name = "".join(random.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(6))
             home = os.path.join(work, name)
             os.makedirs(home)
             folder = prepare(os.path.join(home, "shop"), notes=condition.endswith("file"))
             task = (task_a if condition.startswith("A") else task_b).format(dir=folder)
-            entry = {"label": label, "condition": condition, "folder": folder}
+            entry = {"label": label, "condition": condition + suffix, "folder": folder}
             if condition.endswith("troy"):
                 db = os.path.join(home, "troy.db")
                 run([sys.executable, os.path.join(HERE, "seed.py"), "--db", db, "--folder", folder, "--troy", troy])
@@ -151,7 +156,7 @@ def main():
         file.write(workflow(runs, model, effort))
     print(path)
     print(f"{len(runs)} sessions; prompt sizes in characters:",
-          {c: len(next(r["prompt"] for r in runs if r["condition"] == c)) for c in conditions})
+          {c + suffix: len(next(r["prompt"] for r in runs if r["condition"] == c + suffix)) for c in conditions})
 
 
 if __name__ == "__main__":
