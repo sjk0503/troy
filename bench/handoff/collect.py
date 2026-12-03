@@ -209,6 +209,8 @@ def early(command, home):
             value[name] = expand(assigned)
             words = words[1:]
         if not words:
+            if "$(" in part or "`" in part:
+                found.append(part)  # a variable set from what a command printed: X="$(cat notes.txt)"
             continue
         program, arguments = expand(words[0]), [expand(word) for word in words[1:] if not word.startswith("-")]
         if program in ("cd", "pushd") and arguments and arguments[0].startswith("/"):
@@ -402,7 +404,8 @@ def anonymous(text, home, scratch):
     for path, name in ((home, "<home>"), (os.path.dirname(home), "<the folder of all sessions>"), (scratch, "<scratch>"),
                        (os.path.dirname(os.path.dirname(HERE)), "<repository>")):
         if path:
-            text = text.replace(path, name)
+            # Only a whole folder: /x/scratch2 is not <scratch>2, which would keep "2" of a path elsewhere.
+            text = re.sub(re.escape(path) + r"(?![^/\s\"'\\);|&<>])", lambda _: name, text)
     return text
 
 
@@ -413,7 +416,8 @@ KNOWN = (("<home>", 1), ("<the folder of all sessions>", 0), ("<scratch>", 0), (
 ROOTED = re.compile(r"""["']?[/~$]""")
 # Such a start in rows that are about to be published. /tmp and /dev/null are on every
 # machine these scripts run on and say nothing about this one.
-LEFT = re.compile(r"""(?<![\w.>~$}*?\]/-])(?:~[\w.-]*/|\$\{?\w+\}?/|/(?!(?:tmp|dev/null)(?![\w./-]))(?=[\w.~-]))[^\s"'\\);|&<>]*""")
+LEFT = re.compile(r"""(?<![\w.>~$}*?\]/-])(?:~[\w.-]*/|\$\{?\w+\}?/|/(?!(?:tmp|dev/null)(?![\w./-]))(?=[\w.~-]))[^\s"'\\);|&<>]*"""
+                  r"""|<(?:home|the folder of all sessions|scratch|repository)>[^/\s"'\\);|&<>][^\s"'\\);|&<>]*""")
 
 
 def placed(path):
@@ -613,12 +617,12 @@ def report(rows, missing=(), left_out=()):
         fixed = {row["root"]: row for row in sums if row["condition"] == name}
         if base and len(fixed) < len(base):
             right = lambda row: row["check"]["of"] and not (set(row["check"]["failed"]) & DECISION)
-            # A chain that is wrong and has no finished correction did not reach the right result.
-            open_ends = [row["label"] for row in base if row["root"] not in fixed and not right(row)]
+            # A chain that is wrong and has no finished correction that is right did not reach the right result.
+            open_ends = [row["label"] for row in base if not right(fixed.get(row["root"], row))]
             if open_ends:
                 print(f'not in {name[:-len("+fix")]}/right, wrong and without a finished correction: ' + ", ".join(open_ends))
             sums += [dict(fixed.get(row["root"], row), condition=name[:-len("+fix")] + "/right")
-                     for row in base if row["root"] in fixed or right(row)]
+                     for row in base if right(fixed.get(row["root"], row))]
     rows += sums
     print(f"first prompt of a session without Troy, median: {figure(middle(bare))} tokens; also priced with a prefix of {SMALL_PREFIX:,} tokens")
     span = lambda values: f'{figure(middle(values))} ({figure(min(values))}-{figure(max(values))})'

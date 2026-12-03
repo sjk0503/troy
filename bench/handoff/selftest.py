@@ -9,6 +9,8 @@ Needs go, git, python3 and a POSIX shell (the bridge a session calls is a /bin/s
 and diff is called). Linux is the only system it has been run on. Works in a temporary
 folder and leaves nothing behind.
 """
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -229,6 +231,36 @@ def main():
                got == [[4, 6, 3, 2, 1, True, [1103, 1203, 1303, 1403], [10, 20, 30, 40], 3, []],
                        [3, 4, 1, 1, 0, False, [1103, 1203, 1403], [10, 20, 40], 3, []]]
                and collect.transcript(logs, "A-troy-3") is None and collect.transcript(logs, "A-troy-4") is None, str(got))
+        # A folder the collector knows is named only whole: a folder beside it whose name
+        # begins the same is not inside it, and keeps nothing of its name in a published row.
+        beside = collect.anonymous("/tmp/s/wide/x /tmp/s/w/abcx/q /tmp/s/w/abc/shop", home, scratch)
+        expect("a folder beside a known one is not written as the known one with the rest of its name",
+               beside == "<scratch>/wide/x <the folder of all sessions>/abcx/q <home>/shop"
+               and [found.group() for found in collect.LEFT.finditer(json.dumps(["<home>x/other", "<scratch>2", "<home>/shop", "<scratch>"]))]
+               == ["<home>x/other", "<scratch>2"], beside)
+        # A variable set from what a command printed runs that command where the session started.
+        expect("a command run in a substitution that sets a variable is reported before the step",
+               collect.early('X="$(cat notes.txt)"; cd /tmp/s/w/abc/shop', home) == ['X="$(cat notes.txt)"']
+               and collect.early("X=`cat notes.txt`; cd /tmp/s/w/abc/shop", home) == ["X=`cat notes.txt`"]
+               and collect.early("D=/tmp/s/w/abc; cd $D/shop && ls", home) == [])
+        # /right is each chain up to its right result: a correction that is wrong again is not one.
+        made = lambda label, condition, failed, after=None, **more: dict({
+            "label": label, "batch": "b", "condition": condition, "model": "m", "requests": 1, "tool_calls": 0, "troy_calls": 0,
+            "troy_commands": 0, "tools": {}, "troy": {}, "input": 0, "cache_write": 0, "cache_read": 0, "output": 1, "seconds": 1,
+            "outside": [], "temporary": [], "prompts": [1000], "outputs": [1],
+            "check": {"task": "A", "score": 9 - len(failed), "of": 9, "passed": [], "failed": failed}}, **({"after": after} if after else {}), **more)
+        wrong = ["per-line"]
+        chains = [made("C1-none-1", "C1-none", []), made("C2-none-1", "C2-none", wrong, "C1-none-1", sum_as="C-none"),
+                  made("C3-none-1", "C3-none", wrong, "C2-none-1", sum_as="C-none+fix"),
+                  made("C1-none-2", "C1-none", []), made("C2-none-2", "C2-none", wrong, "C1-none-2", sum_as="C-none"),
+                  made("C3-none-2", "C3-none", [], "C2-none-2", sum_as="C-none+fix"),
+                  made("C1-none-3", "C1-none", []), made("C2-none-3", "C2-none", [], "C1-none-3", sum_as="C-none")]
+        with contextlib.redirect_stdout(io.StringIO()) as printed:
+            summed = collect.report(chains)
+        right = sorted(row["root"] for row in summed if row["condition"] == "C-none/right")
+        expect("a chain whose correction is wrong again did not reach the right result",
+               right == ["C1-none-2", "C1-none-3"] and "C2-none-1 and before" in printed.getvalue().split("/right, wrong")[1].splitlines()[0],
+               str(right) + printed.getvalue()[-400:])
         expect("a number is rounded once, half up, when it is shown",
                [collect.figure(v) for v in (7.5, 182064.475, 220830.5, 12)] == ["7.5", "182,064", "220,831", "12"]
                and [collect.chance(v) for v in (0.314999, 0.0049, 0.0004, 1.0)] == ["0.31", "0.005", "below 0.001", "1.00"])
