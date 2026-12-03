@@ -52,6 +52,12 @@ jobs:
             python Scripts/smoke-mcp.py build/troy
           fi
 
+      # The benchmark's own material: what the unfinished project scores, the two reference
+      # solutions, seeding, the session-start text and the shell bridge.
+      - name: Benchmark self-test
+        if: runner.os == 'Linux'
+        run: python3 bench/handoff/selftest.py --troy build/troy
+
       - name: Command line smoke test
         shell: bash
         run: |

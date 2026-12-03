@@ -79,6 +79,7 @@ func TestTheDocumentsLinkToFilesThatExist(t *testing.T) {
 	for _, name := range []string{
 		"README.md", "README.ko.md", "CONTRIBUTING.md", "CLAUDE.md",
 		"docs/ARCHITECTURE.md", "docs/HTTP-API.md", "docs/RESEARCH.md",
+		"bench/handoff/README.md",
 	} {
 		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(name)))
 		check(t, err)

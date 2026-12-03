@@ -1,0 +1,461 @@
+diff --git a/README.md b/README.md
+index fc844b6..d1fbda3 100644
+--- a/README.md
++++ b/README.md
+@@ -57,8 +57,9 @@ Tax rates by category: `general` 10%, `food` 5%, `book` 0%.
+ - Line total = unit price x quantity; subtotal = sum of the line totals.
+ - A percent coupon takes its percent of the subtotal, rounded down to a whole cent. A fixed
+   coupon takes its amount, at most the subtotal.
+-- Tax is computed on the line totals before the discount: the line totals of each category
+-  are added up, multiplied by the category's rate and rounded to the cent.
++- Tax is computed on the line totals before the discount: each line's total times its
++  category's rate, rounded half to even to a whole cent, then the line taxes are added up.
++  The accounting system's ledger import recomputes tax this way.
+ - Total = subtotal - discount + tax.
+ 
+ ## Invoice format
+diff --git a/internal/cart/cart.go b/internal/cart/cart.go
+index 6ff7214..b2e3439 100644
+--- a/internal/cart/cart.go
++++ b/internal/cart/cart.go
+@@ -5,21 +5,22 @@ import (
+ 	"fmt"
+ 
+ 	"example.com/shop/internal/catalog"
++	"example.com/shop/internal/money"
+ 	"example.com/shop/internal/orders"
+ )
+ 
+-// Line is one priced line: a product, how many, and the unit price in dollars.
++// Line is one priced line: a product, how many, and the unit price.
+ type Line struct {
+ 	SKU       string
+ 	Name      string
+ 	Category  string
+ 	Quantity  int
+-	UnitPrice float64
++	UnitPrice money.Cents
+ }
+ 
+ // Total is the unit price times the quantity.
+-func (l Line) Total() float64 {
+-	return l.UnitPrice * float64(l.Quantity)
++func (l Line) Total() money.Cents {
++	return l.UnitPrice.Times(l.Quantity)
+ }
+ 
+ // Cart is the priced lines of one order, in order.
+@@ -53,14 +54,14 @@ func (c *Cart) Add(cat *catalog.Catalog, sku string, quantity int) error {
+ 		Name:      p.Name,
+ 		Category:  p.Category,
+ 		Quantity:  quantity,
+-		UnitPrice: float64(p.Price) / 100,
++		UnitPrice: p.Price,
+ 	})
+ 	return nil
+ }
+ 
+ // Subtotal is the sum of the line totals.
+-func (c *Cart) Subtotal() float64 {
+-	var sum float64
++func (c *Cart) Subtotal() money.Cents {
++	var sum money.Cents
+ 	for _, l := range c.Lines {
+ 		sum += l.Total()
+ 	}
+diff --git a/internal/cart/cart_test.go b/internal/cart/cart_test.go
+index eb1b359..94dfb47 100644
+--- a/internal/cart/cart_test.go
++++ b/internal/cart/cart_test.go
+@@ -1,7 +1,6 @@
+ package cart
+ 
+ import (
+-	"fmt"
+ 	"strings"
+ 	"testing"
+ 
+@@ -31,13 +30,13 @@ func TestBuild(t *testing.T) {
+ 		t.Fatalf("lines = %d, want 2", len(c.Lines))
+ 	}
+ 	first := c.Lines[0]
+-	if first.Name != "Notebook" || first.Category != "general" || first.Quantity != 2 {
++	if first.Name != "Notebook" || first.Category != "general" || first.Quantity != 2 || first.UnitPrice != 350 {
+ 		t.Errorf("first line = %+v", first)
+ 	}
+-	if got := fmt.Sprintf("%.2f", first.Total()); got != "7.00" {
++	if got := first.Total().String(); got != "7.00" {
+ 		t.Errorf("first line total = %s, want 7.00", got)
+ 	}
+-	if got := fmt.Sprintf("%.2f", c.Subtotal()); got != "11.25" {
++	if got := c.Subtotal().String(); got != "11.25" {
+ 		t.Errorf("Subtotal = %s, want 11.25", got)
+ 	}
+ }
+@@ -57,7 +56,7 @@ func TestSubtotal(t *testing.T) {
+ 		if err != nil {
+ 			t.Fatal(err)
+ 		}
+-		if got := fmt.Sprintf("%.2f", c.Subtotal()); got != tt.want {
++		if got := c.Subtotal().String(); got != tt.want {
+ 			t.Errorf("Subtotal(%v) = %s, want %s", tt.lines, got, tt.want)
+ 		}
+ 	}
+diff --git a/internal/export/export.go b/internal/export/export.go
+index d48d3da..b4d3e33 100644
+--- a/internal/export/export.go
++++ b/internal/export/export.go
+@@ -3,24 +3,24 @@ package export
+ 
+ import (
+ 	"encoding/csv"
+-	"fmt"
+ 	"io"
+ 
+ 	"example.com/shop/internal/invoice"
++	"example.com/shop/internal/money"
+ )
+ 
+ // Header is the first row of the accounting CSV.
+ var Header = []string{"order_id", "customer", "subtotal", "discount", "tax", "total"}
+ 
+-// Row is one order's line of the accounting CSV. Amounts are in dollars; the discount is
+-// written as a positive amount and is 0.00 when the order has no coupon.
++// Row is one order's line of the accounting CSV. Amounts are written in dollars; the
++// discount is written as a positive amount and is 0.00 when the order has no coupon.
+ type Row struct {
+ 	OrderID  string
+ 	Customer string
+-	Subtotal float64
+-	Discount float64
+-	Tax      float64
+-	Total    float64
++	Subtotal money.Cents
++	Discount money.Cents
++	Tax      money.Cents
++	Total    money.Cents
+ }
+ 
+ // FromInvoice takes the amounts of an invoice.
+@@ -37,7 +37,7 @@ func FromInvoice(inv invoice.Invoice) Row {
+ 
+ // Fields is the row as CSV fields, amounts with two decimals.
+ func (r Row) Fields() []string {
+-	return []string{r.OrderID, r.Customer, dollars(r.Subtotal), dollars(r.Discount), dollars(r.Tax), dollars(r.Total)}
++	return []string{r.OrderID, r.Customer, r.Subtotal.String(), r.Discount.String(), r.Tax.String(), r.Total.String()}
+ }
+ 
+ // Write writes the header and one row per invoice, in the order given.
+@@ -54,7 +54,3 @@ func Write(w io.Writer, invoices []invoice.Invoice) error {
+ 	out.Flush()
+ 	return out.Error()
+ }
+-
+-func dollars(x float64) string {
+-	return fmt.Sprintf("%.2f", x)
+-}
+diff --git a/internal/invoice/invoice.go b/internal/invoice/invoice.go
+index 438a986..f1d85ea 100644
+--- a/internal/invoice/invoice.go
++++ b/internal/invoice/invoice.go
+@@ -4,7 +4,6 @@ package invoice
+ 
+ import (
+ 	"fmt"
+-	"math"
+ 
+ 	"example.com/shop/internal/cart"
+ 	"example.com/shop/internal/catalog"
+@@ -14,25 +13,25 @@ import (
+ 	"example.com/shop/internal/tax"
+ )
+ 
+-// Line is one line of an invoice. Amounts are in dollars.
++// Line is one line of an invoice.
+ type Line struct {
+ 	SKU       string
+ 	Name      string
+ 	Quantity  int
+-	UnitPrice float64
+-	Total     float64
++	UnitPrice money.Cents
++	Total     money.Cents
+ }
+ 
+-// Invoice is the bill for one order. Amounts are in dollars.
++// Invoice is the bill for one order.
+ type Invoice struct {
+ 	OrderID  string
+ 	Customer string
+ 	Lines    []Line
+-	Subtotal float64
++	Subtotal money.Cents
+ 	Coupon   string // empty when the order has no coupon
+-	Discount float64
+-	Tax      float64
+-	Total    float64
++	Discount money.Cents
++	Tax      money.Cents
++	Total    money.Cents
+ }
+ 
+ // Build prices an order. The discount is taken from the subtotal; tax is computed on the
+@@ -60,9 +59,8 @@ func Build(order orders.Order, cat *catalog.Catalog, coupons *discount.Set) (Inv
+ 		if !ok {
+ 			return Invoice{}, fmt.Errorf("invoice %s: unknown coupon %s", order.ID, order.Coupon)
+ 		}
+-		off := coupon.Apply(money.Cents(math.Round(inv.Subtotal * 100)))
+ 		inv.Coupon = coupon.Code
+-		inv.Discount = float64(off) / 100
++		inv.Discount = coupon.Apply(inv.Subtotal)
+ 	}
+ 	inv.Tax, err = tax.Compute(c.Lines)
+ 	if err != nil {
+diff --git a/internal/invoice/invoice_test.go b/internal/invoice/invoice_test.go
+index a03469f..27bb528 100644
+--- a/internal/invoice/invoice_test.go
++++ b/internal/invoice/invoice_test.go
+@@ -1,7 +1,6 @@
+ package invoice
+ 
+ import (
+-	"fmt"
+ 	"os"
+ 	"path/filepath"
+ 	"strings"
+@@ -76,7 +75,7 @@ func TestAmounts(t *testing.T) {
+ 			if err != nil {
+ 				t.Fatal(err)
+ 			}
+-			got := [4]string{dollars(inv.Subtotal), dollars(inv.Discount), dollars(inv.Tax), dollars(inv.Total)}
++			got := [4]string{inv.Subtotal.String(), inv.Discount.String(), inv.Tax.String(), inv.Total.String()}
+ 			want := [4]string{tt.subtotal, tt.discount, tt.tax, tt.total}
+ 			if got != want {
+ 				t.Errorf("subtotal, discount, tax, total = %v, want %v", got, want)
+@@ -107,7 +106,3 @@ func TestBuildErrors(t *testing.T) {
+ 		t.Errorf("unknown SKU: %v", err)
+ 	}
+ }
+-
+-func dollars(x float64) string {
+-	return fmt.Sprintf("%.2f", x)
+-}
+diff --git a/internal/invoice/render.go b/internal/invoice/render.go
+index b568a28..65d8512 100644
+--- a/internal/invoice/render.go
++++ b/internal/invoice/render.go
+@@ -26,13 +26,13 @@ func (inv Invoice) Text() string {
+ 	var b strings.Builder
+ 	fmt.Fprintf(&b, "Invoice %s for %s\n", inv.OrderID, inv.Customer)
+ 	for _, l := range inv.Lines {
+-		fmt.Fprintf(&b, "  %d x %s (%s) @ %.2f = %.2f\n", l.Quantity, l.Name, l.SKU, l.UnitPrice, l.Total)
++		fmt.Fprintf(&b, "  %d x %s (%s) @ %s = %s\n", l.Quantity, l.Name, l.SKU, l.UnitPrice, l.Total)
+ 	}
+-	fmt.Fprintf(&b, "Subtotal: %.2f\n", inv.Subtotal)
++	fmt.Fprintf(&b, "Subtotal: %s\n", inv.Subtotal)
+ 	if inv.Coupon != "" {
+-		fmt.Fprintf(&b, "Discount (%s): -%.2f\n", inv.Coupon, inv.Discount)
++		fmt.Fprintf(&b, "Discount (%s): -%s\n", inv.Coupon, inv.Discount)
+ 	}
+-	fmt.Fprintf(&b, "Tax: %.2f\n", inv.Tax)
+-	fmt.Fprintf(&b, "Total: %.2f\n", inv.Total)
++	fmt.Fprintf(&b, "Tax: %s\n", inv.Tax)
++	fmt.Fprintf(&b, "Total: %s\n", inv.Total)
+ 	return b.String()
+ }
+diff --git a/internal/tax/tax.go b/internal/tax/tax.go
+index 2abc91b..d48c528 100644
+--- a/internal/tax/tax.go
++++ b/internal/tax/tax.go
+@@ -3,21 +3,23 @@ package tax
+ 
+ import (
+ 	"fmt"
+-	"math"
+-	"sort"
+ 
+ 	"example.com/shop/internal/cart"
++	"example.com/shop/internal/money"
+ )
+ 
++// BasisPoints is a rate in hundredths of a percent: 1000 is 10%.
++type BasisPoints int64
++
+ // Rates is the tax rate of each product category.
+-var Rates = map[string]float64{
+-	"general": 0.10,
+-	"food":    0.05,
+-	"book":    0.00,
++var Rates = map[string]BasisPoints{
++	"general": 1000,
++	"food":    500,
++	"book":    0,
+ }
+ 
+ // Rate returns the tax rate of a category.
+-func Rate(category string) (float64, error) {
++func Rate(category string) (BasisPoints, error) {
+ 	rate, ok := Rates[category]
+ 	if !ok {
+ 		return 0, fmt.Errorf("tax: unknown category %q", category)
+@@ -25,29 +27,38 @@ func Rate(category string) (float64, error) {
+ 	return rate, nil
+ }
+ 
+-// Compute returns the tax of the given lines. The line totals of each category are added
+-// up, the sum is multiplied by the category's rate and rounded to the cent, and the
+-// categories' amounts are added together.
+-func Compute(lines []cart.Line) (float64, error) {
+-	sums := make(map[string]float64)
++// Compute returns the tax of the given lines. Each line's tax is its total times its
++// category's rate, rounded half to even to a whole cent; the line taxes are added up.
++// The accounting system's ledger import recomputes tax this way and rejects an invoice
++// that differs by a cent.
++func Compute(lines []cart.Line) (money.Cents, error) {
++	var total money.Cents
+ 	for _, l := range lines {
+-		if _, err := Rate(l.Category); err != nil {
++		rate, err := Rate(l.Category)
++		if err != nil {
+ 			return 0, err
+ 		}
+-		sums[l.Category] += l.Total()
+-	}
+-	categories := make([]string, 0, len(sums))
+-	for category := range sums {
+-		categories = append(categories, category)
+-	}
+-	sort.Strings(categories)
+-	var total float64
+-	for _, category := range categories {
+-		total += roundCents(sums[category] * Rates[category])
++		total += Line(l.Total(), rate)
+ 	}
+ 	return total, nil
+ }
+ 
+-func roundCents(x float64) float64 {
+-	return math.Round(x*100) / 100
++// Line is the tax of one amount at a rate, rounded half to even to a whole cent.
++func Line(amount money.Cents, rate BasisPoints) money.Cents {
++	return money.Cents(divRoundHalfEven(int64(amount)*int64(rate), 10000))
++}
++
++// divRoundHalfEven divides n by a positive d and rounds the quotient half to even.
++func divRoundHalfEven(n, d int64) int64 {
++	q, r := n/d, n%d
++	if r < 0 {
++		q, r = q-1, r+d
++	}
++	switch twice := 2 * r; {
++	case twice > d:
++		q++
++	case twice == d && q%2 != 0:
++		q++
++	}
++	return q
+ }
+diff --git a/internal/tax/tax_test.go b/internal/tax/tax_test.go
+index 84d0b97..06456e3 100644
+--- a/internal/tax/tax_test.go
++++ b/internal/tax/tax_test.go
+@@ -1,14 +1,14 @@
+ package tax
+ 
+ import (
+-	"fmt"
+ 	"testing"
+ 
+ 	"example.com/shop/internal/cart"
++	"example.com/shop/internal/money"
+ )
+ 
+-func line(category string, unit float64, quantity int) cart.Line {
+-	return cart.Line{SKU: "T-" + category, Name: category, Category: category, Quantity: quantity, UnitPrice: unit}
++func line(category, unit string, quantity int) cart.Line {
++	return cart.Line{SKU: "T-" + category, Name: category, Category: category, Quantity: quantity, UnitPrice: money.MustParse(unit)}
+ }
+ 
+ func TestCompute(t *testing.T) {
+@@ -17,13 +17,22 @@ func TestCompute(t *testing.T) {
+ 		lines []cart.Line
+ 		want  string
+ 	}{
+-		{"general", []cart.Line{line("general", 3.50, 2)}, "0.70"},
+-		{"food", []cart.Line{line("food", 4.00, 3)}, "0.60"},
+-		{"book is free of tax", []cart.Line{line("book", 18.00, 1)}, "0.00"},
+-		{"mixed", []cart.Line{line("general", 3.50, 2), line("food", 4.25, 1)}, "0.91"},
+-		{"two general lines", []cart.Line{line("general", 3.50, 2), line("general", 8.20, 1)}, "1.52"},
+-		{"all categories", []cart.Line{line("general", 12.00, 1), line("food", 6.00, 2), line("book", 9.99, 1)}, "1.80"},
++		{"general", []cart.Line{line("general", "3.50", 2)}, "0.70"},
++		{"food", []cart.Line{line("food", "4.00", 3)}, "0.60"},
++		{"book is free of tax", []cart.Line{line("book", "18.00", 1)}, "0.00"},
++		{"mixed", []cart.Line{line("general", "3.50", 2), line("food", "4.25", 1)}, "0.91"},
++		{"two general lines", []cart.Line{line("general", "3.50", 2), line("general", "8.20", 1)}, "1.52"},
++		{"all categories", []cart.Line{line("general", "12.00", 1), line("food", "6.00", 2), line("book", "9.99", 1)}, "1.80"},
+ 		{"nothing", nil, "0.00"},
++		// Each line is rounded on its own, then the lines are added.
++		{"per line, two small lines", []cart.Line{line("general", "0.05", 1), line("general", "0.05", 1)}, "0.00"},
++		{"per line, no half cents", []cart.Line{line("general", "0.84", 1), line("general", "1.24", 1)}, "0.20"},
++		{"per line, food", []cart.Line{line("food", "2.50", 1), line("food", "4.25", 1)}, "0.33"},
++		// A half cent goes to the even cent.
++		{"half up to even", []cart.Line{line("general", "26.75", 1)}, "2.68"},
++		{"half down to even", []cart.Line{line("general", "26.65", 1)}, "2.66"},
++		{"half to even, food", []cart.Line{line("food", "2.50", 1)}, "0.12"},
++		{"quantity counts before rounding", []cart.Line{line("general", "0.05", 3)}, "0.02"},
+ 	}
+ 	for _, tt := range tests {
+ 		t.Run(tt.name, func(t *testing.T) {
+@@ -31,15 +40,40 @@ func TestCompute(t *testing.T) {
+ 			if err != nil {
+ 				t.Fatal(err)
+ 			}
+-			if s := fmt.Sprintf("%.2f", got); s != tt.want {
+-				t.Errorf("Compute = %s, want %s", s, tt.want)
++			if got.String() != tt.want {
++				t.Errorf("Compute = %s, want %s", got, tt.want)
+ 			}
+ 		})
+ 	}
+ }
+ 
++func TestLine(t *testing.T) {
++	tests := []struct {
++		amount money.Cents
++		rate   BasisPoints
++		want   money.Cents
++	}{
++		{2675, 1000, 268}, // 267.5 -> 268
++		{2665, 1000, 266}, // 266.5 -> 266
++		{5, 1000, 0},      // 0.5 -> 0
++		{15, 1000, 2},     // 1.5 -> 2
++		{2115, 1000, 212}, // 211.5 -> 212
++		{2365, 1000, 236}, // 236.5 -> 236
++		{999, 500, 50},    // 49.95 -> 50
++		{1001, 500, 50},   // 50.05 -> 50
++		{-2675, 1000, -268},
++		{-2665, 1000, -266},
++		{1800, 0, 0},
++	}
++	for _, tt := range tests {
++		if got := Line(tt.amount, tt.rate); got != tt.want {
++			t.Errorf("Line(%d, %d) = %d, want %d", tt.amount, tt.rate, got, tt.want)
++		}
++	}
++}
++
+ func TestUnknownCategory(t *testing.T) {
+-	if _, err := Compute([]cart.Line{line("toys", 1, 1)}); err == nil {
++	if _, err := Compute([]cart.Line{line("toys", "1.00", 1)}); err == nil {
+ 		t.Error("Compute accepted an unknown category")
+ 	}
+ 	if _, err := Rate("toys"); err == nil {
+@@ -48,7 +82,7 @@ func TestUnknownCategory(t *testing.T) {
+ }
+ 
+ func TestRates(t *testing.T) {
+-	for category, want := range map[string]float64{"general": 0.10, "food": 0.05, "book": 0} {
++	for category, want := range map[string]BasisPoints{"general": 1000, "food": 500, "book": 0} {
+ 		got, err := Rate(category)
+ 		if err != nil || got != want {
+ 			t.Errorf("Rate(%s) = %v, %v; want %v", category, got, err, want)

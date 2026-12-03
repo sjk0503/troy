@@ -7,25 +7,31 @@ described here was read from the vendors' documentation in December 2026 and wil
 
 ## The short answer
 
-- Troy cannot show a general token saving yet. The only measurement in this repository is a
-  handoff question asked in three sessions per condition (see "Getting agents to use it" in
-  `ARCHITECTURE.md`): with the session-start hook the sessions used about a third fewer input
-  tokens, 4.3 tool calls instead of 7.7 and 28 seconds instead of 43. When the saved state did not
-  point at the right files, the sessions used 1.8 times the tokens, no better than without Troy.
-  That is one scenario and a small sample.
-- Independent studies of agent memory in 2026 are sobering. On real repository tasks, eleven of
-  twelve pairings of a coding agent with an existing memory system did not beat the same agent
-  with memory switched off [1]. On 8,000 SWE-bench Verified episodes, resolve rates with memory
-  stayed within 0.4 points of no memory, 71.5 to 98.6 percent of the delivered entries were
-  irrelevant, and agents acted on 0.4 to 4.1 percent of them [2].
+- Inside one session Troy saves no tokens. In the handoff benchmark on 0.3 (200 sessions on
+  two models, below) a session that took over half-finished work with Troy cost what a
+  session cost that was handed the same facts in a committed notes file, and 3 to 26 percent
+  more than a session that was given nothing.
+- What it buys is the session after. The sessions that were given nothing all missed a
+  decision the code did not show (0 of 20, against 60 of 60 with Troy, a typed note or a
+  notes file), and reaching the same result took a second session to correct them: 1.3 to
+  1.6 times the tokens of the one session with Troy. On a task the records had nothing to do
+  with, having Troy connected cost too little to measure.
+- That is one constructed scenario in which there was something to hand over. Independent
+  studies of agent memory in 2026 are sobering about how often that is so on real work. On
+  real repository tasks, eleven of twelve pairings of a coding agent with an existing memory
+  system did not beat the same agent with memory switched off [1]. On 8,000 SWE-bench
+  Verified episodes, resolve rates with memory stayed within 0.4 points of no memory, 71.5 to
+  98.6 percent of the delivered entries were irrelevant, and agents acted on 0.4 to 4.1
+  percent of them [2].
 - Where memory tools lose, the causes are specific and avoidable: a fixed block of tool
-  definitions and instructions paid in every request [3], one tool round trip per saved item, raw
-  transcript-like records instead of short verified cards [1], and delivering entries the agent
-  can already see [2].
-- So the honest position is: a memory tool pays for itself only when it is cheap to carry, cheap
-  to write to, and what it delivers is short, current and points at the work. The 0.3 changes
-  are aimed at exactly those things (the measured sizes are below), and Troy now reports its own
-  cost and use so the question can be answered with data from real sessions.
+  definitions and instructions paid in every request [3], one tool round trip per saved item,
+  raw transcript-like records instead of short verified cards [1], and delivering entries the
+  agent can already see [2].
+- So the honest position is: a memory tool pays for itself only when it is cheap to carry,
+  cheap to write to, and what it delivers is short, current and something the code does not
+  already show. The 0.3 changes are aimed at exactly those things (the measured sizes are
+  below), and Troy reports its own cost and use so the question can be answered with data
+  from real sessions.
 
 ## What a memory tool costs
 
@@ -66,7 +72,8 @@ These are estimates from text sizes, not measurements of real sessions, and the 
 the 0.3 row assume that agents do batch their saves. The point is the shape: most of the cost
 is round trips, then the fixed block. The instructions and the definitions loaded up front
 shrank by a fifth (the measured table below); the round trips are where the design can save
-the most, and only use will show whether it does.
+the most. The handoff benchmark below gives a first measured point: its sessions made seven
+or eight Troy calls (one read, then status updates) in a median of three commands.
 
 **Break-even.** Under the same assumptions, and taking one exploration round trip (a file
 read, a search) as a 2,000-token result, the 0.2 design has to spare the agent about 7 to 11
@@ -95,9 +102,83 @@ A tool definition is counted as its name, its description and its input schema, 
 | Tool calls to save three related records | 3, plus calls to link them | 1 | at least 2 fewer round trips |
 | Tool calls to take over a task whose session ended | 2 (refused, then again with takeover) | 1 | 1 fewer round trip |
 
-What is NOT measured: tokens of whole sessions with and without Troy on 0.3. The size of the
-surface is exact; whether agents now batch their saves, and how much exploration the state
-spares them, has to be read from real use (`troy stats`, below).
+### A handoff benchmark on 0.3
+
+`bench/handoff` holds a constructed scenario and everything needed to run it again: a small
+Go project half way through a migration, a decision the earlier session took that the code
+does not show, hidden checks, and the scripts that score what a session left behind and read
+its tokens from its transcript. In December 2026 it was run 200 times, 100 sessions each on
+Claude Sonnet 5.5 and Claude Opus 5.5.
+[The benchmark's README](../bench/handoff/README.md) has the conditions, every number and
+the limits, and the rows are in `bench/handoff/results/`.
+
+A session took over the migration with nothing, with Troy (the earlier session's eleven
+records), with a note the user typed, or with a notes file the earlier session committed. A
+second task had nothing to do with the records. Costs are medians in input-token units,
+priced from the prompt and the output of every request (cache write 1.25, cache read 0.1,
+output 5): once as run, under a client prefix of about 72,300 tokens, and once with the same
+requests moved to a prefix of 20,000 tokens. Ten sessions per cell unless a row says more.
+
+| Session | Sonnet: decision kept | Cost as run | At 20,000 | Opus: decision kept | Cost as run | At 20,000 |
+|---|---|---|---|---|---|---|
+| Handoff with nothing | 0 of 10 | 192,150 | 90,114 | 0 of 10 | 208,572 | 107,391 |
+| Handoff with Troy | 10 of 10 | 197,097 | 98,852 | 10 of 10 | 246,965 | 135,012 |
+| Handoff with a typed note | 10 of 10 | 182,065 | 90,494 | 10 of 10 | 262,011 | 154,753 |
+| Handoff with a committed notes file | 10 of 10 | 197,385 | 97,966 | 10 of 10 | 237,594 | 129,674 |
+| Handoff with nothing, then a session that corrects it | 10 of 10 | 323,839 | 140,698 | 10 of 10 | 367,119 | 177,684 |
+| Unrelated task with nothing (20 sessions) | | 146,532 | 60,578 | | 150,905 | 64,575 |
+| Unrelated task with Troy connected (20 sessions) | | 141,844 | 58,123 | | 152,501 | 66,172 |
+
+What it shows:
+
+- **No saving inside a session.** A session with Troy cost 3 to 10 percent more than one
+  with nothing on Sonnet (not a difference ten sessions can establish) and 18 to 26 percent
+  more on Opus. Most of that is the work the decision asks for, not Troy: Opus sessions that
+  got the decision from a note or a file cost 14 to 44 percent more than sessions without it.
+- **The saving is the session that is not needed.** Without the decision every session
+  finished the migration with the wrong tax rule. Corrected by a second session that was
+  told exactly what was wrong, that path cost 1.3 to 1.6 times one session with Troy; put
+  the other way, Troy came to 0.61 to 0.76 of it.
+- **A notes file does the same.** Troy cost 1.00 to 1.04 of the session with the committed
+  file, a difference these samples cannot tell from none. Writing is where they differ: the
+  eleven records took about 1,790 tokens of arguments, the notes file about 270. With that
+  counted, the handoff through Troy cost 4 to 10 percent more than through the file. What
+  Troy adds is not tokens: nobody has to remember to write the file, the records carry
+  status, links and who holds what, and a person can read them in the app.
+- **Carrying it is cheap.** Troy's block made every prompt 2,404 tokens longer, which the
+  price model puts at about 4,000 units in a session of five requests. On the unrelated task
+  the measured difference was smaller than that and smaller than the spread between
+  sessions (0.96 to 1.02 of the cost without Troy). No such session read a record.
+- **Troy's own share of a handoff session** was about 5,300 to 5,500 tokens: the block, one
+  read of eight records (about 2,360 tokens) and six or seven status updates of about 85 to
+  105 tokens each.
+
+On these numbers alone, Troy pays for itself when one session in about 30 under the large
+prefix, or one in about 12 under the small one, would otherwise have needed a correction
+that a record prevents. That is arithmetic on one scenario, not a measurement of how often
+it happens.
+
+What it does not show. The scenario was built so that there is something to hand over, and
+the records, the note and the file were written for it: complete, correct and short. Whether
+sessions leave records of that quality on their own, how often real work has a decision the
+code does not show, and what happens in a large project are not measured. Troy was presented
+in the prompt and called through a shell bridge, not over a client's own MCP connection, and
+the correction was the cheapest one possible. Eight Opus sessions were replaced after the
+harness broke their bridge. The benchmark's README lists every limit.
+
+### An earlier measurement on 0.2
+
+Before 0.3 the only measurement was a handoff question asked in three sessions per condition
+(see "Getting agents to use it" in `ARCHITECTURE.md`): with the session-start hook the
+sessions used about a third fewer input tokens, 4.3 tool calls instead of 7.7 and 28 seconds
+instead of 43. When the saved state did not point at the right files, the sessions used 1.8
+times the tokens, no better than without Troy. Those sessions answered a question about the
+handoff, so that measurement says what the state spares in reading, and the benchmark above
+says what it spares in redoing.
+
+What is still not measured: sessions of a real client over its own MCP connection, a large
+project, and records that the sessions wrote themselves. `troy stats` (below) shows the
+last of these for your own use.
 
 ## What other tools and studies show
 

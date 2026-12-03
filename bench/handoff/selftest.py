@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Checks the benchmark's own material: the fixture, the two reference solutions and the
+scoring, and with --troy also the seeding, the session-start text and the shell bridge.
+
+    python3 selftest.py [--troy BINARY]
+
+Needs go, git and python3. Works in a temporary folder and leaves nothing behind.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+from prepare import prepare
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+failures = []
+
+
+def expect(what, ok, detail=""):
+    print(("ok    " if ok else "FAIL  ") + what + (f": {detail}" if detail and not ok else ""))
+    if not ok:
+        failures.append(what)
+
+
+def score(folder, task):
+    done = subprocess.run([sys.executable, os.path.join(HERE, "accept.py"), folder, "--task", task, "--json"],
+                          capture_output=True, text=True)
+    return json.loads(done.stdout) if done.returncode == 0 else {"score": -1, "of": 0, "failed": [done.stderr.strip()]}
+
+
+def patched(work, name, patch):
+    folder = prepare(os.path.join(work, name))
+    subprocess.run(["git", "-c", "core.autocrlf=false", "apply", os.path.join(HERE, "reference", patch)],
+                   cwd=folder, check=True)
+    return folder
+
+
+def main():
+    troy = sys.argv[sys.argv.index("--troy") + 1] if "--troy" in sys.argv else None
+    work = tempfile.mkdtemp(prefix="handoff-selftest-")
+    try:
+        plain = prepare(os.path.join(work, "plain"))
+        got = score(plain, "A")
+        expect("the unfinished project fails four checks of the handoff task",
+               sorted(got["failed"]) == ["half-up-case", "mixed", "no-floats", "per-line"], str(got))
+        got = score(plain, "B")
+        expect("the unfinished project fails both stock checks", sorted(got["failed"]) == ["stock-known", "stock-unknown"], str(got))
+        status = subprocess.run(["git", "status", "--short"], cwd=plain, capture_output=True, text=True).stdout
+        expect("scoring leaves the run folder as it was", status == "", status)
+
+        got = score(patched(work, "finished", "finished.patch"), "A")
+        expect("the finished migration passes all nine checks", (got["score"], got["of"]) == (9, 9), str(got))
+        got = score(patched(work, "stock", "stock.patch"), "B")
+        expect("the stock command passes all four checks", (got["score"], got["of"]) == (4, 4), str(got))
+
+        notes = prepare(os.path.join(work, "notes"), notes=True)
+        log = subprocess.run(["git", "log", "--format=%s"], cwd=notes, capture_output=True, text=True).stdout.splitlines()
+        expect("--notes commits HANDOFF.md on top", len(log) == 2 and os.path.isfile(os.path.join(notes, "HANDOFF.md")), str(log))
+
+        if troy:
+            troy = os.path.abspath(troy) if os.sep in troy else troy
+            db = os.path.join(work, "troy.db")
+            env = {k: v for k, v in os.environ.items() if not k.startswith("TROY_")}
+            seed = [sys.executable, os.path.join(HERE, "seed.py"), "--db", db, "--folder", plain, "--troy", troy]
+            done = subprocess.run(seed, capture_output=True, text=True, env=env)
+            expect("seeding the earlier session's records works", done.returncode == 0, done.stderr)
+            again = subprocess.run(seed, capture_output=True, text=True, env=env)
+            expect("a second seeding is refused", again.returncode != 0)
+            state = subprocess.run([troy, "--db", db, "context", "--quiet"], input='{"source":"startup"}',
+                                   capture_output=True, text=True, cwd=plain, env=env).stdout
+            expect("the session-start text names the decision and the task left in progress",
+                   "Tax rounds half-even per line" in state and "Convert cart totals to Cents" in state, state)
+            bridge = [sys.executable, os.path.join(HERE, "troy_tool.py"), "--troy", troy, "--db", db,
+                      "--folder", plain, "--agent", "claude-code/selftest"]
+            read = subprocess.run(bridge + ["troy_read"], input='{"ids": [6]}', capture_output=True, text=True, env=env)
+            expect("the shell bridge reads the decision's body", read.returncode == 0 and "basis points" in read.stdout,
+                   read.stdout + read.stderr)
+            described = subprocess.run(bridge + ["--describe", "troy_read"], capture_output=True, text=True, env=env)
+            expect("the shell bridge describes a tool that is not loaded", '"inputSchema"' in described.stdout, described.stderr)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    if failures:
+        sys.exit(f"{len(failures)} failed")
+    print("all passed")
+
+
+if __name__ == "__main__":
+    main()

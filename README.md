@@ -325,11 +325,11 @@ Troy keeps a small log of how agents use it, so you can judge whether it earns i
 
 ## Does it save tokens?
 
-Troy cannot say yet, and does not claim it.
+Not inside one session. It saves the session after, when something was decided that the code does not show, and a notes file kept with care does the same.
 
-- Every session pays for Troy's instructions, its tool definitions and the session-start text. Those sizes are measured and listed in [docs/RESEARCH.md](docs/RESEARCH.md), and `troy stats` shows them for your build.
-- The one measurement there is a handoff question asked in three sessions per condition: with the session-start hook, sessions used about a third fewer input tokens and 4.3 tool calls instead of 7.7. When the saved state did not point at the right files, they used 1.8 times the input tokens, no better than without Troy. That is one scenario and a small sample.
-- Independent studies from 2026 found that most memory systems for coding agents did not beat running without memory. 0.3 is built around the reasons they give: a small fixed block, few round trips, short records.
+- **Measured on 0.3** with 200 sessions on two models ([bench/handoff](bench/handoff/README.md)). A session that took over half-finished work with Troy cost what a session cost that was handed the same facts in a committed notes file, and 3 to 26 percent more than a session given nothing. The sessions given nothing all got the result wrong: 0 of 20 kept a decision the code did not show, against 60 of 60 with Troy, a typed note or a notes file. Counting the session that then had to correct them, the path without memory cost 1.3 to 1.6 times the one session with Troy.
+- **On work the records had nothing to do with**, having Troy connected cost too little to measure: 0.96 to 1.02 of the cost without it. Troy's instructions, tool definitions and session-start text were about 2,400 tokens in each request. The sizes are in [docs/RESEARCH.md](docs/RESEARCH.md), and `troy stats` shows them for your build.
+- **What that does not show.** It is one constructed scenario, with records written for it. Independent studies from 2026 found that most memory systems for coding agents did not beat running without memory on real repository tasks. 0.3 is built around the reasons they give: a small fixed block, few round trips, short records.
 - `troy stats` and Insights show whether what Troy shows and stores is used on your machine. That is the number to look at.
 
 ## Coming from 0.2 (the Swift app)

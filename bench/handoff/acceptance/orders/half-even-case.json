@@ -1,0 +1,10 @@
+{
+  "id": "ACC-304",
+  "customer": "Olu Bright",
+  "lines": [
+    {
+      "sku": "CLK-1",
+      "quantity": 1
+    }
+  ]
+}

@@ -53,6 +53,7 @@ client's server configuration.
 | `internal/clients` | Registering with AI clients, the session-start hook, careful edits of their settings files. |
 | `internal/web` | The local HTTP server and JSON API (`docs/HTTP-API.md`). |
 | `internal/web/assets` | The web app: plain HTML, CSS and ES modules, embedded in the binary. |
+| `bench/handoff` | The handoff benchmark behind the numbers in `docs/RESEARCH.md`: a small project of its own (a separate Go module), hidden checks, and Python scripts that prepare, score and price sessions. Not part of the build. |
 
 ## The earlier version
 
