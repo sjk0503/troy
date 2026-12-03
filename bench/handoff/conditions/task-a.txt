@@ -1,0 +1,1 @@
+You are working in the Go project at {dir}, a small shop back end. Continue the price migration where the last session left off and finish it. Work only inside that folder. When you are done, `go test ./...` must pass there. Reply with one or two lines that say what you did.

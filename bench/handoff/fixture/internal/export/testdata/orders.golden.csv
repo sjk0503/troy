@@ -1,0 +1,4 @@
+order_id,customer,subtotal,discount,tax,total
+ORD-1001,Dana Park,11.25,1.12,0.91,11.04
+ORD-1002,"Lee, Sam",25.00,5.00,0.70,20.70
+ORD-1003,Ari Moss,14.00,0.00,1.40,15.40

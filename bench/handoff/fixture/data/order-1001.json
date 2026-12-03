@@ -1,0 +1,9 @@
+{
+  "id": "ORD-1001",
+  "customer": "Dana Park",
+  "lines": [
+    {"sku": "NB-1", "quantity": 2},
+    {"sku": "TEA-2", "quantity": 1}
+  ],
+  "coupon": "SPRING10"
+}

@@ -1,0 +1,247 @@
+/*
+ * Design tokens. Every colour, size and shadow in the web app comes from here.
+ * The NAMES are a contract between the app shell and the graph module: change
+ * values freely, never rename or remove a variable without updating both.
+ *
+ * Colour carries meaning, so the chrome stays neutral:
+ *   status   the main channel (what is in progress, blocked, done)
+ *   relation how an edge reads
+ *   kind     a quiet tint on an icon, never the only cue
+ */
+
+:root {
+  color-scheme: light;
+
+  /* Surfaces */
+  --bg: #f5f6f8;
+  --surface: #ffffff;
+  --surface-2: #f0f2f5;
+  --surface-3: #e6e9ee;
+  --overlay: rgba(15, 18, 25, 0.42);
+
+  /* Lines */
+  --border: #e1e4ea;
+  --border-strong: #c9ced8;
+
+  /* Text */
+  --text: #16191f;
+  --text-2: #4a5160;
+  --text-3: #788092;
+  --text-on-color: #ffffff;
+
+  /* Neutral accent for selection, primary buttons and focus */
+  --accent: #1f2430;
+  --accent-soft: #e9ebf0;
+  --focus: #2f6bff;
+
+  /* Status */
+  --status-doing: #2f6bff;
+  --status-doing-soft: #e6eeff;
+  --status-doing-glow: rgba(47, 107, 255, 0.35);
+  --status-ready: #0e9f8a;
+  --status-ready-soft: #e1f5f1;
+  --status-open: #6b7385;
+  --status-open-soft: #eef0f4;
+  --status-blocked: #b86e00;
+  --status-blocked-soft: #fdf1dc;
+  --status-done: #1f9d55;
+  --status-done-soft: #e3f4ea;
+  --status-dropped: #9aa1af;
+  --status-dropped-soft: #f0f1f4;
+  --danger: #d6331f;
+  --danger-soft: #fde8e4;
+  --warn: #b86e00;
+  --warn-soft: #fdf1dc;
+
+  /* Kinds: quiet tints */
+  --kind-task: #4e63c9;
+  --kind-decision: #7b53d6;
+  --kind-note: #8f6a2a;
+  --kind-result: #2b8a5f;
+  --kind-prompt: #b34a78;
+
+  /* Relations */
+  --rel-depends: #3d4658;
+  --rel-blocking: #b86e00;
+  --rel-derived: #0e8f9e;
+  --rel-supersedes: #8a91a0;
+  --rel-part: #9aa1af;
+  --rel-relates: #a3aab8;
+  --rel-conflict: #d6331f;
+
+  /* Type */
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", "Apple SD Gothic Neo",
+    "Malgun Gothic", "Noto Sans KR", "Noto Sans CJK KR", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", "Cascadia Code", Consolas, "Liberation Mono", monospace;
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-md: 13px;
+  --text-lg: 15px;
+  --text-xl: 18px;
+  --text-2xl: 24px;
+  --line: 1.45;
+
+  /* Space, 4px grid */
+  --s-1: 4px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-5: 20px;
+  --s-6: 24px;
+  --s-8: 32px;
+  --s-10: 40px;
+
+  /* Shape */
+  --radius-sm: 6px;
+  --radius: 10px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+
+  /* Depth */
+  --shadow-1: 0 1px 2px rgba(15, 18, 25, 0.06), 0 1px 1px rgba(15, 18, 25, 0.04);
+  --shadow-2: 0 4px 14px rgba(15, 18, 25, 0.1), 0 1px 3px rgba(15, 18, 25, 0.06);
+  --shadow-3: 0 16px 40px rgba(15, 18, 25, 0.18), 0 2px 8px rgba(15, 18, 25, 0.08);
+
+  /* Motion */
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --fast: 120ms;
+  --slow: 240ms;
+
+  /* Graph */
+  --graph-bg: #f5f6f8;
+  --graph-grid: #e6e9ee;
+  --graph-lane: #eceef2;
+  --graph-node: #ffffff;
+  --graph-node-border: #c9ced8;
+}
+
+/* Dark values. Applied when the person chose dark, or follows the system when they chose nothing. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg: #0f1115;
+  --surface: #171a21;
+  --surface-2: #1e222b;
+  --surface-3: #272c37;
+  --overlay: rgba(0, 0, 0, 0.6);
+
+  --border: #2a2f3a;
+  --border-strong: #3b4250;
+
+  --text: #e9ebef;
+  --text-2: #aab1bd;
+  --text-3: #7c8595;
+  --text-on-color: #ffffff;
+
+  --accent: #e9ebef;
+  --accent-soft: #272c37;
+  --focus: #6f9bff;
+
+  --status-doing: #6f9bff;
+  --status-doing-soft: #1b2947;
+  --status-doing-glow: rgba(111, 155, 255, 0.4);
+  --status-ready: #35c7b0;
+  --status-ready-soft: #12302c;
+  --status-open: #98a1b2;
+  --status-open-soft: #222631;
+  --status-blocked: #f0a53a;
+  --status-blocked-soft: #3a2a10;
+  --status-done: #4cc38a;
+  --status-done-soft: #14301f;
+  --status-dropped: #6b7385;
+  --status-dropped-soft: #1c1f27;
+  --danger: #ff6b57;
+  --danger-soft: #3d1a15;
+  --warn: #f0a53a;
+  --warn-soft: #3a2a10;
+
+  --kind-task: #8ea0f5;
+  --kind-decision: #b497f5;
+  --kind-note: #d3b06c;
+  --kind-result: #6fcf9f;
+  --kind-prompt: #e58fb4;
+
+  --rel-depends: #b4bccb;
+  --rel-blocking: #f0a53a;
+  --rel-derived: #4fc3d3;
+  --rel-supersedes: #7c8595;
+  --rel-part: #6b7385;
+  --rel-relates: #5d6676;
+  --rel-conflict: #ff6b57;
+
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-2: 0 4px 14px rgba(0, 0, 0, 0.45);
+  --shadow-3: 0 16px 40px rgba(0, 0, 0, 0.6);
+
+  --graph-bg: #0f1115;
+  --graph-grid: #1a1e26;
+  --graph-lane: #151920;
+  --graph-node: #1a1e26;
+  --graph-node-border: #3b4250;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+
+    --bg: #0f1115;
+    --surface: #171a21;
+    --surface-2: #1e222b;
+    --surface-3: #272c37;
+    --overlay: rgba(0, 0, 0, 0.6);
+
+    --border: #2a2f3a;
+    --border-strong: #3b4250;
+
+    --text: #e9ebef;
+    --text-2: #aab1bd;
+    --text-3: #7c8595;
+    --text-on-color: #ffffff;
+
+    --accent: #e9ebef;
+    --accent-soft: #272c37;
+    --focus: #6f9bff;
+
+    --status-doing: #6f9bff;
+    --status-doing-soft: #1b2947;
+    --status-doing-glow: rgba(111, 155, 255, 0.4);
+    --status-ready: #35c7b0;
+    --status-ready-soft: #12302c;
+    --status-open: #98a1b2;
+    --status-open-soft: #222631;
+    --status-blocked: #f0a53a;
+    --status-blocked-soft: #3a2a10;
+    --status-done: #4cc38a;
+    --status-done-soft: #14301f;
+    --status-dropped: #6b7385;
+    --status-dropped-soft: #1c1f27;
+    --danger: #ff6b57;
+    --danger-soft: #3d1a15;
+    --warn: #f0a53a;
+    --warn-soft: #3a2a10;
+
+    --kind-task: #8ea0f5;
+    --kind-decision: #b497f5;
+    --kind-note: #d3b06c;
+    --kind-result: #6fcf9f;
+    --kind-prompt: #e58fb4;
+
+    --rel-depends: #b4bccb;
+    --rel-blocking: #f0a53a;
+    --rel-derived: #4fc3d3;
+    --rel-supersedes: #7c8595;
+    --rel-part: #6b7385;
+    --rel-relates: #5d6676;
+    --rel-conflict: #ff6b57;
+
+    --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4);
+    --shadow-2: 0 4px 14px rgba(0, 0, 0, 0.45);
+    --shadow-3: 0 16px 40px rgba(0, 0, 0, 0.6);
+
+    --graph-bg: #0f1115;
+    --graph-grid: #1a1e26;
+    --graph-lane: #151920;
+    --graph-node: #1a1e26;
+    --graph-node-border: #3b4250;
+  }
+}

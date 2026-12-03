@@ -1,61 +1,37 @@
-# Troy: build, test, package and install.
-PREFIX_APP ?= /Applications
+# Troy: build, test, package and install. Needs Go and nothing else.
+# On Windows without make: go build -o build\troy.exe .\cmd\troy, then Scripts\install.ps1.
 PREFIX_BIN ?= $(HOME)/.local/bin
-APP_NAME   := Troy.app
-BUILD_APP  := build/$(APP_NAME)
 
-.PHONY: build test smoke app run install uninstall clean icon screenshots
+.PHONY: build test smoke install uninstall dist ui clean
 
 build:
-	swift build -c release
+	go build -trimpath -o build/troy ./cmd/troy
 
 test:
-	swift test
+	go vet ./...
+	go test ./...
+	node --test "internal/web/jstest/**/*.test.mjs"
 
 # Drives the built MCP server over real pipes, in both protocol generations.
-smoke:
-	swift build --product troy
-	python3 Scripts/smoke-mcp.py .build/debug/troy
+smoke: build
+	python3 Scripts/smoke-mcp.py build/troy
 
-app:
-	Scripts/build-app.sh
-
-run: app
-	open "$(BUILD_APP)"
-
-# Copies the app and links the command line tool to the helper inside it.
-install: app
-	@set -e; \
-	mkdir -p "$(PREFIX_APP)" "$(PREFIX_BIN)"; \
-	rm -rf "$(PREFIX_APP)/$(APP_NAME)"; \
-	ditto "$(BUILD_APP)" "$(PREFIX_APP)/$(APP_NAME)"; \
-	ln -sfn "$(PREFIX_APP)/$(APP_NAME)/Contents/Helpers/troy" "$(PREFIX_BIN)/troy"; \
-	echo ""; \
-	echo "Installed $(PREFIX_APP)/$(APP_NAME)"; \
-	echo "Linked    $(PREFIX_BIN)/troy"; \
-	echo ""; \
-	echo "Next: run 'troy connect' to set up your AI client (Claude Code, Codex, ...)."; \
-	case ":$$PATH:" in \
-	  *":$(PREFIX_BIN):"*) ;; \
-	  *) echo ""; \
-	     echo "Warning: $(PREFIX_BIN) is not on your PATH."; \
-	     echo "Add it, for example: export PATH=\"$(PREFIX_BIN):\$$PATH\"" ;; \
-	esac
+# Copies the command to $(PREFIX_BIN) and adds a launcher that opens the app.
+install: build
+	PREFIX_BIN="$(PREFIX_BIN)" Scripts/install.sh build/troy
 
 # Removes exactly what install created. Never touches the database.
 uninstall:
-	@set -e; \
-	if [ -L "$(PREFIX_BIN)/troy" ]; then rm "$(PREFIX_BIN)/troy"; echo "Removed $(PREFIX_BIN)/troy"; fi; \
-	if [ -d "$(PREFIX_APP)/$(APP_NAME)" ]; then rm -rf "$(PREFIX_APP)/$(APP_NAME)"; echo "Removed $(PREFIX_APP)/$(APP_NAME)"; fi; \
-	echo "Your data (~/Library/Application Support/Troy) was not touched."
+	PREFIX_BIN="$(PREFIX_BIN)" Scripts/install.sh --uninstall
+
+# Every supported system, one archive each, into dist/.
+dist:
+	Scripts/dist.sh
+
+# The app on a scratch database with the example project, without touching your own data.
+ui: build
+	build/troy --db build/scratch.db demo
+	build/troy --db build/scratch.db ui
 
 clean:
-	rm -rf build .build
-
-icon:
-	swift Scripts/make-icon.swift Resources/Troy.icns Resources/AppIcon-1024.png
-
-# Regenerates docs/images from real windows. Needs Screen Recording permission for this terminal.
-screenshots:
-	swift build
-	python3 Scripts/screenshots.py
+	rm -rf build dist

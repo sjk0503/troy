@@ -1,0 +1,35 @@
+{
+  "id": "ACC-306",
+  "customer": "Kofi Varga",
+  "lines": [
+    {
+      "sku": "NB-1",
+      "quantity": 1
+    },
+    {
+      "sku": "CLIP-1",
+      "quantity": 1
+    },
+    {
+      "sku": "BAND-1",
+      "quantity": 1
+    },
+    {
+      "sku": "CHOC-1",
+      "quantity": 1
+    },
+    {
+      "sku": "TEA-2",
+      "quantity": 1
+    },
+    {
+      "sku": "BK-12",
+      "quantity": 1
+    },
+    {
+      "sku": "LAMP-2",
+      "quantity": 1
+    }
+  ],
+  "coupon": "SPRING10"
+}

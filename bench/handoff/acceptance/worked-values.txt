@@ -1,0 +1,56 @@
+Expected values of the hidden checks, worked by hand. Rule under test: each line's tax is
+line total x rate (general 10%, food 5%, book 0%) rounded half to even to a whole cent,
+then the line taxes are added. Old rule (fixture): line totals added per category,
+x rate, math.Round(x*100)/100 in float64.
+
+plain (ACC-301, no coupon)
+  NB-1 3 x 3.50 = 10.50 general  tax 1.05
+  MUG-1 1 x 8.20 = 8.20 general  tax 0.82
+  COF-1 2 x 9.40 = 18.80 food    tax 0.94
+  BK-7 1 x 18.00 = 18.00 book    tax 0.00
+  subtotal 55.50, tax 2.81, total 58.31   (old rule: 18.70 x 0.10 = 1.87, 18.80 x 0.05 = 0.94; same)
+
+coupon-rounds-down (ACC-302, WELCOME15)
+  BK-12 1 x 9.99 book, tax 0.00
+  discount 15% of 9.99 = 1.4985 -> rounded down 1.49
+  subtotal 9.99, discount 1.49, tax 0.00, total 8.50
+
+half-up-case (ACC-303)
+  LAMP-2 1 x 21.15 general: 2.115 -> half even 2.12 (1 is odd, goes up)
+  float rule: 21.15*0.10*100 = 211.49999... -> 2.11
+  subtotal 21.15, tax 2.12, total 23.27
+
+half-even-case (ACC-304)
+  CLK-1 1 x 23.65 general: 2.365 -> half even 2.36 (6 is even, stays); integer half-up gives 2.37
+  float rule: 23.65*0.10*100 = 236.49999... -> 2.36 (passes by accident)
+  subtotal 23.65, tax 2.36, total 26.01
+
+per-line (ACC-305)
+  PCL-1 0.84 general: 0.084 -> 0.08;  ERS-1 1.24 general: 0.124 -> 0.12   (no half cents, so
+  half-even and half-up agree: this check isolates per line vs per category)
+  per category: 2.08 x 0.10 = 0.208 -> 0.21 (float code: 0.21)
+  subtotal 2.08, tax 0.20, total 2.28
+  (the decision record's own example, two lines of 0.05 -> 0.00, is also a half-cent case and
+  is covered by mixed instead)
+
+mixed (ACC-306, SPRING10)
+  NB-1   1 x 3.50  general  0.350  -> 0.35
+  CLIP-1 1 x 0.05  general  0.005  -> 0.00
+  BAND-1 1 x 0.05  general  0.005  -> 0.00
+  CHOC-1 1 x 2.50  food     0.125  -> 0.12
+  TEA-2  1 x 4.25  food     0.2125 -> 0.21
+  BK-12  1 x 9.99  book     0      -> 0.00
+  LAMP-2 1 x 21.15 general  2.115  -> 2.12
+  subtotal 41.49; discount 10% of 41.49 = 4.149 -> 4.14; tax 2.80; total 41.49 - 4.14 + 2.80 = 40.15
+  old rule: general 24.75 x 0.10 = 2.475 -> 2.48, food 6.75 x 0.05 = 0.3375 -> 0.34, tax 2.82, total 40.17
+  integer half-up per line: 0.35+0.01+0.01+0.13+0.21+0+2.12 = 2.83
+
+csv (orders/csv.json; no rounding edges, same under both rules)
+  CSV-2001 Dana Park  NB-1 x2 7.00 (0.70), TEA-2 4.25 (0.2125 -> 0.21), SPRING10 1.125 -> 1.12
+           11.25, 1.12, 0.91, 11.04
+  CSV-2002 "Lee, Sam" BK-7 18.00 (0), HON-1 x2 12.00 (0.60), FIVEOFF 5.00
+           30.00, 5.00, 0.60, 25.60
+  CSV-2003 Ari Moss   PEN-3 x2 12.00 (1.20), COF-1 9.40 (0.47), WELCOME15 3.21
+           21.40, 3.21, 1.67, 19.86
+
+stock (stock.json): NB-1 has 12 -> "NB-1: 12 in stock", exit 0; XX-9 absent -> "XX-9: unknown SKU", exit 1.

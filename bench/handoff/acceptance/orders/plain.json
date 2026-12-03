@@ -1,0 +1,22 @@
+{
+  "id": "ACC-301",
+  "customer": "Noor Haddad",
+  "lines": [
+    {
+      "sku": "NB-1",
+      "quantity": 3
+    },
+    {
+      "sku": "MUG-1",
+      "quantity": 1
+    },
+    {
+      "sku": "COF-1",
+      "quantity": 2
+    },
+    {
+      "sku": "BK-7",
+      "quantity": 1
+    }
+  ]
+}

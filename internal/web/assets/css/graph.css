@@ -1,0 +1,1935 @@
+/*
+ * The graph module (js/graph). Everything is scoped under .tg and takes its colours, sizes
+ * and shadows from tokens.css.
+ *
+ * Status is the colour channel. In progress is the only blue and the only thing that moves.
+ * Kind is an icon with a quiet tint. Every relation has one stroke style, here and in the legend.
+ */
+
+.tg {
+  container: tg / inline-size;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--graph-bg);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: var(--text-md);
+  line-height: var(--line);
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.tg *,
+.tg *::before,
+.tg *::after {
+  box-sizing: border-box;
+}
+
+.tg [hidden] {
+  display: none !important;
+}
+
+.tg-icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+
+/* ---- Toolbar ---------------------------------------------------------------------------- */
+
+.tg-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px var(--s-2);
+  padding: var(--s-2) var(--s-3);
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.tg-toolbar-space {
+  flex: 1 1 8px;
+}
+
+.tg button {
+  font: inherit;
+  color: inherit;
+  margin: 0;
+}
+
+.tg button:focus-visible,
+.tg-viewport:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.tg-btn,
+.tg-seg-btn,
+.tg-icon-btn,
+.tg-zoom-level {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: var(--text-sm);
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--fast), border-color var(--fast), color var(--fast);
+}
+
+.tg-btn:hover,
+.tg-icon-btn:hover,
+.tg-zoom-level:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.tg-btn:disabled {
+  cursor: default;
+  color: var(--text-3);
+  background: var(--surface-2);
+  border-color: var(--border);
+}
+
+.tg-seg {
+  display: inline-flex;
+  padding: 2px;
+  border: 1px solid var(--border-strong);
+  border-radius: calc(var(--radius-sm) + 2px);
+  background: var(--surface-2);
+}
+
+.tg-seg-btn {
+  height: 26px;
+  border: 0;
+  background: transparent;
+  border-radius: var(--radius-sm);
+}
+
+.tg-seg-btn:hover {
+  color: var(--text);
+}
+
+.tg-seg-btn[aria-pressed='true'] {
+  background: var(--accent);
+  color: var(--bg);
+}
+
+/* The way to the work in progress carries the one blue of the product. */
+.tg-btn--doing {
+  border-color: var(--status-doing);
+  background: var(--status-doing-soft);
+  color: var(--status-doing);
+  font-weight: 650;
+}
+
+.tg-btn--doing:hover {
+  background: var(--status-doing-soft);
+  color: var(--status-doing);
+  box-shadow: 0 0 0 3px var(--status-doing-glow);
+}
+
+.tg-btn--doing.is-idle {
+  border-color: var(--border);
+  background: var(--surface-2);
+  color: var(--text-3);
+  font-weight: 500;
+  box-shadow: none;
+}
+
+.tg-pulse-dot {
+  position: relative;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.tg-pulse-dot::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  opacity: 0;
+  animation: tg-ping 2.2s ease-out infinite;
+}
+
+.tg-btn--doing.is-idle .tg-pulse-dot::after {
+  animation: none;
+}
+
+/* Claimed work whose session ended: a second count, plain grey, so it never reads as live. */
+.tg-btn--stopped {
+  border-color: var(--border);
+  background: transparent;
+  color: var(--text-2);
+  font-weight: 550;
+}
+
+.tg-btn--stopped .tg-icon {
+  color: var(--text-3);
+}
+
+/* Folded groups: a dashed outline while hidden, solid once opened. */
+.tg-fold {
+  border-style: dashed;
+  color: var(--text-2);
+  font-weight: 500;
+}
+
+.tg-fold.is-on {
+  border-style: solid;
+  border-color: var(--text-3);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.tg-summary {
+  color: var(--text-3);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+
+.tg-zoom {
+  display: inline-flex;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.tg-zoom .tg-icon-btn,
+.tg-zoom .tg-zoom-level {
+  height: 28px;
+  border: 0;
+  border-radius: 0;
+  padding: 0 8px;
+}
+
+.tg-zoom > * + * {
+  border-left: 1px solid var(--border) !important;
+}
+
+.tg-zoom-level {
+  min-width: 50px;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+/* ---- Stage ------------------------------------------------------------------------------ */
+
+.tg-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.tg-viewport {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+  background-color: var(--graph-bg);
+}
+
+.tg-viewport:focus-visible {
+  outline-offset: -2px;
+}
+
+.tg-viewport.is-panning {
+  cursor: grabbing;
+}
+
+.tg-world {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+}
+
+.tg-layer {
+  position: absolute;
+  left: 0;
+  top: 0;
+}
+
+.tg-edges {
+  overflow: visible;
+  pointer-events: none;
+}
+
+.tg-labels {
+  pointer-events: none;
+}
+
+/* ---- Lanes, boxes, captions ------------------------------------------------------------- */
+
+.tg-lane {
+  position: absolute;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--graph-lane);
+}
+
+.tg-lane--shared,
+.tg-lane--shelf {
+  border-style: dashed;
+  border-color: var(--border-strong);
+  background: transparent;
+}
+
+.tg-lane.is-plain,
+.tg-group.is-plain {
+  border-color: transparent;
+  background: transparent;
+}
+
+.tg-group {
+  position: absolute;
+  border: 1px solid var(--border-strong);
+  border-radius: calc(var(--radius) + 6px);
+  background: color-mix(in srgb, var(--surface) 62%, transparent);
+}
+
+.tg-group--d2,
+.tg-group--d3 {
+  background: color-mix(in srgb, var(--surface-2) 70%, transparent);
+}
+
+.tg-lane-label {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  padding: 0 8px 0 4px;
+}
+
+.tg-lane-title {
+  font-size: var(--text-md);
+  font-weight: 650;
+  color: var(--text-2);
+}
+
+.tg-lane-sub {
+  font-size: var(--text-xs);
+  line-height: 1.35;
+  color: var(--text-3);
+  word-break: keep-all;
+}
+
+.tg-annex-rule {
+  position: absolute;
+  height: 0;
+  border-top: 1px dashed var(--border-strong);
+}
+
+.tg-annex-label {
+  position: absolute;
+  left: 6px;
+  top: -9px;
+  padding: 0 6px;
+  background: var(--graph-lane);
+  color: var(--text-3);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.tg-group .tg-annex-label {
+  background: var(--surface);
+}
+
+.tg-zone {
+  position: absolute;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--surface-2) 55%, transparent);
+}
+
+.tg-zone--conflicts {
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger-soft) 60%, transparent);
+}
+
+.tg-caption {
+  position: absolute;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 4px 2px 0;
+  white-space: nowrap;
+  color: var(--text-2);
+}
+
+.tg-caption--center {
+  justify-content: center;
+}
+
+.tg-caption .tg-icon {
+  align-self: center;
+  width: 13px;
+  height: 13px;
+}
+
+.tg-caption-title {
+  font-size: var(--text-md);
+  font-weight: 700;
+  color: var(--text);
+}
+
+.tg-caption-count {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.tg-caption-hint {
+  font-size: var(--text-xs);
+  color: var(--text-3);
+}
+
+.tg-caption--needs .tg-caption-title,
+.tg-caption--unblocks .tg-caption-title {
+  color: var(--rel-depends);
+}
+
+.tg-caption--cameFrom .tg-caption-title,
+.tg-caption--ledTo .tg-caption-title {
+  color: var(--rel-derived);
+}
+
+.tg-caption--conflicts,
+.tg-caption--conflicts .tg-caption-title {
+  color: var(--danger);
+}
+
+.tg-more {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-2);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.tg-more:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+/*
+ * The line under a neighbour: what else joins it to the centre, and its link's note. It wraps
+ * inside the card's width to the lines the layout made room for (one or two, set as
+ * --tg-note-lines) and ends in an ellipsis after that. A long path breaks where it must.
+ */
+.tg-link-note {
+  position: absolute;
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: var(--tg-note-lines, 1);
+  line-clamp: var(--tg-note-lines, 1);
+  padding: 1px 4px 0 12px;
+  font-size: var(--text-xs);
+  line-height: 16px;
+  color: var(--text-3);
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+.tg-also {
+  margin-right: 6px;
+  color: var(--text-2);
+  font-weight: 600;
+}
+
+.tg-also--alert {
+  color: var(--danger);
+}
+
+.tg-also .tg-icon {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  margin-right: 3px;
+  vertical-align: -1.5px;
+}
+
+.tg-link-note::before {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: 3px;
+  width: 5px;
+  height: 7px;
+  border-left: 1px solid var(--border-strong);
+  border-bottom: 1px solid var(--border-strong);
+}
+
+/* ---- Cards ------------------------------------------------------------------------------ */
+
+.tg-node {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 8px 10px 7px;
+  border: 1px solid var(--graph-node-border);
+  border-radius: var(--radius);
+  background: var(--graph-node);
+  box-shadow: var(--shadow-1);
+  color: var(--text);
+  cursor: pointer;
+  transition:
+    transform var(--slow) var(--ease),
+    opacity var(--slow) var(--ease),
+    width var(--slow) var(--ease),
+    height var(--slow) var(--ease),
+    box-shadow var(--fast),
+    border-color var(--fast);
+}
+
+.tg-still .tg-node,
+.tg-viewport.is-panning .tg-node {
+  transition: none;
+}
+
+.tg-node.is-entering {
+  opacity: 0;
+}
+
+.tg-node:hover {
+  box-shadow: var(--shadow-2);
+  z-index: 3;
+}
+
+.tg-node-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-height: 0;
+}
+
+.tg-kind {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  background: color-mix(in srgb, currentColor 13%, transparent);
+}
+
+.tg-kind--task {
+  color: var(--kind-task);
+}
+
+.tg-kind--decision {
+  color: var(--kind-decision);
+}
+
+.tg-kind--note {
+  color: var(--kind-note);
+}
+
+.tg-kind--result {
+  color: var(--kind-result);
+}
+
+.tg-kind--prompt {
+  color: var(--kind-prompt);
+}
+
+.tg-node-title {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  min-width: 0;
+  padding-top: 1px;
+  font-size: var(--text-md);
+  font-weight: 600;
+  line-height: 1.32;
+  letter-spacing: -0.003em;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+.tg-node-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 16px;
+  font-size: var(--text-xs);
+  line-height: 16px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.tg-meta-space {
+  flex: 1 1 0;
+}
+
+.tg-id {
+  flex: none;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.tg-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  color: var(--status-open);
+}
+
+.tg-status .tg-icon {
+  width: 13px;
+  height: 13px;
+}
+
+.tg-status-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tg-status--doing {
+  color: var(--status-doing);
+  font-weight: 700;
+}
+
+.tg-status--ready {
+  color: var(--status-ready);
+  font-weight: 600;
+}
+
+.tg-status--blocked {
+  color: var(--status-blocked);
+  font-weight: 600;
+}
+
+.tg-status--done {
+  color: var(--status-done);
+}
+
+.tg-status--dropped,
+.tg-status--superseded {
+  color: var(--status-dropped);
+}
+
+.tg-meta-age {
+  flex: none;
+  color: var(--status-doing);
+  font-variant-numeric: tabular-nums;
+}
+
+.tg-meta-progress {
+  flex: none;
+  font-weight: 600;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.tg-meta-doing {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  font-weight: 650;
+  color: var(--status-doing);
+}
+
+.tg-meta-doing-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.tg-status--parts {
+  color: var(--text-2);
+  font-weight: 600;
+}
+
+.tg-flag,
+.tg-meta-project,
+.tg-meta-also {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  max-width: 96px;
+  height: 15px;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-3);
+  color: var(--text-2);
+  font-size: 10.5px;
+  line-height: 15px;
+}
+
+.tg-flag .tg-icon,
+.tg-meta-project .tg-icon,
+.tg-meta-also .tg-icon {
+  width: 10px;
+  height: 10px;
+}
+
+.tg-flag > span,
+.tg-meta-project > span,
+.tg-meta-also > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tg-flag--stale,
+.tg-flag--wait {
+  background: var(--status-blocked-soft);
+  color: var(--status-blocked);
+  font-weight: 600;
+}
+
+/* Progress of what a parent contains, along the bottom edge. */
+.tg-node-bar {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 0;
+  display: flex;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 2px 2px 0 0;
+  background: var(--surface-3);
+}
+
+.tg-node-bar > i {
+  display: block;
+  height: 100%;
+}
+
+.tg-node-bar-done {
+  background: var(--status-done);
+}
+
+.tg-node-bar-doing {
+  background: var(--status-doing);
+}
+
+.tg-node-bar-blocked {
+  background: var(--status-blocked);
+}
+
+.tg-node-bar-ready {
+  background: var(--status-ready);
+}
+
+.tg-node-alert {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--danger);
+  color: var(--text-on-color);
+  box-shadow: 0 0 0 2px var(--graph-bg);
+}
+
+.tg-node-alert .tg-icon {
+  width: 12px;
+  height: 12px;
+  margin-top: -1px;
+}
+
+.tg-node-wait {
+  position: absolute;
+  top: -8px;
+  left: -8px;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: 1.5px solid var(--status-blocked);
+  border-radius: 50%;
+  background: var(--status-blocked-soft);
+  color: var(--status-blocked);
+  box-shadow: 0 0 0 2px var(--graph-bg);
+}
+
+.tg-node-wait .tg-icon {
+  width: 11px;
+  height: 11px;
+}
+
+/* Status treatments. In progress owns the picture. */
+
+.tg-node.is-doing {
+  border: 1.5px solid var(--status-doing);
+  background: var(--status-doing-soft);
+  box-shadow: 0 0 0 4px var(--status-doing-glow), var(--shadow-2);
+  z-index: 2;
+}
+
+.tg-node-halo {
+  position: absolute;
+  inset: -7px;
+  border: 2px solid var(--status-doing);
+  border-radius: calc(var(--radius) + 7px);
+  opacity: 0;
+  pointer-events: none;
+  animation: tg-halo 2.4s ease-out infinite;
+}
+
+/* Who holds it, and since when: a solid strip, so the eye finds the agent at once. */
+.tg-node.is-doing .tg-node-meta {
+  height: 22px;
+  margin: 0 -10px -7px;
+  padding: 0 9px;
+  border-radius: 0 0 calc(var(--radius) - 2px) calc(var(--radius) - 2px);
+  background: var(--status-doing);
+  color: var(--bg);
+}
+
+.tg-node.is-doing .tg-node-meta .tg-status,
+.tg-node.is-doing .tg-node-meta .tg-meta-age,
+.tg-node.is-doing .tg-node-meta .tg-id,
+.tg-node.is-doing .tg-node-meta .tg-meta-progress {
+  color: var(--bg);
+}
+
+.tg-node.is-doing .tg-node-meta .tg-status {
+  flex: 0 1 auto;
+}
+
+.tg-node.is-doing .tg-node-meta .tg-meta-age,
+.tg-node.is-doing .tg-node-meta .tg-id {
+  opacity: 0.82;
+}
+
+.tg-node.is-doing.is-stale {
+  border-style: dashed;
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--status-doing-glow) 45%, transparent), var(--shadow-1);
+}
+
+.tg-node.is-stale .tg-node-halo {
+  animation: none;
+}
+
+/*
+ * Claimed, but the session behind the claim has ended: nobody is at it. The card keeps the
+ * shape of a claim (the strip that names the holder) so it is found where the work was, but
+ * at rest: grey, no glow, no pulse, nothing blue and nothing red.
+ */
+.tg-node.is-stopped {
+  border: 1.5px solid var(--text-3);
+  background: var(--graph-node);
+  box-shadow: var(--shadow-1);
+}
+
+.tg-node.is-stopped .tg-node-meta {
+  height: 22px;
+  margin: 0 -10px -7px;
+  padding: 0 9px;
+  border-top: 1px solid var(--border);
+  border-radius: 0 0 calc(var(--radius) - 2px) calc(var(--radius) - 2px);
+  background: var(--surface-3);
+  color: var(--text-2);
+}
+
+.tg-node.is-stopped .tg-node-meta .tg-meta-age {
+  color: var(--text-2);
+}
+
+.tg-node--center.is-stopped .tg-node-meta {
+  height: 28px;
+  margin: auto -14px -10px;
+  padding: 0 13px;
+}
+
+.tg-status--stopped {
+  color: var(--text-2);
+  font-weight: 650;
+}
+
+/* "Session ended" in words, astride the card's upper edge where the eye meets it first. */
+.tg-node-ended {
+  position: absolute;
+  top: -8px;
+  left: 16px;
+  height: 16px;
+  padding: 0 7px;
+  border: 1px solid var(--text-3);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 10.5px;
+  font-weight: 650;
+  line-height: 14px;
+  white-space: nowrap;
+  box-shadow: 0 0 0 2px var(--graph-bg);
+}
+
+.tg-node.is-waiting .tg-node-ended {
+  left: 20px;
+}
+
+.tg-flag--ended {
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  color: var(--text-2);
+  font-weight: 650;
+}
+
+/* A parent's parts that stopped when their session ended: a count beside the ones in progress. */
+.tg-meta-stopped {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.tg-meta-stopped .tg-icon {
+  width: 11px;
+  height: 11px;
+}
+
+.tg-node-bar-stopped {
+  background: repeating-linear-gradient(90deg, var(--text-3) 0 3px, transparent 3px 5px);
+}
+
+.tg-node.is-ready {
+  box-shadow: inset 3px 0 0 var(--status-ready), var(--shadow-1);
+}
+
+.tg-node.is-blocked {
+  box-shadow: inset 3px 0 0 var(--status-blocked), var(--shadow-1);
+}
+
+.tg-node.is-done {
+  border-color: var(--border);
+  background: color-mix(in srgb, var(--graph-node) 45%, var(--graph-lane));
+  box-shadow: none;
+}
+
+.tg-node.is-done .tg-node-title {
+  font-weight: 500;
+  color: var(--text-2);
+}
+
+.tg-node.is-done .tg-kind {
+  color: var(--text-3);
+}
+
+.tg-node.is-dropped,
+.tg-node.is-superseded {
+  border-style: dashed;
+  border-color: var(--border-strong);
+  background: transparent;
+  box-shadow: none;
+}
+
+.tg-node.is-dropped .tg-node-title,
+.tg-node.is-superseded .tg-node-title {
+  font-weight: 500;
+  color: var(--text-3);
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+}
+
+.tg-node.is-dropped .tg-kind,
+.tg-node.is-superseded .tg-kind {
+  color: var(--text-3);
+}
+
+/* A parent that heads a lane, and a nested parent that heads a box. */
+.tg-node--lane,
+.tg-node--group {
+  border-color: var(--border-strong);
+}
+
+.tg-node--lane .tg-node-title {
+  font-weight: 700;
+}
+
+.tg-node--lane:not(.is-doing):not(.is-done):not(.is-dropped):not(.is-superseded) {
+  background: var(--surface);
+  box-shadow: var(--shadow-2);
+}
+
+.tg-node.is-selected {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  z-index: 4;
+}
+
+.tg-node.is-flash::after {
+  content: '';
+  position: absolute;
+  inset: -10px;
+  border: 3px solid var(--status-doing);
+  border-radius: calc(var(--radius) + 10px);
+  pointer-events: none;
+  animation: tg-flash 1.1s var(--ease) 1 both;
+}
+
+/* The record in the centre of the focus view. */
+.tg-node--center {
+  justify-content: flex-start;
+  gap: 6px;
+  padding: 12px 14px 10px;
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-2);
+  cursor: default;
+}
+
+.tg-node--center .tg-node-top {
+  align-items: center;
+}
+
+.tg-node-lead {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+}
+
+.tg-node-kindname {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.tg-node--center .tg-node-title {
+  flex: none;
+  padding-top: 0;
+  font-size: var(--text-lg);
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.tg-node-preview {
+  flex: none;
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  font-size: var(--text-sm);
+  line-height: 1.4;
+  color: var(--text-2);
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+.tg-node--center .tg-node-meta {
+  margin-top: auto;
+  font-size: var(--text-sm);
+}
+
+.tg-node--center.is-doing .tg-node-meta {
+  height: 28px;
+  margin: auto -14px -10px;
+  padding: 0 13px;
+}
+
+/* One step further out in the focus view. */
+.tg-node--hop {
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  box-shadow: none;
+  font-size: var(--text-xs);
+  opacity: 0.78;
+}
+
+.tg-node--hop:hover {
+  opacity: 1;
+}
+
+.tg-node--hop.is-doing {
+  border-width: 1px;
+  box-shadow: 0 0 0 2px var(--status-doing-glow);
+  opacity: 1;
+}
+
+.tg-hop-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.tg-node--hop.is-done .tg-hop-title,
+.tg-node--hop.is-dropped .tg-hop-title,
+.tg-node--hop.is-superseded .tg-hop-title {
+  font-weight: 500;
+  color: var(--text-3);
+}
+
+.tg-more--hop {
+  border-style: dotted;
+  font-size: var(--text-xs);
+  color: var(--text-3);
+}
+
+/* ---- Edges ------------------------------------------------------------------------------ */
+
+.tg-edge {
+  color: var(--rel-depends);
+  transition: opacity var(--fast);
+}
+
+.tg-edge-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 14px;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+
+.tg-edge-line,
+.tg-edge-flow {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.tg-edge-head {
+  fill: currentColor;
+  stroke: currentColor;
+  stroke-width: 1px;
+  stroke-linejoin: round;
+}
+
+.tg-edge--depends_on.is-blocking {
+  color: var(--rel-blocking);
+}
+
+.tg-edge--depends_on.is-blocking .tg-edge-line {
+  stroke-width: 2.4px;
+}
+
+.tg-edge--derived_from {
+  color: var(--rel-derived);
+}
+
+.tg-edge--derived_from .tg-edge-line {
+  stroke-dasharray: 7 5;
+  stroke-linecap: butt;
+}
+
+.tg-edge--supersedes {
+  color: var(--rel-supersedes);
+}
+
+.tg-edge--supersedes .tg-edge-line {
+  stroke-width: 2px;
+  stroke-dasharray: 0.1 5;
+}
+
+.tg-edge--part_of {
+  color: var(--rel-part);
+}
+
+.tg-edge--part_of .tg-edge-line {
+  stroke-width: 1.3px;
+}
+
+.tg-edge--relates_to {
+  color: var(--rel-relates);
+}
+
+.tg-edge--relates_to .tg-edge-line {
+  stroke-width: 1.4px;
+  stroke-dasharray: 0.1 4.4;
+}
+
+.tg-edge--conflicts_with,
+.tg-edge--collision {
+  color: var(--rel-conflict);
+}
+
+.tg-edge--conflicts_with .tg-edge-line,
+.tg-edge--collision .tg-edge-line {
+  stroke-width: 2.2px;
+}
+
+.tg-edge--collision .tg-edge-line {
+  stroke-dasharray: 9 4;
+  stroke-linecap: butt;
+}
+
+.tg-edge.is-hop:not(.is-lit) {
+  opacity: 0.55;
+}
+
+.tg-edge.is-hop .tg-edge-line {
+  stroke-width: 1.2px;
+}
+
+/* Too long to follow by eye: a short piece at either end, with the number of the far record. */
+.tg-edge.is-stub .tg-edge-line {
+  stroke-dasharray: none;
+  stroke-linecap: butt;
+  opacity: 0.75;
+}
+
+.tg-edge-tag {
+  position: absolute;
+  z-index: 5;
+  height: 15px;
+  padding: 0 5px;
+  border: 1px solid color-mix(in srgb, currentColor 45%, transparent);
+  border-radius: var(--radius-pill);
+  background: var(--graph-bg);
+  color: var(--rel-depends);
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+  transform: translate(0, -50%);
+}
+
+.tg-edge-tag--end {
+  transform: translate(-100%, -50%);
+}
+
+.tg-edge-tag:hover {
+  background: var(--surface);
+  border-color: currentColor;
+}
+
+.tg-edge-tag.is-blocking {
+  color: var(--rel-blocking);
+  font-weight: 700;
+}
+
+.tg-edge-tag--derived_from {
+  color: var(--rel-derived);
+}
+
+.tg-edge-tag--supersedes,
+.tg-edge-tag--relates_to,
+.tg-edge-tag--part_of {
+  color: var(--text-3);
+}
+
+.tg-edge-tag--conflicts_with,
+.tg-edge-tag--collision {
+  color: var(--rel-conflict);
+}
+
+.tg-far .tg-edge-tag,
+.tg-world.has-lit .tg-edge-tag {
+  display: none;
+}
+
+.tg-speck .tg-edges,
+.tg-speck .tg-edge-mark {
+  display: none;
+}
+
+/* A conflict with a finished record no longer needs anyone's attention. */
+.tg-edge--conflicts_with:not(.is-open) .tg-edge-line {
+  stroke-width: 1.4px;
+  stroke-dasharray: 5 4;
+  opacity: 0.6;
+}
+
+.tg-edge.is-lit .tg-edge-line {
+  stroke-width: 2.6px;
+}
+
+.tg-edge--relates_to.is-lit .tg-edge-line,
+.tg-edge--part_of.is-lit .tg-edge-line {
+  stroke-width: 2px;
+}
+
+.tg-edge.is-lit.tg-edge--relates_to {
+  color: var(--text-2);
+}
+
+/* Beads that travel along a lit edge, the way the work flows. */
+.tg-edge-flow {
+  stroke-width: 4.5px;
+  stroke-dasharray: 0.1 19.9;
+  opacity: 0.95;
+  animation: tg-flow 0.9s linear infinite;
+}
+
+.tg-edge.is-moved {
+  animation: tg-fade-in var(--slow) var(--ease) var(--slow) both;
+}
+
+.tg-edge-mark {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin: -10px 0 0 -10px;
+  border: 1.5px solid var(--danger);
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--danger);
+}
+
+.tg-edge-mark.is-open {
+  background: var(--danger);
+  color: var(--text-on-color);
+}
+
+.tg-edge-mark .tg-icon {
+  width: 12px;
+  height: 12px;
+  margin-top: -1px;
+}
+
+.tg-edge-label {
+  position: absolute;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 6px;
+  border: 1px solid currentColor;
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  box-shadow: var(--shadow-1);
+  color: var(--rel-depends);
+  font-size: 10.5px;
+  font-weight: 650;
+  line-height: 16px;
+  white-space: nowrap;
+  transform: translate(0, -50%);
+  animation: tg-fade-in var(--fast) both;
+}
+
+.tg-edge-label .tg-icon {
+  width: 11px;
+  height: 11px;
+  color: var(--danger);
+}
+
+.tg-edge-label--end {
+  transform: translate(-100%, -50%);
+}
+
+.tg-edge-label--center {
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transform: translate(-50%, -160%);
+}
+
+.tg-edge-label.is-blocking {
+  color: var(--rel-blocking);
+}
+
+.tg-edge-label--derived_from {
+  color: var(--rel-derived);
+}
+
+.tg-edge-label--supersedes,
+.tg-edge-label--relates_to,
+.tg-edge-label--part_of {
+  color: var(--text-2);
+}
+
+.tg-edge-label--conflicts_with,
+.tg-edge-label--collision {
+  color: var(--rel-conflict);
+}
+
+/* Something is selected or hovered: what it does not touch steps back. */
+.tg-world.has-lit .tg-node:not(.is-lit) {
+  opacity: 0.34;
+}
+
+.tg-world.has-lit .tg-node:not(.is-lit) .tg-node-halo {
+  display: none;
+}
+
+.tg-world.has-lit .tg-edge:not(.is-lit) {
+  opacity: 0.12;
+}
+
+.tg-world.has-lit .tg-edge-mark:not(.is-lit) {
+  opacity: 0.25;
+}
+
+/* ---- Far away: cards become blocks of their status ----------------------------------------- */
+
+.tg-far .tg-node-meta > :not(.tg-status):not(.tg-meta-space),
+.tg-far .tg-status-text,
+.tg-far .tg-link-note {
+  display: none;
+}
+
+.tg-tiny .tg-node > :not(.tg-node-halo) {
+  visibility: hidden;
+}
+
+.tg-tiny .tg-node.is-ready {
+  background: var(--status-ready-soft);
+  border-color: var(--status-ready);
+}
+
+.tg-tiny .tg-node.is-blocked {
+  background: var(--status-blocked-soft);
+  border-color: var(--status-blocked);
+}
+
+.tg-tiny .tg-node.is-stopped {
+  background: var(--surface-3);
+  border-color: var(--text-3);
+}
+
+.tg-tiny .tg-node.is-doing {
+  background: var(--status-doing);
+  box-shadow: 0 0 0 10px var(--status-doing-glow);
+}
+
+.tg-tiny .tg-edge-line {
+  stroke-width: 2.4px;
+}
+
+/* ---- Lane names that stay in view ------------------------------------------------------- */
+
+.tg-sticky {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.tg-sticky-chip {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 300px;
+  height: 28px;
+  padding: 0 10px 0 5px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  box-shadow: var(--shadow-2);
+  color: var(--text);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.tg-sticky-chip:hover {
+  background: var(--surface);
+  border-color: var(--text-3);
+}
+
+.tg-sticky-chip .tg-kind {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+}
+
+.tg-sticky-chip .tg-kind .tg-icon {
+  width: 12px;
+  height: 12px;
+}
+
+.tg-sticky-chip > :first-child:not(.tg-kind) {
+  margin-left: 5px;
+}
+
+.tg-sticky-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 650;
+}
+
+/* ---- Notices, empty states --------------------------------------------------------------- */
+
+.tg-notice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px var(--s-4);
+  padding: 6px var(--s-3);
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: var(--text-sm);
+}
+
+.tg-notice-item {
+  word-break: keep-all;
+}
+
+.tg-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s-2);
+  padding: var(--s-6);
+  text-align: center;
+  pointer-events: none;
+}
+
+.tg-empty-title {
+  font-size: var(--text-lg);
+  font-weight: 650;
+  color: var(--text);
+}
+
+.tg-empty-body {
+  max-width: 460px;
+  color: var(--text-2);
+  word-break: keep-all;
+}
+
+.tg-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--s-2);
+  margin-top: var(--s-2);
+  pointer-events: auto;
+}
+
+.tg-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ---- Legend ----------------------------------------------------------------------------- */
+
+.tg-legend {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 6px var(--s-3);
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: var(--text-xs);
+  line-height: 1.3;
+}
+
+.tg-legend-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 20px;
+  min-width: 0;
+}
+
+.tg-legend.is-collapsed {
+  align-items: center;
+}
+
+.tg-legend.is-collapsed .tg-legend-rule {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+}
+
+/* Folds the legend to one line and opens it again: quiet, at the end of the first row. */
+.tg-legend-toggle {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  height: 22px;
+  padding: 0 4px 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.tg-legend-toggle:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.tg-legend-toggle .tg-icon {
+  width: 12px;
+  height: 12px;
+}
+
+.tg-legend-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+}
+
+.tg-legend-relations {
+  gap: 2px 4px;
+}
+
+.tg-legend-rule {
+  margin-right: 8px;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.tg-legend-item,
+.tg-legend-rel {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.tg-legend-rel {
+  height: 22px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-2);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.tg-legend-rel:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.tg-legend-rel.is-off {
+  opacity: 0.45;
+  text-decoration: line-through;
+}
+
+.tg-legend-waiting {
+  padding: 0 6px;
+  color: var(--rel-blocking);
+}
+
+.tg-legend .tg-status {
+  font-weight: 500;
+}
+
+.tg-legend .tg-kind {
+  width: 18px;
+  height: 18px;
+}
+
+.tg-legend .tg-kind .tg-icon {
+  width: 12px;
+  height: 12px;
+}
+
+.tg-legend-alert {
+  color: var(--danger);
+}
+
+.tg-legend-alert .tg-icon {
+  width: 13px;
+  height: 13px;
+}
+
+.tg-sample {
+  flex: none;
+  overflow: visible;
+  color: var(--rel-depends);
+}
+
+.tg-sample-line {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6px;
+  stroke-linecap: round;
+}
+
+.tg-sample-head {
+  fill: currentColor;
+}
+
+.tg-legend-waiting .tg-sample {
+  color: var(--rel-blocking);
+}
+
+.tg-legend-waiting .tg-sample-line {
+  stroke-width: 2.4px;
+}
+
+.tg-sample--derived_from {
+  color: var(--rel-derived);
+}
+
+.tg-sample--derived_from .tg-sample-line {
+  stroke-dasharray: 7 5;
+  stroke-linecap: butt;
+}
+
+.tg-sample--supersedes {
+  color: var(--rel-supersedes);
+}
+
+.tg-sample--supersedes .tg-sample-line {
+  stroke-width: 2px;
+  stroke-dasharray: 0.1 5;
+}
+
+.tg-sample--relates_to {
+  color: var(--rel-relates);
+}
+
+.tg-sample--relates_to .tg-sample-line {
+  stroke-width: 1.4px;
+  stroke-dasharray: 0.1 4.4;
+}
+
+.tg-sample--conflicts_with {
+  color: var(--rel-conflict);
+}
+
+.tg-sample--conflicts_with .tg-sample-line {
+  stroke-width: 2.2px;
+}
+
+.tg-sample-warn {
+  fill: var(--rel-conflict);
+}
+
+.tg-sample-bang {
+  fill: none;
+  stroke: var(--text-on-color);
+  stroke-width: 1.3px;
+  stroke-linecap: round;
+}
+
+.tg-sample-box {
+  fill: var(--graph-lane);
+  stroke: var(--border-strong);
+  stroke-width: 1px;
+}
+
+.tg-sample-card {
+  fill: var(--graph-node);
+  stroke: var(--graph-node-border);
+  stroke-width: 1px;
+}
+
+/* With room, the relations get a row of their own and the statuses and kinds share the next. */
+@container tg (min-width: 981px) {
+  .tg-legend-relations {
+    flex: 1 1 100%;
+  }
+}
+
+/* In a narrow pane the legend tightens up instead of growing taller. */
+@container tg (max-width: 980px) {
+  .tg-legend {
+    gap: 8px;
+    padding: 5px var(--s-2);
+    font-size: 10.5px;
+  }
+
+  .tg-legend-body {
+    gap: 2px 14px;
+  }
+
+  .tg-legend-relations {
+    gap: 0 1px;
+  }
+
+  .tg-legend-rel {
+    padding: 0 4px;
+    font-size: 10.5px;
+  }
+
+  .tg-legend-group {
+    gap: 2px 8px;
+  }
+
+  .tg-legend-rule {
+    margin-right: 4px;
+  }
+
+  .tg-sample {
+    width: 28px;
+  }
+
+  .tg-legend-item,
+  .tg-legend-rel {
+    gap: 4px;
+  }
+
+  .tg-toolbar {
+    padding: 6px var(--s-2);
+    gap: 6px;
+  }
+
+  .tg-summary {
+    display: none;
+  }
+
+  /* Room is short: the folds say only what they hold, and zooming is the wheel, the keys or the level. */
+  .tg-fold .tg-btn-label,
+  .tg-zoom > .tg-icon-btn:not(:last-child) {
+    display: none;
+  }
+
+  .tg-fold .tg-btn-short {
+    display: inline;
+  }
+
+  .tg-zoom > .tg-zoom-level {
+    border-left: 0 !important;
+  }
+
+  .tg-toolbar .tg-btn,
+  .tg-seg-btn {
+    padding: 0 8px;
+  }
+}
+
+.tg-btn-short {
+  display: none;
+}
+
+/* ---- Motion ----------------------------------------------------------------------------- */
+
+@keyframes tg-halo {
+  0% {
+    opacity: 0.6;
+    transform: scale(0.97);
+  }
+  70% {
+    opacity: 0;
+    transform: scale(1.045, 1.14);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.045, 1.14);
+  }
+}
+
+@keyframes tg-ping {
+  0% {
+    opacity: 0.7;
+    transform: scale(0.5);
+  }
+  70%,
+  100% {
+    opacity: 0;
+    transform: scale(1.3);
+  }
+}
+
+@keyframes tg-flow {
+  from {
+    stroke-dashoffset: 20;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes tg-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes tg-flash {
+  0% {
+    opacity: 0.9;
+    transform: scale(0.94);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.12, 1.3);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tg-node,
+  .tg-edge,
+  .tg-edge-label {
+    transition: none !important;
+    animation: none !important;
+  }
+
+  .tg-node-halo {
+    animation: none;
+    opacity: 0.45;
+  }
+
+  .tg-pulse-dot::after,
+  .tg-node.is-flash::after {
+    animation: none;
+  }
+
+  .tg-edge-flow {
+    display: none;
+  }
+}

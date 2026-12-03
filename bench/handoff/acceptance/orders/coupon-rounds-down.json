@@ -1,0 +1,11 @@
+{
+  "id": "ACC-302",
+  "customer": "Tomas Reyes",
+  "lines": [
+    {
+      "sku": "BK-12",
+      "quantity": 1
+    }
+  ],
+  "coupon": "WELCOME15"
+}

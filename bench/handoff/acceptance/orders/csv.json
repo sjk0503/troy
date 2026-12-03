@@ -1,0 +1,47 @@
+[
+  {
+    "id": "CSV-2001",
+    "customer": "Dana Park",
+    "lines": [
+      {
+        "sku": "NB-1",
+        "quantity": 2
+      },
+      {
+        "sku": "TEA-2",
+        "quantity": 1
+      }
+    ],
+    "coupon": "SPRING10"
+  },
+  {
+    "id": "CSV-2002",
+    "customer": "Lee, Sam",
+    "lines": [
+      {
+        "sku": "BK-7",
+        "quantity": 1
+      },
+      {
+        "sku": "HON-1",
+        "quantity": 2
+      }
+    ],
+    "coupon": "FIVEOFF"
+  },
+  {
+    "id": "CSV-2003",
+    "customer": "Ari Moss",
+    "lines": [
+      {
+        "sku": "PEN-3",
+        "quantity": 2
+      },
+      {
+        "sku": "COF-1",
+        "quantity": 1
+      }
+    ],
+    "coupon": "WELCOME15"
+  }
+]
