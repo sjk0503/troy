@@ -27,7 +27,8 @@ func TestMain(m *testing.M) {
 	}
 }
 
-// onMain runs task on the main thread and waits for it.
+// onMain runs task on the main thread and waits for it. The task reports with t.Error, never
+// t.Fatal, which would end the main goroutine.
 func onMain(task func()) {
 	finished := make(chan struct{})
 	mainThread <- func() {
@@ -37,9 +38,12 @@ func onMain(task func()) {
 	<-finished
 }
 
+// needAppKit loads AppKit on the main thread, where the icon loads it.
 func needAppKit(t *testing.T) {
 	t.Helper()
-	if err := loadAppKit(); err != nil {
+	var err error
+	onMain(func() { err = loadAppKit() })
+	if err != nil {
 		t.Fatal(err)
 	}
 }
@@ -47,6 +51,10 @@ func needAppKit(t *testing.T) {
 // The bridge passes integers, objects, floating point values and text both ways.
 func TestObjectiveCCalls(t *testing.T) {
 	needAppKit(t)
+	onMain(func() { objectiveCCalls(t) })
+}
+
+func objectiveCCalls(t *testing.T) {
 	withPool(func() {
 		numbers := class("NSNumber")
 		if got := sendFloat(send(numbers, "numberWithDouble:", 2.5), "doubleValue"); got != 2.5 {
@@ -82,10 +90,15 @@ func TestObjectiveCCalls(t *testing.T) {
 // size went in as an NSSize, two floating point values.
 func TestDrawnImage(t *testing.T) {
 	needAppKit(t)
+	onMain(func() { drawnImageOnMain(t) })
+}
+
+func drawnImageOnMain(t *testing.T) {
 	withPool(func() {
 		image := drawnImage()
 		if image == 0 {
-			t.Fatal("no image")
+			t.Error("no image")
+			return
 		}
 		if !sendBool(image, "isTemplate") {
 			t.Error("not a template")
@@ -97,6 +110,11 @@ func TestDrawnImage(t *testing.T) {
 			t.Error("no icon for the menu bar")
 		}
 	})
+}
+
+// The language is read with Foundation alone, on any goroutine.
+func TestKoreanOffTheMainThread(t *testing.T) {
+	_ = Korean()
 }
 
 // The menu's items reach the array they are aimed at, which is how the event loop learns
@@ -116,7 +134,8 @@ func TestMenuItemsAddThemselves(t *testing.T) {
 			}, item.chosenItems)
 			defer send(menu, "release")
 			if count := int(send(menu, "numberOfItems")); count != 5 {
-				t.Fatalf("%d items", count)
+				t.Errorf("%d items", count)
+				return
 			}
 			entry := func(index int) object { return send(menu, "itemAtIndex:", index) }
 			if !sendBool(entry(1), "isSeparatorItem") {

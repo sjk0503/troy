@@ -43,13 +43,14 @@ var loopHook func(menuBarItem)
 // context ends or Quit is called. Run waits in nextEventMatchingMask for at most a quarter
 // of a second at a time, and in between it picks up a new state and the items chosen.
 func run(ctx context.Context, t *Tray) error {
-	if loadAppKit() != nil {
+	// NSThread is Foundation's: AppKit itself is loaded on the main thread only.
+	if loadFoundation() != nil {
 		return ErrUnavailable
 	}
 	if !sendBool(class("NSThread"), "isMainThread") {
 		return errNotMainThread
 	}
-	if !windowServerSession() {
+	if loadAppKit() != nil || !windowServerSession() {
 		return ErrUnavailable
 	}
 	var app object

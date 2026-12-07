@@ -101,10 +101,12 @@ func dlsym(handle uintptr, symbol string) uintptr {
 	return address
 }
 
-// The Objective-C runtime, once loaded.
+// The Objective-C runtime and the frameworks, once loaded.
 var (
-	loadOnce        sync.Once
-	loadFailure     error
+	runtimeOnce     sync.Once
+	runtimeFailure  error
+	appKitOnce      sync.Once
+	appKitFailure   error
 	objcMsgSend     uintptr
 	objcGetClass    uintptr
 	selRegisterName uintptr
@@ -113,11 +115,12 @@ var (
 	selectors    = map[string]uintptr{}
 )
 
-// loadAppKit loads AppKit (and with it Foundation and the Objective-C runtime) once.
-func loadAppKit() error {
-	loadOnce.Do(func() {
-		if dlopen("/System/Library/Frameworks/AppKit.framework/AppKit") == 0 {
-			loadFailure = errors.New("tray: AppKit cannot be loaded")
+// loadFoundation loads Foundation and the Objective-C runtime once: enough for NSString,
+// NSLocale and the like, on any thread.
+func loadFoundation() error {
+	runtimeOnce.Do(func() {
+		if dlopen("/System/Library/Frameworks/Foundation.framework/Foundation") == 0 {
+			runtimeFailure = errors.New("tray: Foundation cannot be loaded")
 			return
 		}
 		runtimeLibrary := dlopen("/usr/lib/libobjc.A.dylib")
@@ -125,10 +128,23 @@ func loadAppKit() error {
 		objcGetClass = dlsym(runtimeLibrary, "objc_getClass")
 		selRegisterName = dlsym(runtimeLibrary, "sel_registerName")
 		if runtimeLibrary == 0 || objcMsgSend == 0 || objcGetClass == 0 || selRegisterName == 0 {
-			loadFailure = errors.New("tray: the Objective-C runtime cannot be loaded")
+			runtimeFailure = errors.New("tray: the Objective-C runtime cannot be loaded")
 		}
 	})
-	return loadFailure
+	return runtimeFailure
+}
+
+// loadAppKit loads AppKit, and Foundation first, once. The icon loads it on the main thread.
+func loadAppKit() error {
+	if err := loadFoundation(); err != nil {
+		return err
+	}
+	appKitOnce.Do(func() {
+		if dlopen("/System/Library/Frameworks/AppKit.framework/AppKit") == 0 {
+			appKitFailure = errors.New("tray: AppKit cannot be loaded")
+		}
+	})
+	return appKitFailure
 }
 
 // object is an Objective-C object (an id); 0 is nil.
@@ -241,9 +257,9 @@ func withPool(body func()) {
 }
 
 // Korean reports whether Korean is the first of the languages the person prefers in System
-// Settings.
+// Settings. It needs Foundation only, so it may be called on any goroutine.
 func Korean() bool {
-	if loadAppKit() != nil {
+	if loadFoundation() != nil {
 		return koreanLocale(getenv)
 	}
 	korean := false
