@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -33,6 +34,8 @@ type uiState struct {
 	// The database file the server serves, as an absolute path.
 	Database string `json:"database"`
 	Version  string `json:"version"`
+	// Started by `troy app`, which runs until it is quit. Absent from the file otherwise.
+	App bool `json:"app,omitempty"`
 }
 
 // absolutePath is a database path as the server reports it: `~` expanded, absolute, clean.
@@ -63,25 +66,62 @@ func signInAddress(port int, code string) string {
 	return "http://127.0.0.1:" + strconv.Itoa(port) + "/?t=" + code
 }
 
+// routeAddress is signInAddress that also says where the app opens (see server.signIn).
+func routeAddress(port int, code, route string) string {
+	address := signInAddress(port, code)
+	if route != "" {
+		address += "&go=" + url.QueryEscape(route)
+	}
+	return address
+}
+
 // Running reports whether a Troy server is up for the database at dbPath and, when one is, an
 // address that opens it, with a fresh sign-in code. It reads the state file and then asks the
 // server it names, with the secret of the run from the file: only the server that wrote the
 // file accepts it, and its answer says which database it serves.
 func Running(dbPath string) (url string, ok bool) {
+	state, ok := runningServer(dbPath)
+	if !ok {
+		return "", false
+	}
+	return askAddress(state, "")
+}
+
+// RunningApp is Running for the server of `troy app` only: it reports whether `troy app` runs
+// for the database and, when it does, an address that opens the app at route ("" for its
+// start). A server that `troy ui` started does not count.
+func RunningApp(dbPath, route string) (url string, ok bool) {
+	if route != "" && !validRoute(route) {
+		route = ""
+	}
+	state, ok := runningServer(dbPath)
+	if !ok || !state.App {
+		return "", false
+	}
+	return askAddress(state, route)
+}
+
+// runningServer is the state of the server that is up for the database at dbPath, if one is.
+func runningServer(dbPath string) (uiState, bool) {
 	wanted := absolutePath(dbPath)
 	state, found := readState(StatePath(dbPath))
 	if !found || !sameDatabase(state.Database, wanted) {
-		return "", false
+		return uiState{}, false
 	}
 	served, alive := askDatabase(state.Port, state.Token, 2*time.Second)
 	if !alive || !sameDatabase(served, wanted) {
-		return "", false
+		return uiState{}, false
 	}
+	return state, true
+}
+
+// askAddress asks the server of state for a sign-in code and makes the address with it.
+func askAddress(state uiState, route string) (string, bool) {
 	code, given := askSignInCode(state.Port, state.Token, 2*time.Second)
 	if !given {
 		return "", false
 	}
-	return signInAddress(state.Port, code), true
+	return routeAddress(state.Port, code, route), true
 }
 
 // sameDatabase reports whether two paths name one database file: the same text for this

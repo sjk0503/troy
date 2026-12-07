@@ -26,6 +26,13 @@ Everything is JSON unless noted. Field names are camelCase. Times are integer mi
     browser's own** and answers `302` to `/#s=<browser secret>`. A fragment is never sent to
     any server. A wrong, used or expired code answers `302` to `/` and hands nothing over; so
     does a `HEAD`, which does not use a good code up. The answer is not stored (`Cache-Control: no-store`).
+  - The address may also say where the app opens: `/?t=<code>&go=<route>`, where `<route>` is
+    a route of the app's router (`#/p/3/now?r=42`, `#/settings`), escaped. The menu of
+    `troy app` opens a record this way. A route is `#/` followed by at most 298 letters,
+    digits and `/ ? = & , . _ - + %`; anything else is dropped and the app opens at its start.
+    After a good code the answer is `302` to `/#s=<browser secret>&to=<route, escaped>`, and
+    the app puts the route in the address in place of the secret (it checks the route the same
+    way). After a code that does not sign in it is `302` to `/<route>`.
   - Before its router reads the address, the app removes the browser secret from the address
     with `history.replaceState`, so history does not keep it and the address bar does not
     show it. The page signs its own requests in with it, and once the server has accepted one

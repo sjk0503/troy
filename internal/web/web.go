@@ -33,7 +33,16 @@ type Options struct {
 	// slow to start does not find the server gone.
 	IdleExit time.Duration
 	// Where the address line is printed. nil prints nothing.
-	Out  io.Writer
+	Out io.Writer
+	// Called once the server answers, with a function that makes an address that opens the
+	// app and signs a browser in: a sign-in code of its own each time, good once, for ten
+	// minutes. route is where the app opens, a route of its router such as "#/p/3/now?r=42",
+	// or "" for its start. The function may be called from any goroutine until Run returns.
+	// `troy app` opens the app from its menu with it.
+	Ready func(address func(route string) (string, error))
+	// The server is the one of `troy app`, which runs until it is quit: the state file says
+	// so, and a second `troy app` opens this one instead of starting another (RunningApp).
+	App  bool
 	Deps Deps
 }
 
@@ -238,7 +247,7 @@ func run(ctx context.Context, options Options, set settings) error {
 		// Without the file a second `troy ui` starts a second server, which is harmless.
 		_ = writeState(statePath, uiState{
 			PID: os.Getpid(), Port: port, Token: token, StartedAt: time.Now().UnixMilli(),
-			Database: s.dbPath, Version: options.Version,
+			Database: s.dbPath, Version: options.Version, App: options.App,
 		})
 	}
 
@@ -253,6 +262,18 @@ func run(ctx context.Context, options Options, set settings) error {
 	out.line("Troy is running at " + address)
 	if folder != "" {
 		out.line("Serving the app from " + folder + " (" + AssetsEnv + ").")
+	}
+	if options.Ready != nil {
+		options.Ready(func(route string) (string, error) {
+			if route != "" && !validRoute(route) {
+				return "", fmt.Errorf("%q is not a route of the app", route)
+			}
+			code, err := s.newSignInCode()
+			if err != nil {
+				return "", fmt.Errorf("cannot make a sign-in code: %w", err)
+			}
+			return routeAddress(port, code, route), nil
+		})
 	}
 	if set.listening != nil {
 		set.listening(listener.Addr(), address)

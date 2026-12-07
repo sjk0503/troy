@@ -3,7 +3,9 @@
 // The address `troy ui` opens carries a sign-in code that works once. The server trades it
 // for a secret of this browser's own and sends the page on to /#s=<secret>: a fragment is
 // never sent to any server. Before anything reads the address, `adoptSecret` takes the
-// secret out of the address, so it is neither kept in history nor shown.
+// secret out of the address, so it is neither kept in history nor shown. An address that
+// says where the app opens (the menu of `troy app` opens a record so) comes back as
+// /#s=<secret>&to=<route>, and the route is what the address then shows.
 //
 // The page that took it uses it for its own requests. Once the server has accepted one of
 // them, `confirmSecret` keeps the secret in localStorage. localStorage belongs to the origin,
@@ -66,27 +68,56 @@ function stored(scope) {
 }
 
 /**
+ * Where the app may open after a sign-in: a route of router.js, as the server checks it too
+ * (validRoute in server.go).
+ */
+const ROUTE = /^#\/[A-Za-z0-9/?=&,._+%-]{0,298}$/;
+
+/**
+ * Splits what follows `#s=` in a sign-in address: the secret, and the route the server
+ * passed on (`&to=<route, escaped>`) when the address said where the app opens. Anything else
+ * is not what the server sends, and gives nothing.
+ */
+function parseSignIn(text) {
+  const cut = text.indexOf('&');
+  const given = cut < 0 ? text : text.slice(0, cut);
+  if (!SHAPE.test(given)) return null;
+  if (cut < 0) return { given, route: '' };
+  const rest = text.slice(cut + 1);
+  if (!rest.startsWith('to=') || rest.includes('&', 3)) return null;
+  let route;
+  try {
+    route = decodeURIComponent(rest.slice(3).replaceAll('+', ' '));
+  } catch {
+    return null;
+  }
+  return ROUTE.test(route) ? { given, route } : null;
+}
+
+/**
  * Takes a secret out of the address of `scope` (the window) and puts the address back
- * without it. Anything else in the fragment after `s=` is dropped with it. The secret is
- * this page's own until an answer proves it (confirmSecret); storage is not touched here.
+ * without it, at the route that came with it (`#s=<secret>&to=<route>`) or at the start.
+ * Anything else in the fragment after `s=` is dropped with it. The secret is this page's own
+ * until an answer proves it (confirmSecret); storage is not touched here.
  * Returns the secret this page now signs in with, or null.
  */
 export function adoptSecret(scope = globalThis) {
   const location = scope.location;
   const hash = typeof location?.hash === 'string' ? location.hash : '';
   if (hash.startsWith('#s=')) {
-    const given = hash.slice(3);
+    const found = parseSignIn(hash.slice(3));
+    const route = found?.route ?? '';
     // Out of the address first, whatever happens next: the secret must not stay in history.
     try {
-      scope.history.replaceState(scope.history.state ?? null, '', `${location.pathname}${location.search}`);
+      scope.history.replaceState(scope.history.state ?? null, '', `${location.pathname}${location.search}${route}`);
     } catch {
       try {
-        location.hash = '';
+        location.hash = route;
       } catch {
         // Nothing more can be done about the address.
       }
     }
-    if (SHAPE.test(given)) own(scope).pending = given;
+    if (found) own(scope).pending = found.given;
   }
   return secret(scope);
 }

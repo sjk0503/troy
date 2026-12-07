@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -312,15 +313,49 @@ func (s *server) signedIn(r *http.Request) bool {
 // With a wrong, used or expired code (or with HEAD, which must not use a code up) the
 // browser is sent on to / without a secret: the app loads, finds it is not signed in and
 // says how to open Troy again. Either way the code does not stay in the address bar.
+//
+// The address may also say where the app opens: &go=<route>, a route of the app's router
+// such as #/p/3/now?r=42 (the menu of `troy app` opens a record so). The route follows the
+// secret as &to=<route, escaped>, or comes alone after a code that did not sign in. A route
+// that is not one (see validRoute) is dropped, and the app opens at its start.
 func (s *server) signIn(w http.ResponseWriter, r *http.Request) {
-	location := "/"
+	route := r.URL.Query().Get("go")
+	if !validRoute(route) {
+		route = ""
+	}
+	location := "/" + route
 	if r.Method == http.MethodGet && s.takeSignInCode(r.URL.Query().Get("t")) {
 		if session, err := s.newSession(); err == nil {
 			location = "/#s=" + session
+			if route != "" {
+				location += "&to=" + url.QueryEscape(route)
+			}
 		}
 	}
 	w.Header().Set("Location", location)
 	w.WriteHeader(http.StatusFound)
+}
+
+// maxRouteLength is the longest route a sign-in address may carry.
+const maxRouteLength = 300
+
+// validRoute reports whether text is a route the app may open after a sign-in: #/ and then
+// letters, digits and / ? = & , . _ - + %, as the routes of assets/js/router.js are written.
+// session.js checks the same before it puts the route in the address bar.
+func validRoute(text string) bool {
+	if len(text) > maxRouteLength || !strings.HasPrefix(text, "#/") {
+		return false
+	}
+	for index := 2; index < len(text); index++ {
+		character := text[index]
+		switch {
+		case character >= '0' && character <= '9', character >= 'a' && character <= 'z',
+			character >= 'A' && character <= 'Z', strings.IndexByte("/?=&,._-+%", character) >= 0:
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // POST /api/sign-in-code: a fresh sign-in code, for a second `troy ui` that opens the app of

@@ -134,6 +134,34 @@ test('a fragment that is not a secret is still taken out of the address, and kep
   }
 });
 
+test('a sign-in address that says where to open puts that route in the address, and only a route', () => {
+  const route = '#/p/3/now?r=42';
+  const scope = fakeWindow(`#s=${SECRET}&to=${encodeURIComponent(route)}`);
+  assert.equal(adoptSecret(scope), SECRET);
+  assert.equal(scope.location.hash, route, 'the router reads the route next');
+  assert.deepEqual(scope.replaced, [{ state: { scroll: 0 }, address: `/${route}` }]);
+
+  // What Go's url.QueryEscape writes: a space as +, a + as %2B.
+  const settings = fakeWindow(`#s=${SECRET}&to=%23%2Fsettings%2Fclients`);
+  assert.equal(adoptSecret(settings), SECRET);
+  assert.equal(settings.location.hash, '#/settings/clients');
+
+  for (const to of ['javascript%3Aalert(1)', '%23%2F%3Cb%3E', 'https%3A%2F%2Fexample.com%2F', '%23%2Fp%2F3%20x', '%E0%A4%A', '%23%2F' + 'a'.repeat(300)]) {
+    const scope = fakeWindow(`#s=${SECRET}&to=${to}`);
+    assert.equal(adoptSecret(scope), null, to);
+    assert.equal(scope.location.hash, '', `${to}: neither the secret nor the route stays`);
+  }
+  for (const rest of ['&go=%23%2Fsettings', '&to=%23%2Fsettings&more', '&']) {
+    const scope = fakeWindow(`#s=${SECRET}${rest}`);
+    assert.equal(adoptSecret(scope), null, rest);
+    assert.equal(scope.location.hash, '', rest);
+  }
+
+  const refused = fakeWindow(`#s=${SECRET}&to=${encodeURIComponent(route)}`, { history: false });
+  assert.equal(adoptSecret(refused), SECRET);
+  assert.equal(refused.location.hash, route, 'location.hash is the fallback when replaceState refuses');
+});
+
 test('without working storage the secret is kept in memory for this page, and the address is still cleaned', () => {
   const scope = fakeWindow(`#s=${SECRET}`, { storage: BROKEN, history: false });
   assert.equal(adoptSecret(scope), SECRET);
