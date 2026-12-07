@@ -23,7 +23,7 @@ import (
 // added here.
 func Commands() []Command {
 	return []Command{
-		mcpCommand, uiCommand, nowCommand, contextCommand, searchCommand, readCommand, projectsCommand, newProjectCommand,
+		mcpCommand, uiCommand, appCommand, nowCommand, contextCommand, searchCommand, readCommand, projectsCommand, newProjectCommand,
 		exportCommand, backupCommand, statsCommand, guideCommand, connectCommand, demoCommand,
 		doctorCommand, versionCommand,
 	}

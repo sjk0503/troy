@@ -25,8 +25,8 @@ version. It is commit `0b7125b` on `main`: `git show 0b7125b:Sources/TroyCore/Sc
 ## Rules that are easy to miss
 
 - Everything internal is English: code, comments, MCP tool text, CLI output, hook output,
-  errors. Korean appears only in user-facing strings of the web app, written at the call site
-  as `L("English", "한국어")`.
+  errors. Korean appears only in user-facing strings of the web app and of the tray icon's
+  menu (`internal/cli/app.go`), written at the call site as `L("English", "한국어")`.
 - This repository is public. Never put a person's folder names, project or customer names,
   usage numbers or anything from their local Troy database into code, tests, docs or
   commit messages. Use made-up examples (`/Users/me/dev/shop`, `C:\Users\me\dev\shop`).

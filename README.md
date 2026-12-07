@@ -19,10 +19,10 @@
 Claude Code ──┐
 Codex ────────┼── troy mcp (one process per client, stdio) ──┐
 Cursor ───────┘                                              ├── troy.db (SQLite, WAL)
-browser ───────── troy ui (127.0.0.1 only) ──────────────────┘
+browser ───────── troy app or troy ui (127.0.0.1 only) ──────┘
 ```
 
-Every AI client starts its own `troy mcp` process. There is no background service. `troy ui` is one more process on the same file: it serves the app to your browser and refreshes it when anything changes. Agents keep working when the app is closed.
+Every AI client starts its own `troy mcp` process. Nothing else has to run. `troy app` is one more process on the same file: it keeps Troy's icon in the menu bar (macOS), the notification area (Windows) or the system tray (Linux), and serves the app to your browser, which it refreshes when anything changes. `troy ui` serves the app without the icon. Agents keep working when the app is closed.
 
 ## Install
 
@@ -66,14 +66,14 @@ powershell -ExecutionPolicy Bypass -File Scripts\install.ps1
 | | macOS | Linux | Windows |
 |---|---|---|---|
 | The command | `~/.local/bin/troy` | `~/.local/bin/troy` | `%LOCALAPPDATA%\Programs\Troy\troy.exe` |
-| A launcher that runs `troy ui --detach` | `~/Applications/Troy.app` | `~/.local/share/applications/troy.desktop` | Start Menu shortcut "Troy" |
+| A launcher that runs `troy app` | `~/Applications/Troy.app` | `~/.local/share/applications/troy.desktop` | Start Menu shortcut "Troy" |
 | PATH | warns when `~/.local/bin` is not on it | warns when `~/.local/bin` is not on it | adds the folder to your user PATH |
 
 No administrator rights are needed. `PREFIX_BIN` changes the folder of the command on macOS and Linux. The new binary is written next to the old one and renamed over it, so a running MCP server is never left with half a file. On Windows, if the replacement is refused, close the AI clients that run Troy and run the install again.
 
 **Updating:** run the same install again (`git pull --ff-only && make install` in a source checkout). Your projects and records stay where they are. Restart connected AI clients so they start the new `troy mcp`.
 
-**Uninstalling:** `make uninstall` or `Scripts/install.sh --uninstall` (macOS, Linux), `install.ps1 -Uninstall` (Windows). This removes the command and the launcher the script made, and the PATH entry on Windows. It never touches your data.
+**Uninstalling:** `make uninstall` or `Scripts/install.sh --uninstall` (macOS, Linux), `install.ps1 -Uninstall` (Windows). This removes the command and the launcher the script made, the entry that starts Troy at login when Troy made it, and the PATH entry on Windows. It never touches your data.
 
 ## Connect an AI client
 
@@ -232,7 +232,7 @@ These are warnings, never locks on your work. A session that crashed cannot bloc
 
 ## The app
 
-`troy ui` opens the app in your browser. Each screen answers one question:
+`troy app` (or the Troy launcher) opens the app in your browser and keeps Troy's icon where your system keeps the icons of programs that run in the background. Each screen answers one question:
 
 - **Now**: what is happening in a project. In progress first, with who holds each task and whether that session is still live, then what can start, what is blocked, what collides, the decisions in effect and what changed recently.
 - **Graph**, in two views. The project map lays every record out by the flow of work, earlier on the left, grouped under their parent tasks. The focus view puts one record in the middle with each kind of neighbour in a fixed place: what it needs first on the left, what it unblocks on the right, what it belongs to above, what it contains below.
@@ -254,7 +254,9 @@ The app runs on this computer only. The server listens on 127.0.0.1 and answers 
 
 The app needs a browser from 2023 or later: Chrome or Edge 111, Firefox 113, Safari 16.4. It has been checked in Chromium on every change; Firefox and Safari have not been tried yet.
 
-`troy ui` runs until you stop it with Ctrl+C. `troy ui --detach` starts it in the background, where it stops by itself about ten minutes after its last window is closed; the launcher the installer makes runs exactly that. A second `troy ui` for the same database opens the server that is already running instead of starting another.
+**The icon.** `troy app` puts Troy's icon in the menu bar on macOS, in the notification area of the taskbar on Windows and in the system tray on Linux (KDE, Xfce, Cinnamon, MATE and others; GNOME needs the AppIndicator extension). Beside it (in its tooltip on Windows), the number of records in progress. Its menu lists them, each opening the app at that record, and has **Open Troy**, **Settings…**, **Open at Login** and **Quit Troy**. On Windows and Linux a click on the icon opens the app, and the other button opens the menu. The menu is in Korean when your system's language is Korean, and in English otherwise. The server behind the app runs as long as the icon is there; **Quit Troy** ends both. A second `troy app` for the same database opens the one that is running. `troy app --no-open` starts without opening the app, `--detach` starts it in the background (what the macOS and Linux launchers run), and `--login on` or `--login off` does what **Open at Login** does: a launch agent on macOS (`~/Library/LaunchAgents/dev.troy.app.plist`), a value under `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run` on Windows, an autostart entry on Linux (`~/.config/autostart/troy.desktop`). Where the desktop has no place for the icon, `troy app` opens the app and stops by itself some minutes after its window is closed, as `troy ui --detach` does.
+
+`troy ui` serves the app without the icon. It runs until you stop it with Ctrl+C. `troy ui --detach` starts it in the background, where it stops by itself about ten minutes after its last window is closed. A second `troy ui` for the same database opens the server that is already running (that of `troy app` too) instead of starting another.
 
 ## Command line
 
@@ -266,6 +268,7 @@ usage: troy [--db <path>] <command> [options]
 commands:
   mcp          Run the MCP server on stdin and stdout (what AI clients start).
   ui           Open the Troy app in your browser: what is in progress, the graph, records and settings. It runs a small server on this computer only, until you stop it (Ctrl+C). --detach starts it in the background, where it stops by itself some minutes after its window is closed.
+  app          Keep Troy running with its icon in the menu bar (macOS), the notification area (Windows) or the system tray (Linux). The icon's menu shows what is in progress and opens the app. --no-open starts it without opening the app, --detach starts it in the background, and --login on or off sets whether it starts when you log in.
   now          Show what is in progress and what can start, in every active project.
   context      Print the project's state: in progress, ready, blocked, decisions. In a folder without a project whose first save creates one (a git repository, or a work folder at least two levels below the home folder), print how. --quiet prints nothing when neither applies and never fails (for session-start hooks).
   search       Find records whose title, tags or body contain every word.
@@ -338,7 +341,7 @@ Not inside one session. In the scenario measured it saved a whole session: the o
 - The database is the same file, used as it is: on macOS still `~/Library/Application Support/Troy/troy.db`. Nothing is converted.
 - `make install` replaces `~/.local/bin/troy`, which 0.2 linked into the app. Registered clients and hooks call that path, so they keep working. Restart them to load the new server.
 - The old `/Applications/Troy.app` still opens the same data. Quit it and move it to the Trash when you no longer want it; the installer reminds you when it finds it.
-- The new app has no menu bar icon, no global hotkey and no start at login. In their place: `troy ui` (or the Troy launcher in `~/Applications`, Spotlight or the Dock), and `troy now` for a glance in a terminal.
+- The menu bar icon is back with `troy app` (the Troy launcher in `~/Applications`, Spotlight or the Dock runs it), with the records in progress in its menu and **Open at Login**. Its menu opens the app in a browser window instead of a panel. There is no global hotkey; `troy now` gives a glance in a terminal.
 
 ## Development
 

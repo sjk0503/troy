@@ -44,7 +44,7 @@ client's server configuration.
 | Package | What it holds |
 |---|---|
 | `cmd/troy` | The entry point. A few lines. |
-| `internal/cli` | The `troy` commands, `troy ui` among them. |
+| `internal/cli` | The `troy` commands, `troy app` and `troy ui` among them. |
 | `internal/mcp` | JSON-RPC over stdio, the tools, the text agents read, the folder and repository rules. |
 | `internal/core` | SQLite storage, schema, read and write rules, search, links, advisories. |
 | `internal/sqlitedb` | A thin wrapper over one SQLite connection. |
@@ -53,6 +53,7 @@ client's server configuration.
 | `internal/clients` | Registering with AI clients, the session-start hook, careful edits of their settings files. |
 | `internal/web` | The local HTTP server and JSON API (`docs/HTTP-API.md`). |
 | `internal/web/assets` | The web app: plain HTML, CSS and ES modules, embedded in the binary. |
+| `internal/tray` | Troy's icon and its menu, for `troy app`: the macOS menu bar (AppKit through the Objective-C runtime, with a small assembly trampoline per processor), the Windows notification area, the Linux system tray (StatusNotifierItem over a D-Bus client of its own). |
 | `bench/handoff` | The handoff benchmark behind the numbers in `docs/RESEARCH.md`: a small project of its own (a separate Go module), hidden checks, and Python scripts that prepare, score and price sessions. Not part of the build. |
 
 ## The earlier version

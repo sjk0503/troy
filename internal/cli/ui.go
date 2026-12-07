@@ -31,14 +31,9 @@ var uiCommand = Command{
 	Summary: "Open the Troy app in your browser: what is in progress, the graph, records and settings. It runs a small server on this computer only, until you stop it (Ctrl+C). --detach starts it in the background, where it stops by itself some minutes after its window is closed.",
 	Flags:   []string{"no-open", "detach"}, Options: []string{"port", "idle-exit"},
 	Run: func(parsed Parsed, console *Console, context Context) (int, error) {
-		port := 0
-		if given, err := parsed.Int("port"); err != nil {
+		port, err := portOption(parsed)
+		if err != nil {
 			return 0, err
-		} else if given != nil {
-			if *given < 1 || *given > 65535 {
-				return 0, &UsageError{Message: fmt.Sprintf("--port must be between 1 and 65535, got %d.", *given)}
-			}
-			port = *given
 		}
 		idle := time.Duration(0)
 		if given, err := parsed.Int("idle-exit"); err != nil {
@@ -50,11 +45,7 @@ var uiCommand = Command{
 			idle = time.Duration(*given) * time.Second
 		}
 		open := !parsed.Flags["no-open"]
-
-		database := core.ExpandTilde(databasePath(context))
-		if absolute, err := filepath.Abs(database); err == nil {
-			database = absolute
-		}
+		database := absoluteDatabase(context)
 
 		// One server per database: a second `troy ui` shows the one that is running.
 		if address, running := web.Running(database); running {
@@ -72,6 +63,28 @@ var uiCommand = Command{
 		}
 		return serve(database, port, open, idle, console)
 	},
+}
+
+// portOption is --port: 0 when it is not given, for a free port.
+func portOption(parsed Parsed) (int, error) {
+	given, err := parsed.Int("port")
+	if err != nil || given == nil {
+		return 0, err
+	}
+	if *given < 1 || *given > 65535 {
+		return 0, &UsageError{Message: fmt.Sprintf("--port must be between 1 and 65535, got %d.", *given)}
+	}
+	return *given, nil
+}
+
+// absoluteDatabase is the database the command line names, as an absolute path: the state
+// file and a login item hold it so.
+func absoluteDatabase(context Context) string {
+	database := core.ExpandTilde(databasePath(context))
+	if absolute, err := filepath.Abs(database); err == nil {
+		database = absolute
+	}
+	return database
 }
 
 // serve runs the server in this process until it is interrupted or idle for too long.
@@ -97,10 +110,6 @@ func serve(database string, port int, open bool, idle time.Duration, console *Co
 // startDetached starts `troy ui` again as a process of its own, waits until that server
 // answers, and returns. The new process opens the browser itself.
 func startDetached(database string, port int, open bool, console *Console) (int, error) {
-	self, err := os.Executable()
-	if err != nil {
-		return 0, &Failure{Message: "Cannot find the troy program to start it in the background: " + err.Error()}
-	}
 	arguments := []string{"--db", database, "ui", "--idle-exit", strconv.Itoa(int(detachedIdle / time.Second))}
 	if port != 0 {
 		arguments = append(arguments, "--port", strconv.Itoa(port))
@@ -108,12 +117,9 @@ func startDetached(database string, port int, open bool, console *Console) (int,
 	if !open {
 		arguments = append(arguments, "--no-open")
 	}
-	command := exec.Command(self, arguments...)
-	detach(command)
-	if err := command.Start(); err != nil {
+	if err := spawnDetached(arguments); err != nil {
 		return 0, &Failure{Message: "Cannot start Troy in the background: " + err.Error()}
 	}
-	_ = command.Process.Release()
 
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
@@ -125,6 +131,21 @@ func startDetached(database string, port int, open bool, console *Console) (int,
 		time.Sleep(150 * time.Millisecond)
 	}
 	return 0, &Failure{Message: "Troy did not start in the background within 10 seconds. Run 'troy ui' without --detach to see why."}
+}
+
+// spawnDetached starts this program with arguments as a process of its own (see detach) and
+// does not wait for it.
+func spawnDetached(arguments []string) error {
+	self, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("cannot find the troy program: %w", err)
+	}
+	command := exec.Command(self, arguments...)
+	detach(command)
+	if err := command.Start(); err != nil {
+		return err
+	}
+	return command.Process.Release()
 }
 
 // uiDeps connects the server to the packages it does not know: the text agents read, the

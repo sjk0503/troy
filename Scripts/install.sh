@@ -37,6 +37,17 @@ if [ "${1:-}" = "--uninstall" ]; then
         rm -f "$launcher"
         echo "Removed $launcher"
     fi
+    # What "Open at login" in the icon's menu (troy app --login on) added, when troy wrote it.
+    case "$OS" in
+        Darwin) login="$HOME/Library/LaunchAgents/dev.troy.app.plist"; mark="Written by troy: Open at login." ;;
+        *) login="${XDG_CONFIG_HOME:-$HOME/.config}/autostart/troy.desktop"; mark="X-Troy-Login-Item=1" ;;
+    esac
+    if [ -f "$login" ] && grep -qF "$mark" "$login"; then
+        # A launch agent that launchd loaded at login is unloaded too, which ends that troy app.
+        [ "$OS" != "Darwin" ] || launchctl bootout "gui/$(id -u)/dev.troy.app" >/dev/null 2>&1 || true
+        rm -f "$login"
+        echo "Removed $login"
+    fi
     case "$OS" in
         Darwin) data="$HOME/Library/Application Support/Troy" ;;
         *) data="${XDG_DATA_HOME:-$HOME/.local/share}/troy" ;;
@@ -104,7 +115,8 @@ chmod 755 "$PREFIX_BIN/.troy.new"
 mv -f "$PREFIX_BIN/.troy.new" "$PREFIX_BIN/troy"
 [ -z "$CLEANUP" ] || rm -rf "$CLEANUP"
 
-# A launcher, so Troy can be opened like any other app. It only runs `troy ui`.
+# A launcher, so Troy can be opened like any other app. It runs `troy app`, which keeps Troy's
+# icon in the menu bar (or the system tray) and opens the app.
 launcher="$(launcher_path)"
 if [ "$OS" = "Darwin" ]; then
     if [ ! -e "$launcher" ] || [ -f "$launcher/Contents/Resources/made-by-troy-install" ]; then
@@ -112,7 +124,7 @@ if [ "$OS" = "Darwin" ]; then
         mkdir -p "$launcher/Contents/MacOS" "$launcher/Contents/Resources"
         cat > "$launcher/Contents/MacOS/Troy" <<EOF
 #!/bin/sh
-exec "$PREFIX_BIN/troy" ui --detach
+exec "$PREFIX_BIN/troy" app --detach
 EOF
         chmod 755 "$launcher/Contents/MacOS/Troy"
         # The icon is next to this script in a release archive and in Resources in a checkout.
@@ -148,7 +160,7 @@ else
 Type=Application
 Name=Troy
 Comment=Project memory for AI coding agents
-Exec="$PREFIX_BIN/troy" ui --detach
+Exec="$PREFIX_BIN/troy" app --detach
 Terminal=false
 Categories=Development;
 X-Troy-Install=1
@@ -162,7 +174,8 @@ echo "Installed $PREFIX_BIN/troy ($("$PREFIX_BIN/troy" version 2>/dev/null || ec
 echo ""
 echo "Next:"
 echo "  troy connect      set up your AI client (Claude Code, Codex, ...)"
-echo "  troy ui           open the app in your browser"
+echo "  troy app          open the app, with Troy's icon in the menu bar or system tray"
+echo "  troy ui           open the app in your browser only"
 case ":$PATH:" in
     *":$PREFIX_BIN:"*) ;;
     *)

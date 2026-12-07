@@ -7,7 +7,8 @@
 # this checkout (when Go is installed), then the latest release from GitHub.
 #
 # It puts troy.exe in %LOCALAPPDATA%\Programs\Troy, adds that folder to your user PATH and makes
-# a Start Menu shortcut that opens the app (troy ui). Your data is never touched.
+# a Start Menu shortcut that opens the app with its icon in the notification area (troy app).
+# Your data is never touched.
 param(
     [string]$Source = "",
     [string]$Repo = "sjk0503/troy",
@@ -22,6 +23,17 @@ $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $target = Join-Path $InstallDir "troy.exe"
 $shortcut = Join-Path ([Environment]::GetFolderPath("Programs")) "Troy.lnk"
 
+# The `troy app` processes of this troy.exe: they keep the file open, so it cannot be replaced
+# or removed while they run.
+function Get-AppProcesses {
+    Get-CimInstance Win32_Process -Filter "Name = 'troy.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.ExecutablePath -ieq $target -and $_.CommandLine -match '\sapp(\s|$)' }
+}
+
+# The value of the Run key that "Open at login" in the icon's menu adds (troy app --login on).
+# It is troy's when its command line ends in " app --no-open".
+$runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+
 function Get-UserPathEntries {
     $current = [Environment]::GetEnvironmentVariable("Path", "User")
     if ([string]::IsNullOrEmpty($current)) { return @() }
@@ -29,6 +41,14 @@ function Get-UserPathEntries {
 }
 
 if ($Uninstall) {
+    foreach ($process in @(Get-AppProcesses)) {
+        Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue
+    }
+    $login = (Get-ItemProperty -Path $runKey -Name "Troy" -ErrorAction SilentlyContinue).Troy
+    if ($login -and $login.EndsWith(" app --no-open")) {
+        Remove-ItemProperty -Path $runKey -Name "Troy"
+        Write-Host "Removed the Troy entry from the programs that start at sign-in"
+    }
     if (Test-Path -LiteralPath $shortcut) {
         Remove-Item -LiteralPath $shortcut -Force
         Write-Host "Removed $shortcut"
@@ -94,6 +114,18 @@ New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
 # MCP server) is replaced in one step or not at all.
 $staged = Join-Path $InstallDir "troy.new.exe"
 Copy-Item -LiteralPath $Source -Destination $staged -Force
+# A running `troy app` holds troy.exe: it is stopped, and started again afterwards with the
+# arguments it had (without opening a window).
+$restart = @()
+foreach ($process in @(Get-AppProcesses)) {
+    $line = $process.CommandLine
+    $rest = if ($line.StartsWith('"')) { $line.Substring($line.IndexOf('"', 1) + 1) } else { $line.Substring($line.IndexOf(' ') + 1) }
+    $rest = $rest.Trim()
+    if ($rest -notmatch '(^|\s)--no-open(\s|$)') { $rest += " --no-open" }
+    $restart += $rest
+    Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue
+}
+if ($restart.Count -gt 0) { Start-Sleep -Milliseconds 500 }
 try {
     Move-Item -LiteralPath $staged -Destination $target -Force
 } catch {
@@ -116,11 +148,15 @@ if (-not $NoShortcut) {
     $shell = New-Object -ComObject WScript.Shell
     $link = $shell.CreateShortcut($shortcut)
     $link.TargetPath = $target
-    $link.Arguments = "ui --detach"
+    $link.Arguments = "app"
     $link.WorkingDirectory = $env:USERPROFILE
     $link.WindowStyle = 7
     $link.Description = "Troy: project memory for AI coding agents"
     $link.Save()
+}
+
+foreach ($arguments in $restart) {
+    Start-Process -FilePath $target -ArgumentList $arguments -WindowStyle Hidden
 }
 
 $version = & $target version
@@ -130,7 +166,8 @@ if (-not $NoShortcut) { Write-Host "Shortcut  $shortcut" }
 Write-Host ""
 Write-Host "Next:"
 Write-Host "  troy connect      set up your AI client (Claude Code, Codex, ...)"
-Write-Host "  troy ui           open the app in your browser"
+Write-Host "  troy app          open the app, with Troy's icon in the notification area"
+Write-Host "  troy ui           open the app in your browser only"
 if (-not $onPath) {
     Write-Host ""
     Write-Host "$InstallDir was added to your PATH. Open a new terminal (and restart your AI client) to use it."

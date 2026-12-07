@@ -17,7 +17,7 @@ format did not change: a file written by 0.2 opens as it is, and the other way r
 | Part | Package | What it does |
 |---|---|---|
 | Entry point | `cmd/troy` | A few lines that hand the arguments to `internal/cli`. |
-| Command line | `internal/cli` | Every `troy` command: `troy mcp` runs the server, `troy ui` the app, `troy context --quiet` is the session-start hook; the others print the same text for people and scripts. |
+| Command line | `internal/cli` | Every `troy` command: `troy mcp` runs the server, `troy app` the icon and the app, `troy ui` the app alone, `troy context --quiet` is the session-start hook; the others print the same text for people and scripts. |
 | MCP server and tools | `internal/mcp` | JSON-RPC over stdio, the eight tools, the text agents read, and the rules that decide which project a folder belongs to. |
 | Storage | `internal/core` | One SQLite file, the schema, every read and write rule, search, link rules, advisories. Nothing else touches the database. |
 | SQLite connection | `internal/sqlitedb` | A thin wrapper over one connection of the pure-Go driver (`modernc.org/sqlite`). |
@@ -26,14 +26,15 @@ format did not change: a file written by 0.2 opens as it is, and the other way r
 | Clients | `internal/clients` | Registering with AI clients, the session-start hook, careful edits of their settings files. |
 | Web server | `internal/web` | The local HTTP server and JSON API ([HTTP-API.md](HTTP-API.md)). |
 | Web app | `internal/web/assets` | Plain HTML, CSS and ES modules, embedded in the binary. |
+| Icon | `internal/tray` | Troy's icon and its menu: the menu bar on macOS (AppKit through the Objective-C runtime), the notification area on Windows (the shell's functions), the system tray on Linux (StatusNotifierItem over D-Bus, spoken by the package itself). |
 
 Two dependencies: `modernc.org/sqlite` and `golang.org/x/sys`. There is no cgo, so every
 target builds on any machine (see Building and releasing).
 
 ## Processes
 
-There is no daemon. Every AI client starts its own `troy mcp` process over stdio. `troy ui` is
-one more process, the session-start hook is a process that runs once and exits, and so is
+There is no daemon. Every AI client starts its own `troy mcp` process over stdio. `troy app`
+(or `troy ui`) is one more process, the session-start hook is a process that runs once and exits, and so is
 every other command. All of them open the same file:
 
 | System | Database |
@@ -1159,7 +1160,8 @@ what the launchers that `install.sh` and `install.ps1` add run, so the app stops
 some minutes after its window is closed.
 
 **One server per database.** Once the server listens it writes `ui.json` next to the database:
-its process id, port, the secret of the run (`token`), start time, database and version,
+its process id, port, the secret of the run (`token`), start time, database and version (and
+`"app": true` when `troy app` runs it),
 readable only by the person (mode 0600; on Windows an access list for the current account
 only, inheriting nothing). A second `troy ui` reads the file and asks the server it names,
 with the run secret as `Authorization: Bearer` and within about two seconds each:
@@ -1243,7 +1245,71 @@ and the web app's tests check the same samples.
 **Both languages at the call site.** The app is English and Korean, written where the text is
 used, `L("Open project", "프로젝트 열기")`. The language follows the browser unless the person
 chose one. There is no strings file: anything a person reads in the app needs both languages.
-Everything else (code, comments, MCP text, command line output, errors) is English.
+The menu of Troy's icon follows the same rule (see The icon). Everything else (code, comments,
+MCP text, command line output, errors) is English.
+
+## The icon
+
+`troy app` is Troy as a program that keeps running: its icon sits where the system keeps the
+icons of programs that run in the background, and the server of the web app runs in the same
+process for as long as the icon is there, with no idle limit. Troy 0.2 had its icon in the
+macOS menu bar; this brings it back on every system.
+
+| | macOS | Windows | Linux |
+|---|---|---|---|
+| Where | the menu bar | the notification area of the taskbar | the system tray of the desktop |
+| How | an `NSStatusItem`, AppKit called through the Objective-C runtime | `Shell_NotifyIconW` and a hidden window | a StatusNotifierItem with a `com.canonical.dbusmenu` menu, on the session bus |
+| The image | the SF Symbol Troy 0.2 used, as a template image | the app icon, drawn for the size the system asks | the app icon, drawn at six sizes |
+| A click on the icon | opens the menu | opens the app (the menu on the other button) | opens the app (the menu on the other button) |
+| The count of records in progress | beside the icon | in the tooltip | as the label beside the icon, where the desktop shows one |
+| No place for the icon | no window server (over ssh) | no taskbar | no display, no session bus, or no `org.kde.StatusNotifierWatcher` (GNOME without the AppIndicator extension) |
+| Open at login | `~/Library/LaunchAgents/dev.troy.app.plist` | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `Troy` | `$XDG_CONFIG_HOME/autostart/troy.desktop` |
+
+**No cgo, no library.** `internal/tray` reaches each system with what Go and
+`golang.org/x/sys` already have. On macOS it loads AppKit with `dlopen` when the icon is shown,
+so no other command pays for it, and sends messages with `objc_msgSend` through a small
+assembly trampoline per processor (`objc_darwin_arm64.s`, `objc_darwin_amd64.s`) that puts
+integer and floating point arguments in their registers; the runtime's own call into libSystem
+(`syscall.syscall6`, as `internal/core` uses for `getattrlist`) runs it. Nothing in Objective-C
+calls back into Go: the menu's items send their action, `addObject:`, to an `NSMutableArray`,
+and the event loop (`nextEventMatchingMask:untilDate:inMode:dequeue:`, a quarter of a second at
+a time) reads the tags of the items in it. AppKit runs on the main thread only, so the package
+locks the main goroutine to it in `init`, and `troy app` runs the icon on the main goroutine.
+On Linux the package speaks the D-Bus wire protocol itself (`dbus.go`: authentication,
+marshalling in both byte orders, calls, replies and signals) and registers again when the tray
+restarts. On Windows the icon is added again when Explorer restarts (`TaskbarCreated`), and a
+program started at sign-in, before the taskbar is up, tries for a few seconds.
+
+**The menu** lists the records in progress of the active projects, most recently changed
+first, eight at most, then one item for the rest; a record whose session has ended says so.
+Choosing one opens the app at it (`#/p/<project>/now?r=<id>`). It has **Open Troy**,
+**Settings…**, **Open at Login** (a check mark) and **Quit Troy**. The menu is read from the
+database again every two seconds, and at once after a write of this process, and given to the
+icon when it changed. Its words are English, or Korean where the system's language is Korean
+(the first preferred language on macOS, the user interface language on Windows, the locale
+variables on Linux), written as `L("Open Troy", "Troy 열기")` in `internal/cli/app.go`.
+
+**Opening the app at a place.** The server hands `troy app` a function that makes sign-in
+addresses in the process (`web.Options.Ready`), with a route: `/?t=<code>&go=<route>`. The
+server checks the route, carries it past the sign-in in the fragment (`/#s=<secret>&to=<route>`)
+and the app puts it in the address in place of the secret ([HTTP-API.md](HTTP-API.md)).
+
+**One app per database.** `troy app` writes `"app": true` into `ui.json`. A second `troy app`
+finds it there (`web.RunningApp`) and opens it instead of starting another; `troy ui` opens it
+too, as it opens any running server. The icon comes first and the server starts once it is in
+place, so a `troy app` that cannot show its icon has started nothing. Then it does what
+`troy ui --detach` does when it was asked to open the app (it opens it, and stops ten minutes
+after its window is closed), and at login (`--no-open`) it looks for a place again every
+three seconds for two minutes, because a program started at login can be quicker than the
+desktop's tray, and then gives up.
+
+**Open at login** writes the entry of the system (the table above) to run
+`troy --db <database> app --no-open`. Every entry carries a mark of Troy's (a comment in the
+launch agent, `X-Troy-Login-Item=1` in the autostart entry, a command line that ends in
+` app --no-open` in the Run value), and only a marked entry is replaced or removed; the
+installers remove a marked one on `--uninstall`. The launch agent has no `KeepAlive`, so
+**Quit Troy** stays quit. On Windows `troy app` started from a shortcut, the file explorer or
+at sign-in lets go of the console window Windows gave it (`FreeConsole`).
 
 ## What it costs and whether it is used
 

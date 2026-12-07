@@ -20,6 +20,14 @@ func detach(command *exec.Cmd) {
 	}
 }
 
+// freeConsole lets go of the console window, which closes once no process uses it.
+func freeConsole() {
+	procedure := windows.NewLazySystemDLL("kernel32.dll").NewProc("FreeConsole")
+	if procedure.Find() == nil {
+		procedure.Call()
+	}
+}
+
 // StartedByDoubleClick reports whether this process has a console window all to itself, which
 // is what Windows gives a console program opened from the file explorer. Started from a
 // terminal, a script or another program it shares the console (or has none), and the answer

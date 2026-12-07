@@ -19,10 +19,10 @@
 Claude Code ──┐
 Codex ────────┼── troy mcp (클라이언트마다 프로세스 하나, stdio) ──┐
 Cursor ───────┘                                                   ├── troy.db (SQLite, WAL)
-브라우저 ──────── troy ui (127.0.0.1 전용) ─────────────────────────┘
+브라우저 ──────── troy app 또는 troy ui (127.0.0.1 전용) ──────────┘
 ```
 
-AI 클라이언트는 각자 `troy mcp` 프로세스를 띄웁니다. 백그라운드 서비스는 없습니다. `troy ui`도 같은 파일을 여는 프로세스 하나로, 브라우저에 앱을 보여 주고 무엇이든 바뀌면 화면을 갱신합니다. 앱을 닫아 두어도 에이전트는 계속 Troy를 씁니다.
+AI 클라이언트는 각자 `troy mcp` 프로세스를 띄웁니다. 그 밖에 따로 돌아야 하는 것은 없습니다. `troy app`도 같은 파일을 여는 프로세스 하나로, Troy 아이콘을 메뉴 막대(macOS), 알림 영역(Windows), 시스템 트레이(Linux)에 두고 브라우저에 앱을 보여 주며, 무엇이든 바뀌면 화면을 갱신합니다. `troy ui`는 아이콘 없이 앱만 보여 줍니다. 앱을 닫아 두어도 에이전트는 계속 Troy를 씁니다.
 
 ## 설치
 
@@ -66,14 +66,14 @@ powershell -ExecutionPolicy Bypass -File Scripts\install.ps1
 | | macOS | Linux | Windows |
 |---|---|---|---|
 | 명령 | `~/.local/bin/troy` | `~/.local/bin/troy` | `%LOCALAPPDATA%\Programs\Troy\troy.exe` |
-| `troy ui --detach`를 실행하는 실행기 | `~/Applications/Troy.app` | `~/.local/share/applications/troy.desktop` | 시작 메뉴의 "Troy" 바로 가기 |
+| `troy app`을 실행하는 실행기 | `~/Applications/Troy.app` | `~/.local/share/applications/troy.desktop` | 시작 메뉴의 "Troy" 바로 가기 |
 | PATH | `~/.local/bin`이 PATH에 없으면 알려 줌 | `~/.local/bin`이 PATH에 없으면 알려 줌 | 사용자 PATH에 폴더를 추가 |
 
 관리자 권한은 필요 없습니다. macOS와 Linux에서는 `PREFIX_BIN`으로 명령이 들어갈 폴더를 바꿀 수 있습니다. 새 실행 파일은 기존 파일 옆에 먼저 쓴 다음 이름을 바꿔 덮어쓰므로, 실행 중인 MCP 서버가 반쯤 쓰인 파일을 만나는 일은 없습니다. Windows에서 교체가 거부되면 Troy를 쓰는 AI 클라이언트를 닫은 뒤 설치를 다시 실행하세요.
 
 **업데이트**는 같은 설치를 한 번 더 하면 됩니다(소스 폴더에서는 `git pull --ff-only && make install`). 프로젝트와 기록은 그대로 남습니다. 연결한 AI 클라이언트를 다시 시작해야 새 `troy mcp`를 씁니다.
 
-**제거**는 macOS와 Linux에서 `make uninstall` 또는 `Scripts/install.sh --uninstall`, Windows에서 `install.ps1 -Uninstall`입니다. 스크립트가 만든 명령과 실행기, Windows에서는 PATH 항목까지 지웁니다. 데이터는 건드리지 않습니다.
+**제거**는 macOS와 Linux에서 `make uninstall` 또는 `Scripts/install.sh --uninstall`, Windows에서 `install.ps1 -Uninstall`입니다. 스크립트가 만든 명령과 실행기, Troy가 만든 로그인 시 실행 항목, Windows에서는 PATH 항목까지 지웁니다. 데이터는 건드리지 않습니다.
 
 ## AI 클라이언트 연결
 
@@ -232,7 +232,7 @@ More: troy_context for the full state, troy_read {"ids":[…]} for bodies. Save 
 
 ## 앱
 
-`troy ui`를 실행하면 브라우저에서 앱이 열립니다. 화면마다 답하는 질문이 있습니다.
+`troy app`(또는 Troy 실행기)을 실행하면 브라우저에서 앱이 열리고, 백그라운드 프로그램의 아이콘이 놓이는 자리에 Troy 아이콘이 생깁니다. 화면마다 답하는 질문이 있습니다.
 
 - **현황**: 프로젝트에서 무슨 일이 벌어지고 있는지 보여 줍니다. 진행 중인 일이 맨 위에 담당자, 그 세션이 아직 실행 중인지와 함께 나오고, 이어서 바로 시작할 수 있는 일, 막힌 일, 충돌, 유효한 결정, 최근 변경이 나옵니다.
 - **그래프**는 두 가지로 봅니다. **전체 흐름**은 모든 기록을 작업 흐름 순서로 늘어놓습니다. 먼저 할 일이 왼쪽이고, 상위 작업 아래로 묶입니다. **기록 중심**은 기록 하나를 가운데 두고 이웃을 종류마다 정해진 자리에 놓습니다. 먼저 필요한 것은 왼쪽, 그 기록이 풀어 주는 일은 오른쪽, 속한 곳은 위, 포함하는 것은 아래입니다.
@@ -254,7 +254,9 @@ More: troy_context for the full state, troy_read {"ids":[…]} for bodies. Save 
 
 앱에는 2023년 이후의 브라우저가 필요합니다(Chrome과 Edge 111, Firefox 113, Safari 16.4 이상). 변경할 때마다 Chromium에서 확인했으며, Firefox와 Safari에서는 아직 시험하지 않았습니다.
 
-`troy ui`는 Ctrl+C로 멈출 때까지 실행됩니다. `troy ui --detach`는 백그라운드에서 시작하고, 마지막 창을 닫고 10분쯤 지나면 스스로 멈춥니다. 설치 스크립트가 만드는 실행기가 바로 이 명령을 실행합니다. 같은 데이터베이스로 `troy ui`를 한 번 더 실행하면 새로 띄우지 않고 이미 돌고 있는 서버를 엽니다.
+**아이콘.** `troy app`은 Troy 아이콘을 macOS에서는 메뉴 막대에, Windows에서는 작업 표시줄의 알림 영역에, Linux에서는 시스템 트레이에 둡니다(KDE, Xfce, Cinnamon, MATE 등. GNOME은 AppIndicator 확장이 필요합니다). 아이콘 옆에는(Windows에서는 툴팁에) 진행 중인 기록의 수가 나옵니다. 메뉴에는 진행 중인 기록이 나열되고, 하나를 고르면 앱이 그 기록을 연 채로 열립니다. 그 밖에 **Troy 열기**, **설정…**, **로그인 시 열기**, **Troy 종료**가 있습니다. Windows와 Linux에서는 아이콘을 클릭하면 앱이 열리고, 다른 버튼으로 메뉴가 열립니다. 시스템 언어가 한국어면 메뉴도 한국어로, 아니면 영어로 나옵니다. 앱 뒤의 서버는 아이콘이 있는 동안 계속 돌고, **Troy 종료**를 고르면 둘 다 끝납니다. 같은 데이터베이스로 `troy app`을 한 번 더 실행하면 이미 돌고 있는 쪽을 엽니다. `troy app --no-open`은 앱을 열지 않고 시작하고, `--detach`는 백그라운드에서 시작하며(macOS와 Linux의 실행기가 이렇게 실행합니다), `--login on`과 `--login off`는 **로그인 시 열기**와 같은 일을 합니다. macOS에서는 launch agent(`~/Library/LaunchAgents/dev.troy.app.plist`), Windows에서는 `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run` 아래의 값, Linux에서는 자동 시작 항목(`~/.config/autostart/troy.desktop`)을 씁니다. 데스크톱에 아이콘을 둘 자리가 없으면 `troy app`은 `troy ui --detach`처럼 앱을 열고, 창을 닫고 몇 분 지나면 스스로 멈춥니다.
+
+`troy ui`는 아이콘 없이 앱만 보여 줍니다. Ctrl+C로 멈출 때까지 실행되고, `troy ui --detach`는 백그라운드에서 시작해 마지막 창을 닫고 10분쯤 지나면 스스로 멈춥니다. 같은 데이터베이스로 `troy ui`를 한 번 더 실행하면 새로 띄우지 않고 이미 돌고 있는 서버(`troy app`의 서버도)를 엽니다.
 
 ## 명령줄
 
@@ -266,6 +268,7 @@ usage: troy [--db <path>] <command> [options]
 commands:
   mcp          Run the MCP server on stdin and stdout (what AI clients start).
   ui           Open the Troy app in your browser: what is in progress, the graph, records and settings. It runs a small server on this computer only, until you stop it (Ctrl+C). --detach starts it in the background, where it stops by itself some minutes after its window is closed.
+  app          Keep Troy running with its icon in the menu bar (macOS), the notification area (Windows) or the system tray (Linux). The icon's menu shows what is in progress and opens the app. --no-open starts it without opening the app, --detach starts it in the background, and --login on or off sets whether it starts when you log in.
   now          Show what is in progress and what can start, in every active project.
   context      Print the project's state: in progress, ready, blocked, decisions. In a folder without a project whose first save creates one (a git repository, or a work folder at least two levels below the home folder), print how. --quiet prints nothing when neither applies and never fails (for session-start hooks).
   search       Find records whose title, tags or body contain every word.
@@ -338,7 +341,7 @@ Troy는 에이전트가 자신을 어떻게 쓰는지 짧게 기록합니다. �
 - 데이터베이스는 같은 파일을 그대로 씁니다. macOS에서는 여전히 `~/Library/Application Support/Troy/troy.db`입니다. 변환하는 과정은 없습니다.
 - `make install`은 0.2가 앱 안으로 연결해 두었던 `~/.local/bin/troy`를 새 파일로 바꿉니다. 등록한 클라이언트와 훅은 그 경로를 부르므로 계속 동작합니다. 새 서버를 쓰려면 클라이언트를 다시 시작하세요.
 - 예전 `/Applications/Troy.app`도 같은 데이터를 엽니다. 더 쓰지 않는다면 종료하고 휴지통으로 옮기세요. 설치 스크립트가 그 앱을 찾으면 알려 줍니다.
-- 새 앱에는 메뉴바 아이콘, 전역 단축키, 로그인 시 실행이 없습니다. 대신 `troy ui`가 있고, `~/Applications`에 생기는 Troy 실행기를 Spotlight나 Dock에서 열 수도 있습니다. 터미널에서 훑어볼 때는 `troy now`를 씁니다.
+- 메뉴 막대 아이콘이 `troy app`으로 돌아왔습니다(`~/Applications`의 Troy 실행기를 Spotlight나 Dock에서 열면 이것이 실행됩니다). 메뉴에 진행 중인 기록이 나오고 **로그인 시 열기**도 있습니다. 메뉴에서 앱을 열면 패널 대신 브라우저 창이 열립니다. 전역 단축키는 없습니다. 터미널에서 훑어볼 때는 `troy now`를 씁니다.
 
 ## 개발
 
