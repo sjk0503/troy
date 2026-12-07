@@ -126,6 +126,23 @@ func TestProjectsCanBeListedCreatedChangedAndDeleted(t *testing.T) {
 	}
 }
 
+// The member a decoding error names is the same whether or not the toolchain puts list
+// indexes into the path (Go 1.27 does, Go 1.26 did not).
+func TestMemberPathLeavesOutListIndexes(t *testing.T) {
+	for field, want := range map[string]string{
+		"name":        "name",
+		"paths.0":     "paths",
+		"links.10.to": "links.to",
+		"links.to":    "links.to",
+		"0":           "",
+		"":            "",
+	} {
+		if got := memberPath(field); got != want {
+			t.Errorf("memberPath(%q) = %q, want %q", field, got, want)
+		}
+	}
+}
+
 func TestBodiesThatAreNotWhatAnEndpointTakes(t *testing.T) {
 	h := newHarness(t)
 	for body, want := range map[string]string{
@@ -137,6 +154,7 @@ func TestBodiesThatAreNotWhatAnEndpointTakes(t *testing.T) {
 		`{"name": 5}`:                    `"name" must be text.`,
 		`{"name": "Shop", "paths": "x"}`: `"paths" must be a list of text.`,
 		`{"name": "Shop", "paths": [1]}`: `"paths" must be text.`,
+		`{"paths": ["a", "b", true]}`:    `"paths" must be text.`,
 		`{"name": {"en": "Shop"}}`:       `"name" must be text.`,
 	} {
 		if got := h.post("/api/projects", body).wantError(http.StatusBadRequest, kindInvalid); got != want {
@@ -150,6 +168,9 @@ func TestBodiesThatAreNotWhatAnEndpointTakes(t *testing.T) {
 		t.Errorf("message %q", got)
 	}
 	if got := h.post("/api/records", `{"projectId": 1, "kind": "task", "title": "x", "links": [{"to": "2"}]}`).wantError(http.StatusBadRequest, kindInvalid); got != `"links.to" must be a whole number.` {
+		t.Errorf("message %q", got)
+	}
+	if got := h.post("/api/records", `{"projectId": 1, "kind": "task", "title": "x", "links": [{"to": 2}, {"to": 3}, {"to": 4}, {"to": 5}, {"to": 6}, {"to": 7}, {"to": 8}, {"to": 9}, {"to": 10}, {"to": 11}, {"to": 1.5}]}`).wantError(http.StatusBadRequest, kindInvalid); got != `"links.to" must be a whole number.` {
 		t.Errorf("message %q", got)
 	}
 	if projects, _ := h.store.Projects(true); len(projects) != 0 {

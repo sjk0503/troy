@@ -48,6 +48,23 @@ func needAppKit(t *testing.T) {
 	}
 }
 
+// needApplication also makes the NSApplication, as Run does before it builds a menu: a menu
+// item sends its action through NSApp, and without one the action goes nowhere. Like Run, it
+// needs a window server.
+func needApplication(t *testing.T) {
+	t.Helper()
+	needAppKit(t)
+	application := false
+	onMain(func() {
+		if application = windowServerSession(); application {
+			withPool(func() { send(class("NSApplication"), "sharedApplication") })
+		}
+	})
+	if !application {
+		t.Skip("no window server in this session")
+	}
+}
+
 // The bridge passes integers, objects, floating point values and text both ways.
 func TestObjectiveCCalls(t *testing.T) {
 	needAppKit(t)
@@ -120,7 +137,7 @@ func TestKoreanOffTheMainThread(t *testing.T) {
 // The menu's items reach the array they are aimed at, which is how the event loop learns
 // what was chosen.
 func TestMenuItemsAddThemselves(t *testing.T) {
-	needAppKit(t)
+	needApplication(t)
 	onMain(func() {
 		withPool(func() {
 			item := menuBarItem{chosenItems: send(send(class("NSMutableArray"), "alloc"), "init")}
