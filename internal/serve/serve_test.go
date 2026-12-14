@@ -751,3 +751,25 @@ func (b *syncBuffer) String() string {
 	defer b.lock.Unlock()
 	return b.buffer.String()
 }
+
+func TestImportWithAStrayLogIsRefusedBeforeItIsOpened(t *testing.T) {
+	for _, suffix := range []string{"-wal", "-shm"} {
+		t.Run(suffix, func(t *testing.T) {
+			folder := t.TempDir()
+			db := filepath.Join(folder, "troy.db")
+			makeTroyDatabase(t, db, "Old")
+			makeTroyDatabase(t, db+".import", "Imported")
+			if err := os.WriteFile(db+".import"+suffix, []byte("stray"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			before := snapshot(t, folder)
+			if _, imported, err := ImportDatabase(db, time.Now()); err == nil || imported || !strings.Contains(err.Error(), "one complete file") {
+				t.Fatalf("imported=%v err=%v", imported, err)
+			}
+			// Opening the import would have replayed or deleted the stray file.
+			if after := snapshot(t, folder); after != before {
+				t.Errorf("files changed:\n%s\nbefore:\n%s", after, before)
+			}
+		})
+	}
+}

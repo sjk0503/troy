@@ -45,14 +45,14 @@ func ImportDatabase(database string, now time.Time) (replaced string, imported b
 	if !info.Mode().IsRegular() {
 		return "", false, fmt.Errorf("%s is not a regular file", source)
 	}
-	if err := checkImport(source); err != nil {
-		return "", false, err
-	}
-	// Leftovers of the check, or of the file's earlier life, must not travel with it.
+	// Before the import is opened at all: SQLite would replay, and then delete, a stray log.
 	for _, suffix := range []string{"-wal", "-shm"} {
 		if _, err := os.Lstat(source + suffix); err == nil {
 			return "", false, fmt.Errorf("%s%s exists: the import must be one complete file, for example from 'troy backup'", source, suffix)
 		}
+	}
+	if err := checkImport(source); err != nil {
+		return "", false, err
 	}
 	files := []string{"", "-wal", "-shm"}
 	present := false
