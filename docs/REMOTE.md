@@ -45,11 +45,14 @@ key as `Authorization: Bearer <key>`, and names the project in its calls.
   SHA-256 digests in constant time, before the body is read.
 - A missing or wrong key answers `401` with `WWW-Authenticate: Bearer realm="troy"` and an
   empty body. Nothing about the server (version, database, tools) is visible without the key.
-- Failed attempts are limited: after 20 failures within a minute every request without the
-  right key answers `429` until the minute is over. A request with the right key is never
-  limited. (The platform's proxy hides the caller's address, so the budget is one for all.)
-- A request with an `Origin` header is refused with `403`: no web page is meant to call `/mcp`
-  (this also stops DNS rebinding).
+- Failed attempts are limited: the first failure opens a fixed window of one minute, and after
+  20 failures in it every request without the right key answers `429` with `Retry-After` until
+  the window ends. A missing key counts as a failure. A request with the right key never reaches
+  the limiter. (The platform's proxy hides the caller's address, so the budget is one for all.)
+- A request with an `Origin` header is refused with `403` before the key is looked at, and does
+  not count as a failure: no web page is meant to call `/mcp`, and a page must not be able to
+  spend the budget and lock the owner out (this also stops DNS rebinding).
+- The checks run in this order: `Origin`, key, method, `Content-Type`, body, `Troy-Place`.
 
 ### Limits
 
@@ -73,6 +76,8 @@ key as `Authorization: Bearer <key>`, and names the project in its calls.
   3. Neither, on a request of the stateless protocol revision: one shared session per client
      name (`_meta` `io.modelcontextprotocol/clientInfo`), so stateless calls of one client keep
      one label.
+  A request that names no session and is neither `initialize` nor stateless answers `400`
+  ("start with initialize"). The three kinds of name never collide: they are kept apart inside.
 - Requests of one session run one at a time, in the order they arrive. Sessions run side by
   side.
 - At most 64 sessions are kept. A session unused for 12 hours ends, and so does the one unused
@@ -92,10 +97,22 @@ A server must never take its own file system for the client's. In remote mode th
   `Troy-Agent` header only), and runs no `git`;
 - has, as its working folder, the place the request carries, or none;
 - accepts a folder in a tool's arguments (`"project": "/Users/me/dev/shop"`, the `path` of
-  `troy_new_project`) only when it names the place's own folder or its project root; any other
-  folder is refused with a tool error that says to name the project by id or name;
+  `troy_new_project`) only when it names the place's own folder or its project root (the
+  repository root, or for a worktree or repository whose main folder git cannot name, the folder
+  that holds its `.git` file); any other folder is refused with a tool error that says to name
+  the project by id or exact name (for `path`: that the server can link only the session's
+  folder or its project root);
+- links a new project to the folder's canonical spelling as the client's machine gave it, since
+  a server cannot canonicalize a stored link later;
 - with no place, needs the project named in each call by id or exact name, and its server
-  instructions say so.
+  instructions say so. `troy_context` without a project answers that, followed by the list of
+  projects; `troy_search` searches every project; `troy_new_project` creates the project
+  without a folder and says why;
+- reads `TROY_USAGE` and `TROY_TRACE` from the environment it is given, never `TROY_AGENT` or
+  `TROY_PROJECT`.
+
+Paths are compared as the server's `internal/core` compares them, so a client on another kind
+of system than the server (a Windows client of a Linux server) is not supported yet.
 
 ### Moving a database in
 
@@ -103,21 +120,26 @@ At start, when `<db>.import` exists next to the database (for example
 `/workspace/troy.db.import`), the server checks that it is a Troy database it can open, moves
 the current database and its `-wal` and `-shm` files aside as `<db>.replaced-<UTC time>`, and
 renames the import into place. It logs one line saying so. Upload the file, then restart.
+The import must be one complete file, as `troy backup` writes it: an `<db>.import-wal` or
+`-shm` next to it is refused. An import that is not a Troy database stops the server from
+starting and changes nothing.
 
 ## On each machine: `troy remote`
 
     troy remote set https://troy-example.onpod.ai     # the server's address
     troy remote new-key                               # a new owner key, kept on this machine
     troy remote key --env-file <file>                 # writes TROY_OWNER_KEY=<key> (mode 0600) for the server's settings
-    troy remote key --copy                            # copies the key to the clipboard, prints nothing
+    troy remote key --copy                            # copies the key to the clipboard, prints only "Copied"
     troy remote set-key                               # reads a key from stdin (a second machine)
     troy remote status                                # checks the address and the key
     troy remote off                                   # back to the local database
 
-The settings are kept in `remote.json` in Troy's data folder (the folder of the default
-database), readable by the owner only, written whole and renamed into place. The key is never
-printed. `TROY_REMOTE` (address) and `TROY_REMOTE_KEY` override the file. A command run with
-an explicit `--db` always works on that local database.
+The settings are kept in `remote.json` in the folder of the default database (which follows
+`TROY_DB`), readable by the owner only, written whole and renamed into place. The key is never
+printed. `TROY_REMOTE` (address) and `TROY_REMOTE_KEY` override the file. A remote is active
+when an address is set and neither `--db` nor `TROY_DB` names a database: a run with either
+always works on that local database. An address that is not valid makes `troy mcp` fail rather
+than quietly fall back to the local database.
 
 ### The bridge
 
@@ -143,8 +165,8 @@ cannot be reached.
 ### Commands that read the local database
 
 `now`, `search`, `read`, `projects`, `export`, `backup`, `stats`, `ui` and `app` still read the
-local database. With a remote set they first print one line to stderr saying that the remote
-holds the current records.
+local database. With a remote active they first print one line to stderr: `Troy is set to the
+remote server <host>; this command reads the local database, which the remote does not update.`
 
 ## Cloud sessions
 
@@ -157,3 +179,15 @@ A cloud session reaches the server directly:
   `bearer_token_env_var = "TROY_REMOTE_KEY"`.
 
 Such a session has no place: it names the project (id or exact name) in its calls.
+
+## Running it in a container
+
+The `Dockerfile` at the top of the repository builds a static `troy` on alpine and runs
+`troy serve` with the database at `/workspace/troy.db` (`TROY_DB`), listening on `$PORT`
+(8080), with `GOMEMLIMIT=320MiB` for a 512 MB container. `/workspace` must be a persistent
+volume. Give the owner key as the environment variable `TROY_OWNER_KEY`, from a file rather
+than a command line (`troy remote key --env-file <file>` writes one), and delete the file
+afterwards.
+
+To move a database in: `troy backup <file>` on the machine that has it, copy the file to
+`/workspace/troy.db.import`, restart the container.
