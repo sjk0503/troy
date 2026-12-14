@@ -165,6 +165,9 @@ func (b *Bridge) describe(fail *failure) string {
 	if fail.lost {
 		return "Troy server " + host + " does not know this session, and it could not be started again."
 	}
+	if fail.refused && b.Client.Settings.Key == "" {
+		return "Troy server " + host + " needs an owner key and this machine has none for it; run 'troy remote set-key', or set TROY_REMOTE_KEY."
+	}
 	if fail.refused {
 		return "Troy server " + host + " refused the owner key; check it with 'troy remote status'."
 	}

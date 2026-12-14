@@ -547,3 +547,17 @@ func TestBridgeAnswersAMessageOverFourMiBWithAnError(t *testing.T) {
 		t.Errorf("the next message was not served: %q", lines[1])
 	}
 }
+
+func TestBridgeSaysClearlyWhenThereIsNoKey(t *testing.T) {
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, _ []byte, _ int) { w.WriteHeader(http.StatusUnauthorized) })
+	b := bridgeFor(f, "")
+	b.Client.Settings.Key = ""
+	var out bytes.Buffer
+	b.Run(strings.NewReader(`{"jsonrpc":"2.0","id":3,"method":"ping"}`+"\n"), &out)
+	if !strings.Contains(out.String(), "has none for it") {
+		t.Errorf("output %q", out.String())
+	}
+	if _, sent := f.seen()[0].header["Authorization"]; sent {
+		t.Error("an Authorization header without a key")
+	}
+}
