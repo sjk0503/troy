@@ -141,6 +141,7 @@ func spawnDetached(arguments []string) error {
 		return fmt.Errorf("cannot find the troy program: %w", err)
 	}
 	command := exec.Command(self, arguments...)
+	command.Env = core.WithoutSecrets(os.Environ())
 	detach(command)
 	if err := command.Start(); err != nil {
 		return err

@@ -786,3 +786,11 @@ func TestRepositoryTheEnvironmentGitRunsWith(t *testing.T) {
 	expect(t, clean["PATH"] == "/usr/bin:/bin" && clean["GITHUB_TOKEN"] == "x", "everything else stays: %v", clean)
 	equal(t, strings.Join(outputLines("a\n\nb\n"), "|"), "a|b")
 }
+
+func TestRepositoryGitDoesNotInheritTheOwnerKeys(t *testing.T) {
+	clean := gitEnvironment(map[string]string{"TROY_REMOTE_KEY": "k1", "TROY_OWNER_KEY": "k2", "TROY_DB": "/x.db"})
+	_, hasRemote := clean["TROY_REMOTE_KEY"]
+	_, hasOwner := clean["TROY_OWNER_KEY"]
+	expect(t, !hasRemote && !hasOwner, "the keys are gone: %v", clean)
+	expect(t, clean["TROY_DB"] == "/x.db", "other Troy variables stay: %v", clean)
+}

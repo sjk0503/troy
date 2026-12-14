@@ -276,6 +276,7 @@ var copyToClipboard = func(text string) error {
 			continue
 		}
 		process := exec.Command(path, command[1:]...)
+		process.Env = core.WithoutSecrets(os.Environ())
 		process.Stdin = strings.NewReader(text)
 		process.Stdout, process.Stderr = io.Discard, io.Discard
 		return process.Run()
