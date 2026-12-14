@@ -218,6 +218,9 @@ func remoteKey(parsed Parsed, rest []string, console *Console) error {
 		return nil
 	}
 	path := core.ExpandTilde(file)
+	if _, err := os.Lstat(path); err == nil {
+		return &Failure{Message: path + " exists already; --env-file never overwrites a file. Name a new file, or remove this one."}
+	}
 	if err := remote.WriteOwnerOnly(path, []byte("TROY_OWNER_KEY="+key+"\n")); err != nil {
 		return &Failure{Message: "cannot write " + path + ": " + reason(err)}
 	}

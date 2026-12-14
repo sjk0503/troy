@@ -118,6 +118,14 @@ func TestRemoteCommandsKeepTheSettings(t *testing.T) {
 		expect(t, info.Mode().Perm() == 0o600, "mode %v", info.Mode().Perm())
 	}
 
+	// A file that is there is never overwritten.
+	again := troy(t, "remote", "key", "--env-file", file)
+	expect(t, again.status == 1, "key over an existing file: %+v", again)
+	contains(t, again.stderr, "exists already")
+	data, err = os.ReadFile(file)
+	check(t, err)
+	equal(t, string(data), "TROY_OWNER_KEY="+remoteTestKey+"\n")
+
 	var copied string
 	copyToClipboard = func(text string) error { copied = text; return nil }
 	t.Cleanup(func() { copyToClipboard = defaultCopy })
