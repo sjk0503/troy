@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -396,5 +397,153 @@ func TestNoClientFollowsARedirect(t *testing.T) {
 	}
 	if got := target.seen(); len(got) != 0 {
 		t.Errorf("the redirect target was reached with %d requests (the key went along)", len(got))
+	}
+}
+
+func TestBridgeNumbersMessagesAndKeepsTheNumberOnRetry(t *testing.T) {
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, body []byte, call int) {
+		if r.Method == http.MethodPost && (call == 1 || call == 2) { // the first message is tried three times
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		echo(w, r, body, call)
+	})
+	var out bytes.Buffer
+	bridgeFor(f, "").Run(strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`+"\n"+`{"jsonrpc":"2.0","id":2,"method":"ping"}`+"\n"), &out)
+	var numbers []string
+	for _, r := range f.seen() {
+		if r.method == http.MethodPost {
+			numbers = append(numbers, r.header.Get("Troy-Request"))
+		} else if _, present := r.header["Troy-Request"]; present {
+			t.Error("the DELETE carries a Troy-Request")
+		}
+	}
+	if strings.Join(numbers, ",") != "1,1,1,2" {
+		t.Errorf("numbers %v", numbers)
+	}
+}
+
+func TestBridgeStartsALostSessionOverAndTriesTheMessageOnce(t *testing.T) {
+	lost := true
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, body []byte, call int) {
+		if r.Method == http.MethodPost && lost && strings.Contains(string(body), `"tools/list"`) {
+			lost = false
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		echo(w, r, body, call)
+	})
+	initialize := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"x"}}}`
+	initialized := `{"jsonrpc":"2.0","method":"notifications/initialized"}`
+	list := `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`
+	var out bytes.Buffer
+	bridgeFor(f, "").Run(strings.NewReader(initialize+"\n"+initialized+"\n"+list+"\n"), &out)
+	var bodies []string
+	for _, r := range f.seen() {
+		if r.method == http.MethodPost {
+			bodies = append(bodies, r.body)
+		}
+	}
+	want := []string{initialize, initialized, list, initialize, initialized, list}
+	if strings.Join(bodies, "\n") != strings.Join(want, "\n") {
+		t.Errorf("posts:\n%s", strings.Join(bodies, "\n"))
+	}
+	// The client sees one reply for its initialize and one for its list; the replayed
+	// initialize's reply is discarded.
+	if lines := strings.Count(out.String(), "\n"); lines != 2 {
+		t.Errorf("output %q", out.String())
+	}
+	// A session lost again is not started over again: the client gets an error.
+	f2 := newFake(t, func(w http.ResponseWriter, r *http.Request, body []byte, call int) {
+		if r.Method == http.MethodPost && strings.Contains(string(body), `"tools/list"`) {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		echo(w, r, body, call)
+	})
+	out.Reset()
+	bridgeFor(f2, "").Run(strings.NewReader(initialize+"\n"+list+"\n"), &out)
+	if !strings.Contains(out.String(), `"id":2`) || !strings.Contains(out.String(), "does not know this session") {
+		t.Errorf("output %q", out.String())
+	}
+	posts := 0
+	for _, r := range f2.seen() {
+		if r.method == http.MethodPost {
+			posts++
+		}
+	}
+	if posts != 4 { // initialize, list, initialize again, list once more
+		t.Errorf("%d posts", posts)
+	}
+}
+
+func TestBridgeEndsItsSessionOnASignal(t *testing.T) {
+	for _, name := range []string{"SIGTERM", "SIGINT", "SIGHUP"} {
+		t.Run(name, func(t *testing.T) {
+			f := newFake(t, echo)
+			b := bridgeFor(f, "")
+			signals := make(chan os.Signal, 1)
+			exited := make(chan int, 1)
+			b.Signals, b.Exit = signals, func(code int) { exited <- code }
+			reader, writer := io.Pipe()
+			defer writer.Close()
+			done := make(chan struct{})
+			go func() { b.Run(reader, io.Discard); close(done) }()
+			writer.Write([]byte(`{"jsonrpc":"2.0","id":1,"method":"ping"}` + "\n"))
+			time.Sleep(50 * time.Millisecond)
+			signals <- map[string]os.Signal{"SIGTERM": syscall.SIGTERM, "SIGINT": syscall.SIGINT, "SIGHUP": syscall.SIGHUP}[name]
+			select {
+			case code := <-exited:
+				if code != 0 {
+					t.Errorf("exit %d", code)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("the bridge did not exit")
+			}
+			seen := f.seen()
+			if last := seen[len(seen)-1]; last.method != http.MethodDelete {
+				t.Errorf("the session was not ended: %+v", last)
+			}
+			writer.Close() // the end of stdin afterwards must not end the session a second time
+			<-done
+			deletes := 0
+			for _, r := range f.seen() {
+				if r.method == http.MethodDelete {
+					deletes++
+				}
+			}
+			if deletes != 1 {
+				t.Errorf("%d DELETEs", deletes)
+			}
+		})
+	}
+}
+
+func TestBridgeAnswersAMessageOverFourMiBWithAnError(t *testing.T) {
+	f := newFake(t, echo)
+	huge := `{"jsonrpc":"2.0","id":9,"method":"x","params":"` + strings.Repeat("a", MaxLine) + `"}` + "\n"
+	var out, logged bytes.Buffer
+	b := bridgeFor(f, "")
+	b.Log = &logged
+	b.Run(strings.NewReader(huge+`{"jsonrpc":"2.0","id":1,"method":"ping"}`+"\n"), &out)
+	lines := strings.Split(strings.TrimRight(out.String(), "\n"), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("output %q", out.String())
+	}
+	var reply struct {
+		ID    json.RawMessage `json:"id"`
+		Error struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(lines[0]), &reply); err != nil || string(reply.ID) != "null" || reply.Error.Code != -32600 || !strings.Contains(reply.Error.Message, "4 MiB") {
+		t.Errorf("reply %q (%v)", lines[0], err)
+	}
+	if !strings.Contains(logged.String(), "4 MiB") {
+		t.Errorf("log %q", logged.String())
+	}
+	if !strings.Contains(lines[1], `"echo":true`) {
+		t.Errorf("the next message was not served: %q", lines[1])
 	}
 }

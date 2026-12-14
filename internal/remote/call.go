@@ -27,7 +27,7 @@ func (c *Client) statelessCall(ctx context.Context, clientName, method string, p
 	if err != nil {
 		return nil, err
 	}
-	answer, err := c.post(ctx, message)
+	answer, err := c.post(ctx, message, "")
 	if err != nil {
 		return nil, fmt.Errorf("%s", reasonOf(err))
 	}

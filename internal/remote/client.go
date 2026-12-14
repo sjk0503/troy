@@ -114,10 +114,16 @@ type reply struct {
 }
 
 // post sends one JSON-RPC message. A transport failure is the error; any HTTP answer is a reply.
-func (c *Client) post(ctx context.Context, message []byte) (reply, error) {
+// number, when not empty, is sent as Troy-Request: the same value on every try of one message,
+// so that the server answers a try it already ran from its stored answer instead of running it
+// again.
+func (c *Client) post(ctx context.Context, message []byte, number string) (reply, error) {
 	request, err := c.request(ctx, http.MethodPost, message)
 	if err != nil {
 		return reply{}, err
+	}
+	if number != "" {
+		request.Header.Set("Troy-Request", number)
 	}
 	response, err := c.httpClient().Do(request)
 	if err != nil {
@@ -198,6 +204,9 @@ type failure struct {
 	reason string
 	// refused is a 401: the key was not accepted.
 	refused bool
+	// lost is a 404 with no body: the server does not know the session (it restarted, or the
+	// session expired).
+	lost bool
 }
 
 func (f *failure) Error() string { return f.reason }

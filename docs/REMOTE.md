@@ -56,6 +56,9 @@ key as `Authorization: Bearer <key>`, and names the project in its calls.
 
 ### Limits
 
+- At most 32 requests to `/mcp` are in flight across the server. One more is answered `503`
+  with `Retry-After: 1` at once, before anything is read (`/healthz` and `/robots.txt` are
+  exempt). A bridge retries such an answer.
 - A body over 4 MiB: `413`. `Content-Type` other than `application/json`: `415`.
 - Header read 10 s, whole request 60 s, reply 120 s, idle keep-alive 120 s, headers 32 KiB.
 - Every answer carries `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` and
@@ -70,7 +73,10 @@ key as `Authorization: Bearer <key>`, and names the project in its calls.
   its own agent label (`claude-code/a3f`), its own entry in the session registry, its own
   connection to the database. A session is named, in this order, by:
   1. `Troy-Session` (the bridge sends a random one of its own): 16 to 128 characters from
-     `A-Z a-z 0-9 _ -`; an unknown one starts a session.
+     `A-Z a-z 0-9 _ -`. An unknown one starts a session only for `initialize` and for a
+     request of the stateless revision; any other message for it answers `404` with an empty
+     body (the server restarted, or the session expired), so that the client starts over with
+     `initialize` and the session never carries on without having seen one.
   2. `Mcp-Session-Id`, which the server hands out in its answer to `initialize`. An unknown or
      expired one answers `404`, and the client starts over with `initialize` (MCP spec).
   3. Neither, on a request of the stateless protocol revision: one shared session per client
@@ -84,8 +90,28 @@ key as `Authorization: Bearer <key>`, and names the project in its calls.
   longest when a 65th starts. Ending a session closes its `mcp.Server`: its registry entry
   shows that it ended, so its claims read `session ended`.
 - `Troy-Place` (from the bridge): where the client works, as `base64url(JSON)` without padding
-  of an `mcp.Place`. Taken on every request. A place that does not decode answers `400`.
+  of an `mcp.Place`. Taken on every request. A place that does not decode answers `400`, and so
+  does one with a path no client could have sent: every path field (`folder`, `canonical`,
+  `root`, `enclosing`, `worktree`, `undetermined`, `link`, `home`), when not empty, must be
+  absolute and already clean in the style of the place's `system` (`/...`, or a Windows drive
+  or UNC path), hold no `~` and be at most 4096 bytes; `enclosing` has at most 64 entries;
+  `root` and `link` are neither the top of a file system nor the home folder.
 - `Troy-Agent` (from the bridge): the client's `TROY_AGENT`, which replaces the agent label.
+  At most 64 characters from `A-Z a-z 0-9 . _ / -`, else `400`. Sending the value the session
+  already has changes nothing. Every label a session wrote with stays held in the session
+  registry (an open, locked file) until the session ends, so a session may use at most 4
+  distinct values; a fifth answers `400`. A value it has used before is taken up again without
+  opening anything new.
+- `Troy-Request` (from the bridge): a number, 1 to 20 digits (else `400`), unique within its
+  session and the same on every retry of one message. The session keeps the number and the full
+  answer (`200` with its JSON, or `202`) of the last request it finished. A request that
+  carries that number gets the same answer again and does not run: a retry after the first
+  try was committed (a proxy timed out, a connection broke after the request was written) never
+  applies a message twice. Requests of a session run one at a time, so a retry that arrives while
+  the first try is still running waits for it and then gets its answer. A request without the
+  header is simply run, and clears the stored number. Only the last request is remembered, and
+  a session that is gone (restarted server, expiry) remembers nothing: its next message answers
+  `404`, and the bridge starts the session over (below).
 - On `SIGTERM` or `SIGINT` the server stops taking requests, ends every session and exits.
 
 ### No folders on the server
@@ -121,14 +147,15 @@ At start, when `<db>.import` exists next to the database (for example
 the current database and its `-wal` and `-shm` files aside as `<db>.replaced-<UTC time>`, and
 renames the import into place. It logs one line saying so. Upload the file, then restart.
 The import must be one complete file, as `troy backup` writes it: an `<db>.import-wal` or
-`-shm` next to it is refused. An import that is not a Troy database stops the server from
+`-shm` next to it is refused, before the import is opened at all (SQLite would replay and then
+delete a stray log). An import that is not a Troy database stops the server from
 starting and changes nothing.
 
 ## On each machine: `troy remote`
 
     troy remote set https://troy-example.onpod.ai     # the server's address
     troy remote new-key                               # a new owner key, kept on this machine
-    troy remote key --env-file <file>                 # writes TROY_OWNER_KEY=<key> (mode 0600) for the server's settings
+    troy remote key --env-file <file>                 # writes TROY_OWNER_KEY=<key> (mode 0600) for the server's settings; refuses a file that exists
     troy remote key --copy                            # copies the key to the clipboard, prints only "Copied"
     troy remote set-key                               # reads a key from stdin (a second machine)
     troy remote status                                # checks the address and the key
@@ -136,7 +163,13 @@ starting and changes nothing.
 
 The settings are kept in `remote.json` in the folder of the default database (which follows
 `TROY_DB`), readable by the owner only, written whole and renamed into place. The key is never
-printed. `TROY_REMOTE` (address) and `TROY_REMOTE_KEY` override the file. A remote is active
+printed. `TROY_REMOTE` (address) and `TROY_REMOTE_KEY` override the file, but the saved key belongs to
+the saved address: when `TROY_REMOTE` names another address, the saved key is not used, and only
+`TROY_REMOTE_KEY` can supply one (with none, `status` says the key is "not set" and the bridge
+fails with a clear message). No HTTP client of Troy follows a redirect, so the key never goes
+to an address other than the one set; a 3xx answer is an error that names its status. Troy's
+child processes (git, the clipboard program, the browser, an AI client's own commands) are
+started without `TROY_REMOTE_KEY` and `TROY_OWNER_KEY` in their environment. A remote is active
 when an address is set and neither `--db` nor `TROY_DB` names a database: a run with either
 always works on that local database. An address that is not valid makes `troy mcp` fail rather
 than quietly fall back to the local database.
@@ -150,10 +183,20 @@ With a remote set, `troy mcp` does not open a database. It:
   `TROY_AGENT` is set;
 - sends each line from stdin as one `POST /mcp` and writes the reply as one line to stdout,
   one request at a time (a reply in `text/event-stream` is written one `data` event per line);
+  each message carries a `Troy-Request` number, counted up from 1;
 - retries a request that could not reach the server, or got `502`, `503` or `504`, for up to
-  30 seconds (a server waking from sleep), then answers a request that has an id with a
-  JSON-RPC error that names the server and the problem;
-- at the end of stdin sends `DELETE /mcp` for its session.
+  30 seconds (a server waking from sleep), with the same `Troy-Request` number on every try, so
+  that a message the server already ran is answered from its stored answer and never applied
+  twice; then answers a request that has an id with a JSON-RPC error that names the server
+  and the problem;
+- remembers the client's last `initialize` line, and its `notifications/initialized` when it
+  sent one after it. On a `404` (the server lost the session) it sends that `initialize` again
+  (the reply is discarded), then `notifications/initialized`, and tries the message once more,
+  once; if that fails too the client gets the error;
+- answers a stdin line over 4 MiB, which it drops, with a JSON-RPC error with `"id": null`,
+  code `-32600`, so the client is not left waiting (and says so on stderr);
+- at the end of stdin, and on `SIGTERM`, `SIGINT` or `SIGHUP`, sends `DELETE /mcp` for its
+  session (once); after a signal it then exits, so a killed client's session ends at once.
 
 ### The session-start hook
 

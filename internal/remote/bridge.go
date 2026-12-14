@@ -9,7 +9,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"os/signal"
 	"strconv"
+	"sync"
+	"syscall"
 	"time"
 )
 
@@ -26,16 +30,56 @@ type Bridge struct {
 	Backoff  time.Duration
 	// Log, when set, gets one line about each failure (the standard error).
 	Log io.Writer
+	// Signals, when set, replaces the SIGTERM, SIGINT and SIGHUP the bridge listens for (tests),
+	// and Exit the os.Exit it ends the process with after such a signal.
+	Signals chan os.Signal
+	Exit    func(code int)
+
+	// number counts the messages sent, for Troy-Request.
+	number uint64
+	// initialize is the client's last `initialize` line, and initialized its
+	// `notifications/initialized` line when it sent one after it: what a session the server
+	// lost is started over with.
+	initialize  []byte
+	initialized []byte
+	endOnce     sync.Once
 }
 
-// Run serves lines from in until it ends, and then ends the session on the server.
+// end ends the session on the server, once.
+func (b *Bridge) end() { b.endOnce.Do(func() { b.Client.End(3 * time.Second) }) }
+
+// Run serves lines from in until it ends, and then ends the session on the server. On SIGTERM,
+// SIGINT or SIGHUP it ends the session at once and exits, so that a client that was killed
+// leaves no session behind.
 func (b *Bridge) Run(in io.Reader, out io.Writer) {
-	defer b.Client.End(3 * time.Second)
+	signals := b.Signals
+	if signals == nil {
+		signals = make(chan os.Signal, 1)
+		signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
+		defer signal.Stop(signals)
+	}
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		select {
+		case <-signals:
+			b.end()
+			if b.Exit != nil {
+				b.Exit(0)
+			} else {
+				os.Exit(0)
+			}
+		case <-stop:
+		}
+	}()
+	defer b.end()
 	reader := bufio.NewReaderSize(in, 64<<10)
 	for {
 		line, tooLong, err := readLine(reader)
 		if tooLong {
 			b.logf("troy: a message over 4 MiB was dropped.")
+			// The client waits for an answer to it; the message is gone, so its id is unknown.
+			writeLine(out, rpcFailure(nil, -32600, "Invalid request: the message was over 4 MiB and was dropped."))
 		} else if len(bytes.TrimSpace(line)) > 0 {
 			b.handle(bytes.TrimSpace(line), out)
 		}
@@ -71,7 +115,19 @@ func (b *Bridge) logf(format string, values ...any) {
 // handle sends one message and writes what comes back.
 func (b *Bridge) handle(message []byte, out io.Writer) {
 	id := requestID(message)
+	method := methodOf(message)
+	if method == "initialize" {
+		b.initialize, b.initialized = append([]byte(nil), message...), nil
+	}
 	answer, fail := b.send(message)
+	if fail != nil && fail.lost && b.restart() {
+		// The server lost the session: it was started over with the client's own handshake,
+		// and the message is tried once more.
+		answer, fail = b.send(message)
+	}
+	if fail == nil && method == "notifications/initialized" && b.initialize != nil {
+		b.initialized = append([]byte(nil), message...)
+	}
 	if fail != nil {
 		b.logf("troy: %s", b.describe(fail))
 		if id != nil {
@@ -84,9 +140,31 @@ func (b *Bridge) handle(message []byte, out io.Writer) {
 	}
 }
 
+// restart starts the session over on the server: the client's last `initialize` is sent again
+// (its reply is discarded, the client has had its own), then `notifications/initialized` when
+// the client sent it. It reports whether that worked.
+func (b *Bridge) restart() bool {
+	if b.initialize == nil {
+		return false
+	}
+	b.logf("troy: the server does not know this session any more; starting it over.")
+	if _, fail := b.send(b.initialize); fail != nil {
+		return false
+	}
+	if b.initialized != nil {
+		if _, fail := b.send(b.initialized); fail != nil {
+			return false
+		}
+	}
+	return true
+}
+
 // describe is the sentence that names the server and the problem.
 func (b *Bridge) describe(fail *failure) string {
 	host := b.Client.Settings.Host()
+	if fail.lost {
+		return "Troy server " + host + " does not know this session, and it could not be started again."
+	}
 	if fail.refused {
 		return "Troy server " + host + " refused the owner key; check it with 'troy remote status'."
 	}
@@ -104,8 +182,11 @@ func (b *Bridge) send(message []byte) (reply, *failure) {
 		backoff = 250 * time.Millisecond
 	}
 	deadline := time.Now().Add(patience)
+	// One number for every try of this message.
+	b.number++
+	number := strconv.FormatUint(b.number, 10)
 	for {
-		answer, err := b.Client.post(context.Background(), message)
+		answer, err := b.Client.post(context.Background(), message, number)
 		var fail *failure
 		switch {
 		case err != nil:
@@ -114,6 +195,8 @@ func (b *Bridge) send(message []byte) (reply, *failure) {
 			fail = &failure{reason: "the server answered HTTP " + strconv.Itoa(answer.status)}
 		case answer.status == http.StatusUnauthorized:
 			return reply{}, &failure{reason: "HTTP 401", refused: true}
+		case answer.status == http.StatusNotFound && len(bytes.TrimSpace(answer.body)) == 0:
+			return reply{}, &failure{reason: "HTTP 404", lost: true}
 		case answer.status == http.StatusAccepted || answer.status == http.StatusNoContent:
 			return reply{}, nil
 		case answer.status >= 200 && answer.status < 300:
@@ -155,8 +238,23 @@ func requestID(message []byte) json.RawMessage {
 	return object.ID
 }
 
+// methodOf is the method of a JSON-RPC message, "" when it has none.
+func methodOf(message []byte) string {
+	var object struct {
+		Method string `json:"method"`
+	}
+	_ = json.Unmarshal(message, &object)
+	return object.Method
+}
+
 // rpcError is a JSON-RPC error reply for a request, on one line.
-func rpcError(id json.RawMessage, message string) []byte {
+func rpcError(id json.RawMessage, message string) []byte { return rpcFailure(id, -32000, message) }
+
+// rpcFailure is a JSON-RPC error reply with a code; a nil id is written as null.
+func rpcFailure(id json.RawMessage, code int, message string) []byte {
+	if len(id) == 0 {
+		id = json.RawMessage("null")
+	}
 	line, _ := json.Marshal(struct {
 		JSONRPC string          `json:"jsonrpc"`
 		ID      json.RawMessage `json:"id"`
@@ -167,7 +265,7 @@ func rpcError(id json.RawMessage, message string) []byte {
 	}{JSONRPC: "2.0", ID: id, Error: struct {
 		Code    int    `json:"code"`
 		Message string `json:"message"`
-	}{Code: -32000, Message: message}})
+	}{Code: code, Message: message}})
 	return line
 }
 
