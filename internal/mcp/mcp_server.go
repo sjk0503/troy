@@ -104,6 +104,8 @@ type Server struct {
 	remote        bool
 	place         *Place
 	agentOverride string
+	// overrides are the distinct non-empty agentOverride values this session has used.
+	overrides map[string]struct{}
 }
 
 // ServerOptions are what NewServer takes. The zero value is the server `troy mcp` runs.
@@ -244,6 +246,15 @@ func (s *Server) settle() {
 	if s.session != nil {
 		s.earlier = append(s.earlier, s.session)
 		s.session = nil
+	}
+	// A label this process already holds is taken up again, not opened a second time: a client
+	// that changes its label back and forth must not pile up open files.
+	for index, held := range s.earlier {
+		if held.Label() == s.agentLabel {
+			s.session = held
+			s.earlier = append(s.earlier[:index], s.earlier[index+1:]...)
+			return
+		}
 	}
 	if trimmed(s.agentVariable()) != "" {
 		if session, err := s.registry.Join(s.agentLabel); err == nil {

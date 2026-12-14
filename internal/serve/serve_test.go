@@ -113,6 +113,20 @@ func troySession(n int) map[string]string {
 	return map[string]string{"Troy-Session": fmt.Sprintf("session-number-%04d", n)}
 }
 
+// session is the headers of session n, started with `initialize` when the server does not
+// know it yet: any other message for an unknown Troy-Session answers 404.
+func (f *fixture) session(n int) map[string]string {
+	f.t.Helper()
+	header := troySession(n)
+	f.server.pool.lock.Lock()
+	_, known := f.server.pool.entries["t:"+header["Troy-Session"]]
+	f.server.pool.lock.Unlock()
+	if !known {
+		statusOf(f.t, f.post(initializeBody, header), http.StatusOK)
+	}
+	return header
+}
+
 func statusOf(t *testing.T, recorder *httptest.ResponseRecorder, want int) {
 	t.Helper()
 	if recorder.Code != want {
@@ -139,7 +153,7 @@ func TestSignInRequiresTheOwnerKey(t *testing.T) {
 			t.Errorf("%s: body %q", name, recorder.Body.String())
 		}
 	}
-	statusOf(t, f.post(pingBody, troySession(1)), http.StatusOK)
+	statusOf(t, f.post(pingBody, f.session(1)), http.StatusOK)
 	// The key is checked before the body is read: a body that is too large is still a 401.
 	big := strings.Repeat("a", MaxBodyBytes+10)
 	statusOf(t, f.do(request{body: big, header: map[string]string{"Authorization": "Bearer nope"}}), http.StatusUnauthorized)
@@ -157,7 +171,7 @@ func TestFailureLimiter(t *testing.T) {
 		t.Error("no Retry-After")
 	}
 	// The owner is never limited.
-	statusOf(t, f.post(pingBody, troySession(1)), http.StatusOK)
+	statusOf(t, f.post(pingBody, f.session(1)), http.StatusOK)
 	statusOf(t, f.post(pingBody, wrong), http.StatusTooManyRequests)
 	// When the minute is over the budget starts again.
 	f.clock.advance(failureWindow)
@@ -178,9 +192,9 @@ func TestContentTypeAndBodySize(t *testing.T) {
 	f := newFixture(t, nil)
 	statusOf(t, f.post(pingBody, map[string]string{"Content-Type": "text/plain"}), http.StatusUnsupportedMediaType)
 	statusOf(t, f.post(pingBody, map[string]string{"Content-Type": "application/json-seq"}), http.StatusUnsupportedMediaType)
-	statusOf(t, f.post(pingBody, map[string]string{"Content-Type": "application/json; charset=utf-8", "Troy-Session": troySession(1)["Troy-Session"]}), http.StatusOK)
-	statusOf(t, f.post(strings.Repeat(" ", MaxBodyBytes+1), troySession(1)), http.StatusRequestEntityTooLarge)
-	statusOf(t, f.post("", troySession(1)), http.StatusBadRequest)
+	statusOf(t, f.post(pingBody, map[string]string{"Content-Type": "application/json; charset=utf-8", "Troy-Session": f.session(1)["Troy-Session"]}), http.StatusOK)
+	statusOf(t, f.post(strings.Repeat(" ", MaxBodyBytes+1), f.session(1)), http.StatusRequestEntityTooLarge)
+	statusOf(t, f.post("", f.session(1)), http.StatusBadRequest)
 }
 
 func TestMethodsAndRoutes(t *testing.T) {
@@ -222,7 +236,7 @@ func TestResponseHeaders(t *testing.T) {
 		"healthz": f.do(request{method: http.MethodGet, path: "/healthz", noKey: true}),
 		"404":     f.do(request{method: http.MethodGet, path: "/x", noKey: true}),
 		"401":     f.do(request{noKey: true}),
-		"mcp":     f.post(pingBody, troySession(1)),
+		"mcp":     f.post(pingBody, f.session(1)),
 		"405":     f.do(request{method: http.MethodGet}),
 	} {
 		for header, want := range map[string]string{
@@ -266,14 +280,14 @@ func TestInitializeMintsASessionID(t *testing.T) {
 
 func TestTroySessionStartsASessionAndKeepsItsLabel(t *testing.T) {
 	f := newFixture(t, nil)
-	a, b := troySession(1), troySession(2)
+	a, b := f.session(1), f.session(2)
 	statusOf(t, f.post(initializeBody, a), http.StatusOK)
 	if f.post(initializeBody, a).Header().Get("Mcp-Session-Id") != "" {
 		t.Error("a bridge names its own session: no id is minted")
 	}
 	statusOf(t, f.post(initializeBody, b), http.StatusOK)
 	label := func(n int) string {
-		return f.server.pool.entries["t:"+troySession(n)["Troy-Session"]].server.AgentLabel()
+		return f.server.pool.entries["t:"+f.session(n)["Troy-Session"]].server.AgentLabel()
 	}
 	first := label(1)
 	statusOf(t, f.post(listBody, a), http.StatusOK)
@@ -297,7 +311,7 @@ func TestTroySessionStartsASessionAndKeepsItsLabel(t *testing.T) {
 
 func TestToolsWorkThroughASession(t *testing.T) {
 	f := newFixture(t, nil)
-	h := troySession(1)
+	h := f.session(1)
 	call := func(id int, name, arguments string) string {
 		recorder := f.post(fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, id, name, arguments), h)
 		statusOf(t, recorder, http.StatusOK)
@@ -331,17 +345,17 @@ func TestToolsWorkThroughASession(t *testing.T) {
 
 func TestNotificationsAnswer202(t *testing.T) {
 	f := newFixture(t, nil)
-	recorder := f.post(`{"jsonrpc":"2.0","method":"notifications/initialized"}`, troySession(1))
+	recorder := f.post(`{"jsonrpc":"2.0","method":"notifications/initialized"}`, f.session(1))
 	statusOf(t, recorder, http.StatusAccepted)
 	if recorder.Body.Len() != 0 {
 		t.Errorf("body %q", recorder.Body.String())
 	}
-	statusOf(t, f.post(`{"jsonrpc":"2.0","id":5,"result":{}}`, troySession(1)), http.StatusAccepted)
+	statusOf(t, f.post(`{"jsonrpc":"2.0","id":5,"result":{}}`, f.session(1)), http.StatusAccepted)
 }
 
 func TestBadMessagesGetAnswers(t *testing.T) {
 	f := newFixture(t, nil)
-	recorder := f.post(`{not json`, troySession(1))
+	recorder := f.post(`{not json`, f.session(1))
 	statusOf(t, recorder, http.StatusOK)
 	if !strings.Contains(recorder.Body.String(), "-32700") {
 		t.Errorf("reply %q", recorder.Body.String())
@@ -368,7 +382,7 @@ func TestStatelessRequestsShareASessionPerClient(t *testing.T) {
 		t.Errorf("%d sessions, want one per client name and one anonymous", f.server.pool.count())
 	}
 	// A named session wins over the stateless rule.
-	statusOf(t, f.post(stateless("Agent One"), troySession(1)), http.StatusOK)
+	statusOf(t, f.post(stateless("Agent One"), f.session(1)), http.StatusOK)
 	if f.server.pool.count() != 4 {
 		t.Errorf("%d sessions", f.server.pool.count())
 	}
@@ -387,20 +401,23 @@ func TestDeleteEndsTheSession(t *testing.T) {
 	statusOf(t, f.post(listBody, headers), http.StatusNotFound)
 	statusOf(t, f.do(request{method: http.MethodDelete}), http.StatusNotFound)
 	statusOf(t, f.do(request{method: http.MethodDelete, noKey: true}), http.StatusUnauthorized)
-	// A Troy-Session is ended the same way, and a later request starts a new one.
-	statusOf(t, f.post(pingBody, troySession(1)), http.StatusOK)
+	// A Troy-Session is ended the same way. A message other than `initialize` for it is then
+	// refused (the client starts the session over), and `initialize` starts a new one.
+	statusOf(t, f.post(pingBody, f.session(1)), http.StatusOK)
 	statusOf(t, f.do(request{method: http.MethodDelete, header: troySession(1)}), http.StatusNoContent)
 	statusOf(t, f.do(request{method: http.MethodDelete, header: troySession(1)}), http.StatusNotFound)
+	statusOf(t, f.post(pingBody, troySession(1)), http.StatusNotFound)
+	statusOf(t, f.post(initializeBody, troySession(1)), http.StatusOK)
 	statusOf(t, f.post(pingBody, troySession(1)), http.StatusOK)
 }
 
 func TestPlaceHeader(t *testing.T) {
 	f := newFixture(t, nil)
-	statusOf(t, f.post(pingBody, map[string]string{"Troy-Session": troySession(1)["Troy-Session"], "Troy-Place": "!!not base64!!"}), http.StatusBadRequest)
+	statusOf(t, f.post(pingBody, map[string]string{"Troy-Session": f.session(1)["Troy-Session"], "Troy-Place": "!!not base64!!"}), http.StatusBadRequest)
 	encoded, _ := mcp.EncodePlace(mcp.Place{Folder: "/Users/me/dev/shop", Canonical: "/Users/me/dev/shop"})
-	statusOf(t, f.post(pingBody, map[string]string{"Troy-Session": troySession(1)["Troy-Session"], "Troy-Place": encoded}), http.StatusOK)
+	statusOf(t, f.post(pingBody, map[string]string{"Troy-Session": f.session(1)["Troy-Session"], "Troy-Place": encoded}), http.StatusOK)
 	empty, _ := mcp.EncodePlace(mcp.Place{})
-	statusOf(t, f.post(pingBody, map[string]string{"Troy-Session": troySession(1)["Troy-Session"], "Troy-Place": empty}), http.StatusBadRequest)
+	statusOf(t, f.post(pingBody, map[string]string{"Troy-Session": f.session(1)["Troy-Session"], "Troy-Place": empty}), http.StatusBadRequest)
 	if f.server.pool.count() != 1 {
 		t.Errorf("a bad place started %d sessions", f.server.pool.count())
 	}
@@ -410,14 +427,14 @@ func TestSessionCapEvictsTheOneUnusedLongest(t *testing.T) {
 	f := newFixture(t, func(c *Config) { c.MaxSessions = 3 })
 	entries := map[int]*entry{}
 	for n := 1; n <= 3; n++ {
-		statusOf(t, f.post(pingBody, troySession(n)), http.StatusOK)
-		entries[n] = f.server.pool.entries["t:"+troySession(n)["Troy-Session"]]
+		statusOf(t, f.post(pingBody, f.session(n)), http.StatusOK)
+		entries[n] = f.server.pool.entries["t:"+f.session(n)["Troy-Session"]]
 		f.clock.advance(time.Minute)
 	}
 	// Using session 1 again makes session 2 the one unused longest.
-	statusOf(t, f.post(pingBody, troySession(1)), http.StatusOK)
+	statusOf(t, f.post(pingBody, f.session(1)), http.StatusOK)
 	f.clock.advance(time.Minute)
-	statusOf(t, f.post(pingBody, troySession(4)), http.StatusOK)
+	statusOf(t, f.post(pingBody, f.session(4)), http.StatusOK)
 	f.server.pool.wait()
 	if f.server.pool.count() != 3 {
 		t.Fatalf("%d sessions, cap is 3", f.server.pool.count())
@@ -429,7 +446,7 @@ func TestSessionCapEvictsTheOneUnusedLongest(t *testing.T) {
 	id := f.post(initializeBody, nil).Header().Get("Mcp-Session-Id")
 	for n := 10; n < 14; n++ {
 		f.clock.advance(time.Minute)
-		statusOf(t, f.post(pingBody, troySession(n)), http.StatusOK)
+		statusOf(t, f.post(pingBody, f.session(n)), http.StatusOK)
 	}
 	statusOf(t, f.post(pingBody, map[string]string{"Mcp-Session-Id": id}), http.StatusNotFound)
 	if f.server.pool.count() > 3 {
@@ -441,9 +458,9 @@ func TestIdleSessionsExpire(t *testing.T) {
 	f := newFixture(t, nil)
 	id := f.post(initializeBody, nil).Header().Get("Mcp-Session-Id")
 	entry := f.server.pool.entries["m:"+id]
-	statusOf(t, f.post(pingBody, troySession(1)), http.StatusOK)
+	one := f.session(1)
 	f.clock.advance(DefaultIdleExpiry - time.Hour)
-	statusOf(t, f.post(pingBody, troySession(1)), http.StatusOK) // keeps session 1 alive
+	statusOf(t, f.post(pingBody, one), http.StatusOK) // keeps session 1 alive
 	f.clock.advance(time.Hour + time.Minute)
 	f.server.pool.expire()
 	f.server.pool.wait()
@@ -453,11 +470,15 @@ func TestIdleSessionsExpire(t *testing.T) {
 	statusOf(t, f.post(pingBody, map[string]string{"Mcp-Session-Id": id}), http.StatusNotFound)
 	// A session the janitor has not reached yet is still refused when it is looked up late.
 	f.clock.advance(DefaultIdleExpiry + time.Minute)
-	first := f.server.pool.entries["t:"+troySession(1)["Troy-Session"]]
-	statusOf(t, f.post(pingBody, troySession(1)), http.StatusOK)
+	first := f.server.pool.entries["t:"+one["Troy-Session"]]
+	statusOf(t, f.post(pingBody, one), http.StatusNotFound)
 	f.server.pool.wait()
-	if !first.closed || f.server.pool.entries["t:"+troySession(1)["Troy-Session"]] == first {
+	if !first.closed || f.server.pool.entries["t:"+one["Troy-Session"]] != nil {
 		t.Error("an expired session was used again")
+	}
+	statusOf(t, f.post(initializeBody, one), http.StatusOK)
+	if f.server.pool.entries["t:"+one["Troy-Session"]] == first {
+		t.Error("an expired session came back")
 	}
 }
 
@@ -465,11 +486,12 @@ func TestSessionsRunSideBySideAndRequestsOfOneInOrder(t *testing.T) {
 	f := newFixture(t, nil)
 	var wait sync.WaitGroup
 	for n := 1; n <= 8; n++ {
+		header := f.session(n)
 		for range 5 {
 			wait.Add(1)
 			go func() {
 				defer wait.Done()
-				recorder := f.post(listBody, troySession(n))
+				recorder := f.post(listBody, header)
 				if recorder.Code != http.StatusOK {
 					t.Errorf("status %d", recorder.Code)
 				}
@@ -495,9 +517,9 @@ func TestKeyMustBeLongEnoughAndNeverAppearsInLogs(t *testing.T) {
 		t.Errorf("a key of %d characters: %v", MinKeyLength, err)
 	}
 	f := newFixture(t, nil)
-	statusOf(t, f.post(initializeBody, troySession(1)), http.StatusOK)
+	f.session(1)
 	statusOf(t, f.post(pingBody, map[string]string{"Authorization": "Bearer secret-attempt-value"}), http.StatusUnauthorized)
-	for _, secret := range []string{testKey, "secret-attempt-value", troySession(1)["Troy-Session"], "test-client"} {
+	for _, secret := range []string{testKey, "secret-attempt-value", f.session(1)["Troy-Session"], "test-client"} {
 		if strings.Contains(f.log.String(), secret) {
 			t.Errorf("the log holds %q:\n%s", secret, f.log.String())
 		}
@@ -699,6 +721,12 @@ func TestRunServesImportsAndShutsDownCleanly(t *testing.T) {
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer "+testKey)
 	request.Header.Set("Troy-Session", troySession(1)["Troy-Session"])
+	start, _ := http.NewRequest(http.MethodPost, base+"/mcp", strings.NewReader(initializeBody))
+	start.Header = request.Header.Clone()
+	if response, err = http.DefaultClient.Do(start); err != nil || response.StatusCode != 200 {
+		t.Fatalf("initialize: %v %v", response, err)
+	}
+	response.Body.Close()
 	response, err = http.DefaultClient.Do(request)
 	if err != nil {
 		t.Fatal(err)
@@ -771,5 +799,154 @@ func TestImportWithAStrayLogIsRefusedBeforeItIsOpened(t *testing.T) {
 				t.Errorf("files changed:\n%s\nbefore:\n%s", after, before)
 			}
 		})
+	}
+}
+
+// MARK: Retries, lost sessions, Troy-Agent, load
+
+func newProjectBody(id int, name string) string {
+	return fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":"troy_new_project","arguments":{"name":%q}}}`, id, name)
+}
+
+func with(header map[string]string, name, value string) map[string]string {
+	copied := map[string]string{name: value}
+	for key, existing := range header {
+		copied[key] = existing
+	}
+	return copied
+}
+
+func TestARepeatedTroyRequestGetsTheStoredAnswerWithoutRunning(t *testing.T) {
+	f := newFixture(t, nil)
+	h := f.session(1)
+	first := f.post(newProjectBody(7, "Replay"), with(h, "Troy-Request", "5"))
+	statusOf(t, first, http.StatusOK)
+	// The same message again (a retry after the answer was lost): the same answer, no second run.
+	again := f.post(newProjectBody(7, "Replay"), with(h, "Troy-Request", "5"))
+	statusOf(t, again, http.StatusOK)
+	if again.Body.String() != first.Body.String() || again.Header().Get("Content-Type") != "application/json" {
+		t.Errorf("replayed %q, first %q", again.Body.String(), first.Body.String())
+	}
+	if names := projectNames(t, f.db); len(names) != 1 {
+		t.Errorf("projects %v: the request ran twice", names)
+	}
+	// A notification's answer is replayed as 202.
+	note := `{"jsonrpc":"2.0","method":"notifications/initialized"}`
+	statusOf(t, f.post(note, with(h, "Troy-Request", "6")), http.StatusAccepted)
+	statusOf(t, f.post(note, with(h, "Troy-Request", "6")), http.StatusAccepted)
+	// A different number, or none, runs again (here it is refused: the name is taken).
+	other := f.post(newProjectBody(8, "Replay"), with(h, "Troy-Request", "9"))
+	if other.Body.String() == first.Body.String() {
+		t.Errorf("a new number runs: %s", other.Body.String())
+	}
+	// Only the last finished request is kept: 5 is gone after 6 and 9.
+	third := f.post(newProjectBody(7, "Replay"), with(h, "Troy-Request", "5"))
+	if third.Body.String() == first.Body.String() {
+		t.Error("an older number is not replayed")
+	}
+	// Another session has its own memory of the last request.
+	b := f.session(2)
+	statusOf(t, f.post(newProjectBody(10, "Second"), with(b, "Troy-Request", "5")), http.StatusOK)
+	if names := projectNames(t, f.db); len(names) != 2 {
+		t.Errorf("projects %v", names)
+	}
+}
+
+func TestARetryThatArrivesWhileTheFirstTryRunsWaitsForItsAnswer(t *testing.T) {
+	f := newFixture(t, nil)
+	h := with(f.session(1), "Troy-Request", "1")
+	var wait sync.WaitGroup
+	bodies := make([]string, 6)
+	for i := range bodies {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			recorder := f.post(newProjectBody(1, "Once"), h)
+			if recorder.Code != http.StatusOK {
+				t.Errorf("status %d", recorder.Code)
+			}
+			bodies[i] = recorder.Body.String()
+		}()
+	}
+	wait.Wait()
+	for _, body := range bodies {
+		if body != bodies[0] {
+			t.Errorf("answers differ: %q and %q", body, bodies[0])
+		}
+	}
+	if names := projectNames(t, f.db); len(names) != 1 {
+		t.Errorf("projects %v: the request ran more than once", names)
+	}
+}
+
+func TestTroyRequestAndTroyAgentAreChecked(t *testing.T) {
+	f := newFixture(t, nil)
+	h := f.session(1)
+	for _, bad := range []string{"abc", "-1", "1.5", "1 2", strings.Repeat("1", 21), "٣"} {
+		statusOf(t, f.post(pingBody, with(h, "Troy-Request", bad)), http.StatusBadRequest)
+	}
+	statusOf(t, f.post(pingBody, with(h, "Troy-Request", strings.Repeat("9", 20))), http.StatusOK)
+	statusOf(t, f.post(pingBody, with(h, "Troy-Request", "0")), http.StatusOK)
+	for _, bad := range []string{"has space", "semi;colon", "tab\there", strings.Repeat("a", 65), "é", "a,b", "a:b"} {
+		statusOf(t, f.post(pingBody, with(h, "Troy-Agent", bad)), http.StatusBadRequest)
+	}
+	statusOf(t, f.post(pingBody, with(h, "Troy-Agent", strings.Repeat("a", 64))), http.StatusOK)
+	statusOf(t, f.post(pingBody, with(h, "Troy-Agent", "ci.runner_1/x-y")), http.StatusOK)
+}
+
+func TestASessionMayUseOnlyFewDistinctAgentValues(t *testing.T) {
+	f := newFixture(t, nil)
+	h := f.session(1)
+	for n := 1; n <= mcp.MaxAgentOverrides; n++ {
+		statusOf(t, f.post(pingBody, with(h, "Troy-Agent", fmt.Sprintf("agent-%d", n))), http.StatusOK)
+	}
+	statusOf(t, f.post(pingBody, with(h, "Troy-Agent", "agent-fresh")), http.StatusBadRequest)
+	// One it has used is still fine, and so is none.
+	statusOf(t, f.post(pingBody, with(h, "Troy-Agent", "agent-2")), http.StatusOK)
+	statusOf(t, f.post(pingBody, h), http.StatusOK)
+}
+
+func TestOnlyInitializeAndStatelessRequestsStartATroySession(t *testing.T) {
+	f := newFixture(t, nil)
+	h := troySession(1)
+	for _, body := range []string{pingBody, listBody, `{"jsonrpc":"2.0","method":"notifications/initialized"}`, `{not json`} {
+		recorder := f.post(body, h)
+		statusOf(t, recorder, http.StatusNotFound)
+		if recorder.Body.Len() != 0 {
+			t.Errorf("body %q", recorder.Body.String())
+		}
+	}
+	if f.server.pool.count() != 0 {
+		t.Errorf("%d sessions were made", f.server.pool.count())
+	}
+	statusOf(t, f.post(initializeBody, h), http.StatusOK)
+	statusOf(t, f.post(pingBody, h), http.StatusOK)
+	// A request of the stateless revision starts one too.
+	statusOf(t, f.post(`{"jsonrpc":"2.0","id":1,"method":"ping","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-06-01","io.modelcontextprotocol/clientInfo":{"name":"x"}}}}`, troySession(2)), http.StatusOK)
+	if f.server.pool.count() != 2 {
+		t.Errorf("%d sessions", f.server.pool.count())
+	}
+}
+
+func TestRequestsInFlightAreBounded(t *testing.T) {
+	f := newFixture(t, func(c *Config) { c.MaxInFlight = 2 })
+	// Take both slots by hand, as two long calls would.
+	f.server.slots <- struct{}{}
+	f.server.slots <- struct{}{}
+	recorder := f.post(pingBody, troySession(1))
+	statusOf(t, recorder, http.StatusServiceUnavailable)
+	if recorder.Header().Get("Retry-After") != "1" {
+		t.Errorf("Retry-After %q", recorder.Header().Get("Retry-After"))
+	}
+	statusOf(t, f.do(request{method: http.MethodGet, path: "/healthz", noKey: true}), http.StatusOK)
+	statusOf(t, f.do(request{method: http.MethodGet, path: "/robots.txt", noKey: true}), http.StatusOK)
+	<-f.server.slots
+	statusOf(t, f.post(initializeBody, troySession(1)), http.StatusOK)
+	if len(f.server.slots) != 1 {
+		t.Errorf("%d slots held after the request: it must give its slot back", len(f.server.slots))
+	}
+	<-f.server.slots
+	if DefaultMaxInFlight != 32 {
+		t.Errorf("default %d", DefaultMaxInFlight)
 	}
 }

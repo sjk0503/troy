@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"encoding/base64"
+	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjk0503/troy/internal/core"
+	"github.com/sjk0503/troy/internal/sessions"
 )
 
 // Remote mode: a server resolves the client's folders from the place the client examined on
@@ -482,4 +484,47 @@ func TestPlaceWithPathsNoClientCouldSendIsRefused(t *testing.T) {
 	windows.Link = `C:\Users\me\dev\shop\..\x`
 	_, err = DecodePlace(encode(windows))
 	expect(t, err != nil, "an unclean Windows path is refused")
+}
+
+func openFiles(t *testing.T) int {
+	t.Helper()
+	entries, err := os.ReadDir("/dev/fd")
+	if err != nil {
+		t.Skip("no /dev/fd on this system")
+	}
+	return len(entries)
+}
+
+func TestPlaceAgentOverrideNeverPilesUpOpenFiles(t *testing.T) {
+	registry := sessions.OpenFolder(filepath.Join(t.TempDir(), "sessions"))
+	server := NewServer(ServerOptions{Store: memoryStore(t, ""), Tag: "abc", Remote: true, Sessions: registry})
+	t.Cleanup(server.Close)
+
+	expect(t, server.SetAgentOverride("pinned/1"), "first value")
+	expect(t, server.SetAgentOverride("pinned/1"), "the same value again")
+	baseline := openFiles(t)
+	expect(t, server.SetAgentOverride("pinned/1"), "and again")
+	expect(t, openFiles(t) == baseline, "unchanged: %d vs %d", openFiles(t), baseline)
+	names := func() int { entries, _ := os.ReadDir(registry.Dir()); return len(entries) }
+	filesBefore := names()
+	// A client that flips between two labels, many times: nothing is opened a second time.
+	expect(t, server.SetAgentOverride("pinned/2"), "second value")
+	expect(t, server.SetAgentOverride(""), "no value")
+	server.AgentLabel()
+	afterFirstRound := openFiles(t)
+	files := names()
+	for round := 0; round < 20; round++ {
+		expect(t, server.SetAgentOverride("pinned/1"), "back")
+		expect(t, server.SetAgentOverride("pinned/2"), "and forth")
+	}
+	expect(t, openFiles(t) == afterFirstRound, "unchanged: %d vs %d", openFiles(t), afterFirstRound)
+	expect(t, names() == files, "unchanged: %d vs %d", names(), files)
+	expect(t, files >= filesBefore, "registered")
+
+	// The fifth distinct value is refused and changes nothing.
+	expect(t, server.SetAgentOverride("pinned/3"), "third")
+	expect(t, server.SetAgentOverride("pinned/4"), "fourth")
+	expect(t, !server.SetAgentOverride("pinned/5"), "fifth is refused")
+	equal(t, server.AgentLabel(), "pinned/4")
+	expect(t, server.SetAgentOverride("pinned/1"), "a value it has used is still accepted")
 }

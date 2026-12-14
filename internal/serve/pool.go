@@ -37,21 +37,53 @@ type entry struct {
 	lock   sync.Mutex
 	server *mcp.Server
 	closed bool
+	// lastRequest is the Troy-Request value of the last request this session finished, and
+	// lastAnswer what it answered (""/false for none): a request that repeats the value gets
+	// the same answer again without running (docs/REMOTE.md, "Retries"). Guarded by lock.
+	lastRequest string
+	lastAnswer  answer
 	// lastUsed is guarded by the pool's lock, not this one.
 	lastUsed time.Time
 }
 
-// handle runs one message on the session. ok is false when the session ended before it could.
-func (e *entry) handle(place *mcp.Place, agent, body string) (reply string, answered, ok bool) {
+// answer is what a message was answered with: nothing (a notification: 202) or a JSON reply.
+type answer struct {
+	answered bool
+	reply    string
+}
+
+// outcome says how handle ended.
+type outcome int
+
+const (
+	// ran: the message was run, or answered again from the stored answer.
+	ran outcome = iota
+	// sessionEnded: the session ended before the message could run.
+	sessionEnded
+	// tooManyAgents: the session has used as many different Troy-Agent values as it may.
+	tooManyAgents
+)
+
+// handle runs one message on the session. request is its Troy-Request value ("" for none):
+// when it equals that of the last request the session finished, the stored answer is returned
+// and nothing runs. It is checked under the session's lock, so a retry that arrives while the
+// first try is still running waits for it and then gets its answer.
+func (e *entry) handle(place *mcp.Place, agent, request, body string) (answer, outcome) {
 	e.lock.Lock()
 	defer e.lock.Unlock()
 	if e.closed {
-		return "", false, false
+		return answer{}, sessionEnded
+	}
+	if request != "" && request == e.lastRequest {
+		return e.lastAnswer, ran
 	}
 	e.server.SetPlace(place)
-	e.server.SetAgentOverride(agent)
-	reply, answered = e.server.Handle(body)
-	return reply, answered, true
+	if !e.server.SetAgentOverride(agent) {
+		return answer{}, tooManyAgents
+	}
+	reply, answered := e.server.Handle(body)
+	e.lastRequest, e.lastAnswer = request, answer{answered: answered, reply: reply}
+	return e.lastAnswer, ran
 }
 
 // shut closes the server once, after the request that is running has finished.

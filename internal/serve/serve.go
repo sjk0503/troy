@@ -34,6 +34,10 @@ const (
 	DefaultMaxSessions = 64
 	// DefaultIdleExpiry is how long an unused session lives.
 	DefaultIdleExpiry = 12 * time.Hour
+	// DefaultMaxInFlight is how many requests to /mcp run at once; one more is answered 503.
+	DefaultMaxInFlight = 32
+	// MaxAgentLength is the longest Troy-Agent value.
+	MaxAgentLength = 64
 
 	maxHeaderBytes    = 32 << 10
 	readHeaderTimeout = 10 * time.Second
@@ -64,6 +68,9 @@ type Config struct {
 	IdleExpiry time.Duration
 	// JanitorInterval is how often idle sessions are looked for; 0 means one minute.
 	JanitorInterval time.Duration
+	// MaxInFlight is how many requests to /mcp run at once across the server; 0 means
+	// DefaultMaxInFlight.
+	MaxInFlight int
 	// Now is the clock for session expiry and the failure window; nil means time.Now.
 	Now func() time.Time
 }
@@ -76,6 +83,8 @@ type Server struct {
 	log     *lockedWriter
 	limiter *limiter
 	pool    *pool
+	// slots is a semaphore: one value per request to /mcp in flight.
+	slots chan struct{}
 }
 
 // New checks the configuration and returns a server. It opens nothing.
@@ -95,6 +104,9 @@ func New(config Config) (*Server, error) {
 	if config.IdleExpiry <= 0 {
 		config.IdleExpiry = DefaultIdleExpiry
 	}
+	if config.MaxInFlight <= 0 {
+		config.MaxInFlight = DefaultMaxInFlight
+	}
 	if config.JanitorInterval <= 0 {
 		config.JanitorInterval = time.Minute
 	}
@@ -104,6 +116,7 @@ func New(config Config) (*Server, error) {
 		now:     config.Now,
 		log:     &lockedWriter{to: config.Log},
 		limiter: &limiter{now: config.Now},
+		slots:   make(chan struct{}, config.MaxInFlight),
 	}
 	server.pool = newPool(config.MaxSessions, config.IdleExpiry, config.Now, func() *mcp.Server {
 		return mcp.NewServer(mcp.ServerOptions{DBPath: config.Database, Remote: true})
@@ -133,7 +146,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", s.simple("ok\n", "text/plain; charset=utf-8"))
 	mux.HandleFunc("/robots.txt", s.simple("User-agent: *\nDisallow: /\n", "text/plain; charset=utf-8"))
-	mux.HandleFunc("/mcp", s.mcp)
+	mux.HandleFunc("/mcp", s.bounded(s.mcp))
 	// The mux would redirect and answer for paths it cleans; everything else is a plain 404.
 	return s.wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -143,6 +156,22 @@ func (s *Server) Handler() http.Handler {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
+}
+
+// bounded runs next only while fewer than MaxInFlight requests are in it; one more is
+// answered 503 with Retry-After at once, before anything is read.
+func (s *Server) bounded(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case s.slots <- struct{}{}:
+			defer func() { <-s.slots }()
+		default:
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		next(w, r)
+	}
 }
 
 // wrap sets the headers every answer carries and writes the request log line.
@@ -295,6 +324,16 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 		}
 		place = &decoded
 	}
+	agent := r.Header.Get("Troy-Agent")
+	if !validAgent(agent) {
+		http.Error(w, "Troy-Agent must be at most 64 characters from A-Z a-z 0-9 . _ / -", http.StatusBadRequest)
+		return
+	}
+	request := r.Header.Get("Troy-Request")
+	if _, present := r.Header["Troy-Request"]; present && !validRequest(request) {
+		http.Error(w, "Troy-Request must be 1 to 20 digits", http.StatusBadRequest)
+		return
+	}
 	var parsed message
 	if text := bytes.TrimSpace(body); len(text) == 0 {
 		http.Error(w, "empty body", http.StatusBadRequest)
@@ -328,27 +367,38 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 		minted = newSessionID()
 		key = "m:" + minted
 	}
+	// Only `initialize` and a request of the stateless revision may start a session; any
+	// other message for a Troy-Session that is not known (the server restarted, or the session
+	// expired) answers 404, so that the bridge starts the session over with its `initialize`
+	// instead of silently working in a session that never saw one. An Mcp-Session-Id must
+	// already exist.
+	_, stateless := parsed.Params.Meta[protocolVersionKey]
+	start := minted != "" || strings.HasPrefix(key, "s:") ||
+		(strings.HasPrefix(key, "t:") && (parsed.Method == "initialize" || stateless))
 	// A session that ends between the lookup and the call is looked up once more.
 	for attempt := 0; attempt < 2; attempt++ {
-		// An Mcp-Session-Id must already exist; the other names start a session when new.
-		entry := s.pool.get(key, minted != "" || !strings.HasPrefix(key, "m:"))
+		entry := s.pool.get(key, start)
 		if entry == nil {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		reply, answered, ok := entry.handle(place, r.Header.Get("Troy-Agent"), string(body))
-		if !ok {
+		given, result := entry.handle(place, agent, request, string(body))
+		switch result {
+		case sessionEnded:
 			continue
+		case tooManyAgents:
+			http.Error(w, "this session has used too many different Troy-Agent values", http.StatusBadRequest)
+			return
 		}
 		if minted != "" {
 			w.Header().Set("Mcp-Session-Id", minted)
 		}
-		if !answered {
+		if !given.answered {
 			w.WriteHeader(http.StatusAccepted)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, reply)
+		_, _ = io.WriteString(w, given.reply)
 		return
 	}
 	w.WriteHeader(http.StatusServiceUnavailable)
@@ -385,6 +435,34 @@ func sessionKey(r *http.Request, parsed *message) (key string, status int) {
 		}
 	}
 	return "", 0
+}
+
+// validAgent: a Troy-Agent value is empty or at most MaxAgentLength characters from
+// A-Z a-z 0-9 . _ / -.
+func validAgent(value string) bool {
+	if len(value) > MaxAgentLength {
+		return false
+	}
+	for index := 0; index < len(value); index++ {
+		c := value[index]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '/' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// validRequest: a Troy-Request value is 1 to 20 digits.
+func validRequest(value string) bool {
+	if len(value) == 0 || len(value) > 20 {
+		return false
+	}
+	for index := 0; index < len(value); index++ {
+		if value[index] < '0' || value[index] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func validTroySession(value string) bool {

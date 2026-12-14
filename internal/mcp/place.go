@@ -285,13 +285,31 @@ func (s *Server) SetPlace(place *Place) {
 	s.place = place
 }
 
+// MaxAgentOverrides is how many distinct Troy-Agent values one remote session may use. Each
+// label a session wrote with stays held in the session registry (one open, locked file) until
+// the session ends, so the number is bounded.
+const MaxAgentOverrides = 4
+
 // SetAgentOverride sets what replaces a remote server's agent label, as TROY_AGENT does for a
-// local one (the Troy-Agent header); "" means none. A local server ignores it.
-func (s *Server) SetAgentOverride(label string) {
+// local one (the Troy-Agent header); "" means none. Setting the value the session already has
+// changes nothing. A local server ignores it. It returns false, changing nothing, when the
+// session has already used MaxAgentOverrides other values.
+func (s *Server) SetAgentOverride(label string) (accepted bool) {
 	s.lock.Lock()
 	defer s.lock.Unlock()
 	if !s.remote || label == s.agentOverride {
-		return
+		return true
+	}
+	if label != "" {
+		if _, known := s.overrides[label]; !known {
+			if len(s.overrides) >= MaxAgentOverrides {
+				return false
+			}
+			if s.overrides == nil {
+				s.overrides = map[string]struct{}{}
+			}
+			s.overrides[label] = struct{}{}
+		}
 	}
 	s.agentOverride = label
 	s.agentLabel = AgentLabel(s.clientName, s.tag, label)
@@ -302,6 +320,7 @@ func (s *Server) SetAgentOverride(label string) {
 	if trimmed(label) != "" {
 		s.settle()
 	}
+	return true
 }
 
 // Limits on a place a client sends: a path of a real file system is far shorter.
