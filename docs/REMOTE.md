@@ -15,7 +15,7 @@ Three pieces:
 | `troy serve` | the server | MCP over HTTP (Streamable HTTP) on one database, behind the owner key. |
 | `troy mcp`, with a remote set | each machine | A bridge: stdio from the AI client on one side, the server on the other. It works out the project from the working folder on its own machine and tells the server. |
 | `troy remote` | each machine | Sets the server's address and the owner key for this machine, and checks them. |
-| `troy ui`, `troy app`, with a remote set | each machine | The web app and the menu bar icon, showing the server's records. The app's API requests are forwarded to the server by this machine's `troy`, which adds the owner key; no browser ever holds it. |
+| `troy ui`, `troy app`, with a remote set | each machine | The web app and the menu bar icon, showing the server's records. The app's API requests are forwarded to the server by this machine's `troy`, which adds the owner key; no browser ever holds it. Its settings and its menu switch between the local database and the server. |
 
 A client that cannot run `troy` (a cloud session) talks to `troy serve` directly with the owner
 key as `Authorization: Bearer <key>`, and names the project in its calls.
@@ -179,10 +179,18 @@ starting and changes nothing.
     troy remote key --copy                            # copies the key to the clipboard, prints only "Copied"
     troy remote set-key                               # reads a key from stdin (a second machine)
     troy remote status                                # checks the address and the key
-    troy remote off                                   # back to the local database
+    troy remote off                                   # back to the local database; the address and the key stay saved
+    troy remote on                                    # back to the saved server
+    troy remote forget                                # deletes the saved address and key (the local database is used)
+
+The local database and the server are separate stores: switching between them moves, copies
+and deletes no record. A `troy mcp` that is running keeps what it started with; sessions
+started after a switch use the new choice.
 
 The settings are kept in `remote.json` in the folder of the default database (which follows
-`TROY_DB`), readable by the owner only, written whole and renamed into place. The key is never
+`TROY_DB`), readable by the owner only, written whole and renamed into place: `url`, `key`, and
+`off` (true after `off`: the address and the key are kept and not used; `on` and `set` clear
+it). The key is never
 printed. `TROY_REMOTE` (address) and `TROY_REMOTE_KEY` override the file, but the saved key belongs to
 the saved address: when `TROY_REMOTE` names another address, the saved key is not used, and only
 `TROY_REMOTE_KEY` can supply one (with none, `status` says the key is "not set" and the bridge
@@ -261,11 +269,48 @@ open no database. The browser never talks to the server and never holds the owne
 
 The state file of a running `troy ui` or `troy app` names the server it shows, and a second
 `troy ui` opens a running one only when it shows the same (the local database, or the same
-server).
+server). A server of a release before remote mode has no `GET /api/run`; it is asked its
+`/api/meta` instead and taken for the local database it names, so an upgrade does not start a
+second app next to a running one.
+
+A remote set without an owner key (after `troy remote set`, before `set-key`) is still the
+remote: the app starts, sends nothing, and every request of the data says that no owner key is
+saved and where to enter it; the menu says `No owner key for <host>`. Settings that cannot be
+read leave the app on the local database, and its settings page says what is wrong.
 
 The app follows the remote also when `--db` names the default database, because the entry that
 starts `troy app` at login and `--detach` name it so (`troy --db <default> app --no-open`). A
 `--db` naming another database, or `TROY_DB`, keeps it on that database.
+
+### Switching in the app
+
+The settings page has a section "Where records are kept" (`#/settings/mode`), and the menu of
+the icon says where the records are (`Records: this computer` or `Records: Troy server <host>`)
+with one item to switch: to this computer's database, to the saved server when an address and
+a key are saved, or `Use a Troy Server…`, which opens that section. Both make the change that
+`troy remote off`, `on`, `set` and `set-key` make, through `GET` and `PUT /api/mode` of the
+local `troy` (docs/HTTP-API.md):
+
+- Going to the server checks it first (`/healthz`, then a ping with the key); a server that
+  cannot be reached or refuses the key changes nothing, and the answer says why. The address
+  follows the rules of `troy remote set` (https; http only for this machine); a key typed in
+  follows those of `set-key` (one line of at least 32 characters, no spaces). Without a typed
+  address or key the saved ones are used.
+- Going to this computer saves `off`: the address and the key stay saved.
+- The owner key goes one way: from the page's password field to the local `troy`, which writes
+  it to `remote.json`. No answer holds it (`GET /api/mode` says only `hasKey`), the page never
+  fills the field in, and it empties the field once the switch is made. `/api/mode` passes the
+  same checks as every endpoint of the app (host, sign-in, origin, `X-Troy` on writes), and is
+  answered by this machine only: it is not forwarded and troy serve has no such route.
+- The running app switches at once and keeps its port and the sign-in of its browsers. Its
+  event streams end, the browsers open them again on the new store and load what they show
+  again, and the old store is closed once no request uses it. The state file is written again
+  with what the app shows.
+- The app also follows a change made with `troy remote` in a terminal: it looks at
+  `remote.json` every 2 seconds.
+- An app started with `--db` naming another database, `TROY_DB`, `TROY_REMOTE` or
+  `TROY_REMOTE_KEY` cannot switch: the page says why and shows no switch, and the menu shows
+  where the records are without the item.
 
 ### Commands that read the local database
 

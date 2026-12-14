@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/sjk0503/troy/internal/web"
 )
 
 // The icon's menu in remote mode: what is in progress comes from the server's /api/now, and the
@@ -23,10 +25,13 @@ var (
 	errServerTooOld = errors.New("the server does not serve the app's API")
 )
 
-// problemNote is the line the menu shows under the count when the last reading failed.
-func (a *residentApp) problemNote(err error) string {
-	host := a.upstream.Host()
+// problemNote is the line the menu shows under the count when the last reading from the server
+// at host failed.
+func (a *residentApp) problemNote(err error, host string) string {
+	var own *web.UpstreamError
 	switch {
+	case errors.As(err, &own):
+		return a.language.L("No owner key for "+host+"; see Settings", host+"의 소유자 키가 없습니다. 설정을 확인하세요")
 	case errors.Is(err, errKeyRefused):
 		return a.language.L(host+" refused the owner key", host+"이(가) 소유자 키를 거부함")
 	case errors.Is(err, errServerTooOld):
@@ -51,7 +56,7 @@ type remoteNow struct {
 
 // remoteInProgress reads the records in progress from the server, most recently changed first,
 // as the local menu lists them.
-func (a *residentApp) remoteInProgress() ([]inProgress, error) {
+func (a *residentApp) remoteInProgress(upstream web.Upstream) ([]inProgress, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), remoteMenuTimeout)
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "/api/now", nil)
@@ -59,7 +64,7 @@ func (a *residentApp) remoteInProgress() ([]inProgress, error) {
 		return nil, err
 	}
 	request.Header.Set("Accept", "application/json")
-	response, err := a.upstream.Do(request)
+	response, err := upstream.Do(request)
 	if err != nil {
 		return nil, err
 	}
@@ -107,11 +112,11 @@ const (
 
 // watchServer keeps the server's event stream open while ctx lasts and pokes the menu at every
 // change it announces, and after the stream was lost (a change may have been missed).
-func (a *residentApp) watchServer(ctx context.Context) {
+func (a *residentApp) watchServer(ctx context.Context, upstream web.Upstream) {
 	wait := streamRetryFirst
 	for ctx.Err() == nil {
 		started := time.Now()
-		heard := a.followEvents(ctx)
+		heard := a.followEvents(ctx, upstream)
 		if ctx.Err() != nil {
 			return
 		}
@@ -130,7 +135,7 @@ func (a *residentApp) watchServer(ctx context.Context) {
 
 // followEvents reads one event stream until it ends, poking the menu at each change. It
 // reports whether the stream was open at all.
-func (a *residentApp) followEvents(ctx context.Context) (opened bool) {
+func (a *residentApp) followEvents(ctx context.Context, upstream web.Upstream) (opened bool) {
 	streaming, cancel := context.WithCancel(ctx)
 	defer cancel()
 	request, err := http.NewRequestWithContext(streaming, http.MethodGet, "/api/events", nil)
@@ -138,7 +143,7 @@ func (a *residentApp) followEvents(ctx context.Context) (opened bool) {
 		return false
 	}
 	request.Header.Set("Accept", "text/event-stream")
-	response, err := a.upstream.Do(request)
+	response, err := upstream.Do(request)
 	if err != nil {
 		return false
 	}

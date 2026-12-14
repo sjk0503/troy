@@ -1,11 +1,12 @@
-// Settings: connecting AI clients, the text to paste into a project's agent instructions,
-// language and theme, and the data (where it is, backup, export, the example project).
+// Settings: where the records are kept (this computer or a Troy server), connecting AI
+// clients, the text to paste into a project's agent instructions, language and theme, and the
+// data (where it is, backup, export, the example project).
 
 import { h, cx } from '../dom.js';
 import { icon } from '../icons.js';
 import { L, languagePreference, setLanguage, withParticle } from '../i18n.js';
 import { api, saveFile } from '../api.js';
-import { query, refresh, retry } from '../state.js';
+import { prime, query, refresh, retry } from '../state.js';
 import { invalidate } from '../render.js';
 import { navigate } from '../router.js';
 import { themePreference, setTheme } from '../theme.js';
@@ -52,6 +53,160 @@ function choice(label, options, current, onChoose) {
       class: cx('segment', current === value && 'is-on'), type: 'button', role: 'radio', 'aria-checked': String(current === value), key: value,
       onClick: () => onChoose(value),
     }, glyph && icon(glyph, { size: 14 }), text))));
+}
+
+// MARK: Where the records are kept
+//
+// The owner key goes one way: from the field it is typed in to the local Troy process, which
+// saves it. It is never asked for, shown or kept by the page: the field is read when the form
+// is sent and emptied once the switch is made. GET /api/mode says only whether one is saved.
+
+/** What the last check of the server said, for which server and key. */
+let modeCheck = { for: '', busy: false, data: null, error: null };
+/** 'local' or 'remote' while a switch is being made. */
+let modeBusy = '';
+/** The message of the last switch, and the mode it is about: it goes once the mode changes again. */
+let modeNote = null;
+/** The form for another server or key is open. */
+let modeForm = false;
+
+function checkServer(mode, { again = false } = {}) {
+  const wanted = `${mode.server} ${mode.hasKey}`;
+  if (modeCheck.busy || (!again && modeCheck.for === wanted)) return;
+  modeCheck = { for: wanted, busy: true, data: null, error: null };
+  api.get('/api/mode?check=1').then((answer) => {
+    modeCheck = { for: wanted, busy: false, data: answer.check ?? null, error: null };
+  }, (error) => {
+    modeCheck = { for: wanted, busy: false, data: null, error };
+  }).then(invalidate);
+}
+
+async function switchMode(body, form) {
+  if (modeBusy) return;
+  modeBusy = body.mode;
+  modeNote = null;
+  invalidate();
+  try {
+    const mode = await api.put('/api/mode', body);
+    form?.reset();
+    modeForm = false;
+    modeCheck = { for: '', busy: false, data: null, error: null };
+    prime('/api/mode', mode);
+    modeNote = {
+      error: false,
+      about: mode.mode,
+      text: mode.mode === 'remote'
+        ? L(`Troy now uses the Troy server ${mode.host}. New AI sessions use it; sessions already running keep the store they started with.`,
+          `이제 Troy 서버 ${mode.host}을(를) 씁니다. 새로 시작하는 AI 세션부터 이 서버를 쓰고, 이미 실행 중인 세션은 시작할 때의 저장소를 계속 씁니다.`)
+        : L('Troy now uses the database on this computer. New AI sessions use it; sessions already running keep the store they started with.',
+          '이제 이 컴퓨터의 데이터베이스를 씁니다. 새로 시작하는 AI 세션부터 이 데이터베이스를 쓰고, 이미 실행 중인 세션은 시작할 때의 저장소를 계속 씁니다.'),
+    };
+    // Everything on screen came from the other store.
+    refresh();
+  } catch (error) {
+    modeNote = { error: true, text: error.message, about: peekMode() };
+  }
+  modeBusy = '';
+  invalidate();
+}
+
+function peekMode() {
+  return query('/api/mode').data?.mode ?? '';
+}
+
+function sendServerForm(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const fields = new FormData(form);
+  const server = String(fields.get('server') ?? '').trim();
+  const key = String(fields.get('key') ?? '').trim();
+  switchMode({ mode: 'remote', server, key }, form);
+}
+
+function serverStatus(mode) {
+  if (!mode.hasKey) {
+    return h('p', { class: 'mode-status is-bad' }, icon('warning', { size: 14 }),
+      h('span', null, L('No owner key is saved on this computer for this server. Enter it below.', '이 컴퓨터에 이 서버의 소유자 키가 없습니다. 아래에 입력하세요.')));
+  }
+  if (modeCheck.busy || (!modeCheck.data && !modeCheck.error)) {
+    return h('p', { class: 'mode-status' }, icon('clock', { size: 14 }), h('span', null, L('Checking the server…', '서버를 확인하는 중…')));
+  }
+  const again = h('button', { class: 'link-btn', type: 'button', onClick: () => checkServer(mode, { again: true }) }, L('Check again', '다시 확인'));
+  const check = modeCheck.data;
+  if (check?.keyAccepted) {
+    return h('p', { class: 'mode-status is-ok' }, icon('done', { size: 14 }),
+      h('span', null, check.version
+        ? L(`Connected: the server answers and accepts this computer's owner key (Troy ${check.version}).`, `연결됨: 서버가 응답하고 이 컴퓨터의 소유자 키를 받아들입니다 (Troy ${check.version}).`)
+        : L('Connected: the server answers and accepts this computer\'s owner key.', '연결됨: 서버가 응답하고 이 컴퓨터의 소유자 키를 받아들입니다.')), again);
+  }
+  const text = modeCheck.error?.message ?? (check?.reachable
+    ? L(`The server answers but did not accept the owner key: ${check.problem}`, `서버는 응답하지만 소유자 키를 받아들이지 않았습니다: ${check.problem}`)
+    : L(`Cannot reach the server: ${check?.problem ?? ''}`, `서버에 연결할 수 없습니다: ${check?.problem ?? ''}`));
+  return h('p', { class: 'mode-status is-bad' }, icon('warning', { size: 14 }), h('span', null, text), again);
+}
+
+function serverForm(mode, { askServer }) {
+  return h('form', { class: 'mode-form', onSubmit: sendServerForm, autocomplete: 'off' },
+    askServer && h('label', { class: 'field' },
+      h('span', { class: 'field-label' }, L('Server address', '서버 주소')),
+      h('input', {
+        class: 'input', type: 'url', name: 'server', autocomplete: 'off', spellcheck: 'false',
+        placeholder: mode.server || 'https://troy.example.com',
+      })),
+    h('label', { class: 'field' },
+      h('span', { class: 'field-label' }, mode.hasKey ? L('New owner key (optional)', '새 소유자 키 (선택)') : L('Owner key', '소유자 키')),
+      // Written to only: the page never fills it in, and it is emptied after the switch.
+      h('input', {
+        class: 'input', type: 'password', name: 'key', autocomplete: 'off', spellcheck: 'false',
+        placeholder: mode.hasKey ? L('Keep the saved key', '저장된 키 유지') : L('The server\'s TROY_OWNER_KEY', '서버의 TROY_OWNER_KEY'),
+      })),
+    button(mode.mode === 'remote' ? L('Save and check', '저장하고 확인') : L('Use this server', '이 서버 사용'), {
+      kind: 'primary', small: true, type: 'submit', busy: modeBusy === 'remote',
+    }));
+}
+
+function modeSection() {
+  const entry = query('/api/mode');
+  const mode = entry.data;
+  const title = L('Where records are kept', '기록 저장 위치');
+  const lead = L('Troy keeps its records either in a database on this computer or on a Troy server that your machines share. They are separate stores: switching shows the other one and moves, copies or deletes nothing. AI sessions that are already running keep the store they started with; sessions started after a switch use the new one.',
+    'Troy는 기록을 이 컴퓨터의 데이터베이스나 여러 기기가 함께 쓰는 Troy 서버 중 한 곳에 둡니다. 두 저장소는 서로 별개라서, 전환하면 다른 쪽을 보여 줄 뿐 기록을 옮기거나 복사하거나 지우지 않습니다. 이미 실행 중인 AI 세션은 시작할 때의 저장소를 계속 쓰고, 전환한 뒤에 시작한 세션부터 새 저장소를 씁니다.');
+  if (mode === undefined) {
+    return section('mode', title, lead, entry.error ? loadError(entry.error, () => retry('/api/mode')) : skeleton(2));
+  }
+  const remote = mode.mode === 'remote';
+  if (remote) checkServer(mode);
+  // Switched since (from the menu, or with troy remote): the message is about the other mode.
+  if (modeNote && modeNote.about !== mode.mode) modeNote = null;
+  const savedServer = mode.server && mode.hasKey;
+  const canSwitch = !mode.fixed;
+  return section('mode', title, lead,
+    h('div', { class: 'setting-block' },
+      h('div', { class: 'setting-block-head' },
+        h('div', { class: 'setting-grow' },
+          h('h3', { class: 'setting-name' }, icon(remote ? 'link' : 'monitor', { size: 16 }), ' ',
+            remote ? L(`Troy server ${mode.host}`, `Troy 서버 ${mode.host}`) : L('This computer', '이 컴퓨터')),
+          h('code', { class: 'data-path' }, remote ? mode.server : mode.database),
+          remote ? serverStatus(mode) : h('p', { class: 'field-hint' }, L('The records are in the database on this computer.', '기록은 이 컴퓨터의 데이터베이스에 있습니다.'))),
+        canSwitch && remote && button(L('Use this computer\'s database', '이 컴퓨터의 데이터베이스 사용'), {
+          icon: 'monitor', small: true, busy: modeBusy === 'local', onClick: () => switchMode({ mode: 'local' }),
+        }),
+        canSwitch && !remote && savedServer && button(L(`Use ${mode.host}`, `${mode.host} 사용`), {
+          icon: 'link', kind: 'primary', small: true, busy: modeBusy === 'remote', onClick: () => switchMode({ mode: 'remote' }),
+        })),
+      mode.problem && h('p', { class: 'client-note is-error', role: 'status' }, icon('warning', { size: 14 }), h('span', null, mode.problem)),
+      mode.fixed && h('p', { class: 'client-hint' }, icon('info', { size: 14 }), h('span', null, mode.fixed === 'database'
+        ? L('This app was started on a database of its own (--db or TROY_DB) and always shows it, so it cannot switch here. Use \'troy remote\' in a terminal.',
+          '이 앱은 별도의 데이터베이스(--db 또는 TROY_DB)로 시작되어 항상 그 데이터베이스를 보여 주므로 여기서 전환할 수 없습니다. 터미널에서 \'troy remote\'를 쓰세요.')
+        : L('TROY_REMOTE or TROY_REMOTE_KEY is set where this app was started and decides for it, so it cannot switch here.',
+          '이 앱을 시작한 환경에 TROY_REMOTE나 TROY_REMOTE_KEY가 설정되어 있어 그 값이 정하므로 여기서 전환할 수 없습니다.'))),
+      canSwitch && mode.saved !== mode.mode && h('p', { class: 'field-hint' }, L('Troy\'s settings changed; this app follows in a moment.', 'Troy 설정이 바뀌었습니다. 이 앱도 곧 따라 바뀝니다.')),
+      canSwitch && (!savedServer || modeForm
+        ? serverForm(mode, { askServer: !remote || modeForm })
+        : h('div', null, h('button', { class: 'link-btn', type: 'button', 'aria-expanded': 'false', onClick: () => { modeForm = true; invalidate(); } },
+          remote ? L('Replace the owner key or the server', '소유자 키나 서버 바꾸기') : L('Use another server or key', '다른 서버나 키 사용')))),
+      modeNote && h('p', { class: cx('client-note', modeNote.error && 'is-error'), role: 'status' },
+        modeNote.error ? icon('warning', { size: 14 }) : icon('check', { size: 14 }), h('span', null, modeNote.text))));
 }
 
 // MARK: Clients
@@ -290,7 +445,7 @@ function aboutSection() {
 
 export function SettingsView(route) {
   // The sections above the one asked for grow while their content loads.
-  const loading = [query('/api/clients'), query('/api/guide'), query('/api/meta')].some((entry) => entry.data === undefined && !entry.error);
+  const loading = [query('/api/mode'), query('/api/clients'), query('/api/guide'), query('/api/meta')].some((entry) => entry.data === undefined && !entry.error);
   return h('div', {
     class: 'settings', key: 'settings',
     updated: (node) => scrollToSection(node, route.section, loading),
@@ -299,6 +454,7 @@ export function SettingsView(route) {
       scrollToSection(node, route.section, loading);
     },
   },
+  modeSection(),
   clientsSection(),
   instructionsSection(),
   appearanceSection(),

@@ -29,8 +29,11 @@ type server struct {
 	// The Troy server the data endpoints are forwarded to in remote mode; nil otherwise, and
 	// store is nil when it is set.
 	upstream Upstream
-	// Ends the forwarded event streams when the server stops; nil without an upstream.
+	// Ends the forwarded event streams when the server stops (begin, end).
 	stopping context.Context
+	stop     func()
+	// The requests this server answers now (App).
+	users sync.WaitGroup
 	// How long a forwarded read keeps trying a server that is not ready.
 	patience time.Duration
 	// The app's files.
@@ -39,12 +42,10 @@ type server struct {
 	// proves a request comes from the command line of the same account (Authorization:
 	// Bearer). It is never in an address or a command line.
 	token string
-	// Sign-in codes (each signs one browser in, once, before it expires) and the sessions of
-	// the browsers signed in, each a secret of its own. A session secret lives in memory only:
-	// it is never written to the state file, a log line or an error message.
-	signIns  sync.Mutex
-	codes    map[string]time.Time
-	sessions map[string]bool
+	// Sign-in codes and the sessions of the browsers signed in. Shared with the server that
+	// takes over when the app switches between the database and a Troy server, so that no
+	// browser has to sign in again.
+	signIns *signIns
 	// The database file as an absolute path, or ":memory:".
 	dbPath string
 	// The clock `stale` is measured with.
@@ -200,6 +201,15 @@ func (s *server) guarded(endpoint *route, c *call) (answer, error) {
 
 // MARK: Sign-in
 
+// signIns are the sign-in codes (each signs one browser in, once, before it expires) and the
+// sessions of the browsers signed in, each a secret of its own. A session secret lives in
+// memory only: it is never written to the state file, a log line or an error message.
+type signIns struct {
+	lock     sync.Mutex
+	codes    map[string]time.Time
+	sessions map[string]bool
+}
+
 // newToken makes the secret of one run: 32 random bytes as text.
 func newToken() (string, error) {
 	raw := make([]byte, 32)
@@ -228,28 +238,30 @@ func (s *server) newSignInCode() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	s.signIns.Lock()
-	defer s.signIns.Unlock()
+	book := s.signIns
+	book.lock.Lock()
+	defer book.lock.Unlock()
 	now := s.now()
-	for old, expires := range s.codes {
+	for old, expires := range book.codes {
 		if !now.Before(expires) {
-			delete(s.codes, old)
+			delete(book.codes, old)
 		}
 	}
-	if s.codes == nil {
-		s.codes = map[string]time.Time{}
+	if book.codes == nil {
+		book.codes = map[string]time.Time{}
 	}
-	s.codes[code] = now.Add(signInCodeLife)
+	book.codes[code] = now.Add(signInCodeLife)
 	return code, nil
 }
 
 // takeSignInCode reports whether code is a sign-in code that is still good, and uses it up.
 func (s *server) takeSignInCode(code string) bool {
-	s.signIns.Lock()
-	defer s.signIns.Unlock()
+	book := s.signIns
+	book.lock.Lock()
+	defer book.lock.Unlock()
 	now := s.now()
 	found := ""
-	for known, expires := range s.codes {
+	for known, expires := range book.codes {
 		// No early return: every code is compared.
 		if sameToken(code, known) && now.Before(expires) {
 			found = known
@@ -258,7 +270,7 @@ func (s *server) takeSignInCode(code string) bool {
 	if found == "" {
 		return false
 	}
-	delete(s.codes, found)
+	delete(book.codes, found)
 	return true
 }
 
@@ -270,21 +282,23 @@ func (s *server) newSession() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	s.signIns.Lock()
-	defer s.signIns.Unlock()
-	if s.sessions == nil {
-		s.sessions = map[string]bool{}
+	book := s.signIns
+	book.lock.Lock()
+	defer book.lock.Unlock()
+	if book.sessions == nil {
+		book.sessions = map[string]bool{}
 	}
-	s.sessions[session] = true
+	book.sessions[session] = true
 	return session, nil
 }
 
 // knownSession reports whether value is the secret of a signed-in browser.
 func (s *server) knownSession(value string) bool {
-	s.signIns.Lock()
-	defer s.signIns.Unlock()
+	book := s.signIns
+	book.lock.Lock()
+	defer book.lock.Unlock()
 	known := false
-	for session := range s.sessions {
+	for session := range book.sessions {
 		// No early return: every session is compared.
 		if sameToken(value, session) {
 			known = true

@@ -19,6 +19,9 @@ import (
 // minimumKeyLength is the shortest owner key a server accepts (docs/REMOTE.md).
 const minimumKeyLength = 32
 
+// newSessionsNote is said after every change of where Troy keeps its records.
+const newSessionsNote = "AI sessions that are running keep what they started with; new sessions use this."
+
 // hookRemoteWait is how long the session-start hook waits for the server, all told.
 const hookRemoteWait = 8 * time.Second
 
@@ -116,12 +119,12 @@ func remoteHookText(settings remote.Settings, project string, maxChars *int) str
 }
 
 var remoteCommand = Command{
-	Name: "remote", Synopsis: "set <url> | new-key | set-key | key (--env-file <file> | --copy) | status | off",
-	Summary: "Use a Troy server instead of the local database (docs/REMOTE.md). set <url> names the server (https; http only for this machine). new-key makes an owner key and keeps it here; set-key reads one from standard input. key --env-file writes TROY_OWNER_KEY=<key> to a file for the server's settings, key --copy puts the key on the clipboard. status checks the address and the key. off goes back to the local database. The key is never printed. $TROY_REMOTE and $TROY_REMOTE_KEY override the saved settings; --db or $TROY_DB always keeps the local database.",
+	Name: "remote", Synopsis: "set <url> | new-key | set-key | key (--env-file <file> | --copy) | status | off | on | forget",
+	Summary: "Use a Troy server instead of the local database (docs/REMOTE.md). set <url> names the server (https; http only for this machine) and uses it. new-key makes an owner key and keeps it here; set-key reads one from standard input. key --env-file writes TROY_OWNER_KEY=<key> to a file for the server's settings, key --copy puts the key on the clipboard. status checks the address and the key. off goes back to the local database and keeps the address and the key; on uses them again; forget deletes them. Nothing is moved between the local database and the server. The key is never printed. $TROY_REMOTE and $TROY_REMOTE_KEY override the saved settings. --db or $TROY_DB keeps a command on that local database; only 'troy ui' and 'troy app' with --db naming the default database still follow these settings, as does the app's own switch in its settings.",
 	Flags:   []string{"copy"}, Options: []string{"env-file"},
 	Run: func(parsed Parsed, console *Console, _ Context) (int, error) {
 		if len(parsed.Positionals) == 0 {
-			return 0, &UsageError{Message: "remote needs set, new-key, set-key, key, status or off."}
+			return 0, &UsageError{Message: "remote needs set, new-key, set-key, key, status, off, on or forget."}
 		}
 		action, rest := parsed.Positionals[0], parsed.Positionals[1:]
 		if action != "key" && (parsed.Flags["copy"] || parsed.Options["env-file"] != "") {
@@ -146,11 +149,11 @@ var remoteCommand = Command{
 			if err != nil {
 				return 0, err
 			}
-			settings.URL = address
+			settings.URL, settings.Off = address, false
 			if err := remote.Save(settings); err != nil {
 				return 0, &Failure{Message: "cannot save the settings: " + reason(err)}
 			}
-			console.Out("Troy now uses the server " + address + ".")
+			console.Out("Troy now uses the server " + address + ". " + newSessionsNote)
 			if settings.Key == "" {
 				console.Out("Next: 'troy remote new-key' (the first machine) or 'troy remote set-key' (another machine).")
 			}
@@ -203,16 +206,60 @@ var remoteCommand = Command{
 			if err := takes(0); err != nil {
 				return 0, err
 			}
+			settings, err := remote.ReadFile()
+			if err != nil {
+				return 0, err
+			}
+			if settings.URL != "" && !settings.Off {
+				settings.Off = true
+				if err := remote.Save(settings); err != nil {
+					return 0, &Failure{Message: "cannot save the settings: " + reason(err)}
+				}
+			}
+			console.Out("Troy uses the local database again. " + newSessionsNote)
+			if settings.URL != "" {
+				console.Out("The server's address and the owner key stay saved: 'troy remote on' uses them again, 'troy remote forget' deletes them.")
+			}
+			if os.Getenv(remote.AddressVariable) != "" {
+				console.Out("$" + remote.AddressVariable + " is still set in this environment and keeps the remote on.")
+			}
+			return 0, nil
+		case "on":
+			if err := takes(0); err != nil {
+				return 0, err
+			}
+			settings, err := remote.ReadFile()
+			if err != nil {
+				return 0, err
+			}
+			if settings.URL == "" {
+				return 0, &Failure{Message: "no server is saved; run 'troy remote set <url>'."}
+			}
+			if settings.Off {
+				settings.Off = false
+				if err := remote.Save(settings); err != nil {
+					return 0, &Failure{Message: "cannot save the settings: " + reason(err)}
+				}
+			}
+			console.Out("Troy now uses the server " + settings.URL + ". " + newSessionsNote)
+			if settings.Key == "" {
+				console.Out("Next: 'troy remote new-key' (the first machine) or 'troy remote set-key' (another machine).")
+			}
+			return 0, nil
+		case "forget":
+			if err := takes(0); err != nil {
+				return 0, err
+			}
 			if err := remote.Remove(); err != nil {
 				return 0, &Failure{Message: "cannot remove the settings: " + reason(err)}
 			}
-			console.Out("Troy uses the local database again.")
+			console.Out("Deleted the server's address and the owner key from this machine; Troy uses the local database. " + newSessionsNote)
 			if os.Getenv(remote.AddressVariable) != "" {
 				console.Out("$" + remote.AddressVariable + " is still set in this environment and keeps the remote on.")
 			}
 			return 0, nil
 		}
-		return 0, &UsageError{Message: fmt.Sprintf("unknown action '%s'. Actions: set, new-key, set-key, key, status, off.", action)}
+		return 0, &UsageError{Message: fmt.Sprintf("unknown action '%s'. Actions: set, new-key, set-key, key, status, off, on, forget.", action)}
 	},
 }
 
@@ -267,6 +314,10 @@ func remoteStatus(console *Console) (int, error) {
 		return 0, &Failure{Message: err.Error()}
 	}
 	if !settings.Active() {
+		if saved, err := remote.ReadFile(); err == nil && saved.URL != "" && saved.Off {
+			console.Out("The remote " + saved.URL + " is off; Troy uses the local database ('troy remote on' uses the server again).")
+			return 0, nil
+		}
 		console.Out("No remote is set; Troy uses the local database.")
 		return 0, nil
 	}

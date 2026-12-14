@@ -6,8 +6,8 @@ The web app is the only intended client. This file is the contract between the G
 
 In remote mode ([REMOTE.md](REMOTE.md), "The app") the same server forwards the endpoints of
 the data to the Troy server's `/api/`, which answers them as described here, and answers those
-about this machine (the sign-in code, the AI clients, the guide) itself. `GET /api/meta` then
-also has `remote` (the server's host) and `remoteVersion`.
+about this machine (the sign-in code, the AI clients, the guide, where the records are kept)
+itself. `GET /api/meta` then also has `remote` (the server's host) and `remoteVersion`.
 
 Everything is JSON unless noted. Field names are camelCase. Times are integer milliseconds since
 1970 (`Millis`). Ids are integers.
@@ -187,6 +187,26 @@ Relations read "source <relation> target":
     POST /api/sign-in-code              (Authorization: Bearer <the run secret from ui.json>, X-Troy: 1)
       -> { code: string }              // a fresh sign-in code for /?t=, good once, for 10 minutes
                                        // what a second `troy ui` opens; 403 with a browser's secret
+
+    GET /api/mode?check=1
+      -> Mode                          // where this machine's Troy keeps its records; never the owner key
+    PUT /api/mode  { mode: "local" }
+                 | { mode: "remote", server?: string, key?: string }
+      -> Mode                          // switches as `troy remote off` / `on`, `set`, `set-key` do, and
+                                       // switches the app at once (REMOTE.md, "Switching in the app")
+      Mode = { mode: "local" | "remote",         // what the app shows now
+               saved: "local" | "remote",        // what the settings say: what new AI sessions use
+               server: string, host: string,     // the saved server, also while the database is used; "" for none
+               hasKey: boolean,                  // an owner key is saved (the key itself is never sent)
+               database: string,                 // the local database
+               fixed: "" | "database" | "environment",   // why this app cannot switch (--db or TROY_DB;
+                                                          // TROY_REMOTE or TROY_REMOTE_KEY)
+               problem?: string,                 // what is wrong with the saved settings
+               check?: { reachable: boolean, keyAccepted: boolean, version?: string, problem?: string } }
+                                                 // with ?check=1 and a server to check
+      PUT answers 400 for an address or key that is not one, 409 when the server cannot be reached
+      or refuses the key (nothing is saved then) and when the app cannot switch. Answered by this
+      machine in every mode; troy serve has neither route.
 
 ### Projects
 

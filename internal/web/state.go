@@ -236,26 +236,44 @@ func removeState(path, token string) {
 
 // askRun asks the server on port which database it keeps its state file for and which Troy
 // server it shows (GET /api/run), signed in with token. alive is false when nothing answers
-// there or the answer is not a Troy server's that knows the token.
+// there or the answer is not a Troy server's that knows the token. A server of a release before
+// remote mode has no /api/run: it serves its database, which its /api/meta names.
 func askRun(port int, token string, timeout time.Duration) (served runJSON, alive bool) {
-	request, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(port)+"/api/run", nil)
-	if err != nil {
+	status, data := askLocal(port, token, "/api/run", timeout)
+	if status == http.StatusNotFound {
+		var meta struct {
+			DBPath string `json:"dbPath"`
+		}
+		status, data = askLocal(port, token, "/api/meta", timeout)
+		if status != http.StatusOK || json.Unmarshal(data, &meta) != nil || meta.DBPath == "" {
+			return runJSON{}, false
+		}
+		return runJSON{Database: meta.DBPath}, true
+	}
+	if status != http.StatusOK || json.Unmarshal(data, &served) != nil || served.Database == "" {
 		return runJSON{}, false
+	}
+	return served, true
+}
+
+// askLocal sends GET path to the server on port, signed in with token, and returns the status
+// and the body of its answer; status 0 when nothing answered.
+func askLocal(port int, token, path string, timeout time.Duration) (status int, body []byte) {
+	request, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(port)+path, nil)
+	if err != nil {
+		return 0, nil
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
 	response, err := localClient(timeout).Do(request)
 	if err != nil {
-		return runJSON{}, false
+		return 0, nil
 	}
 	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return runJSON{}, false
-	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
-	if err != nil || json.Unmarshal(data, &served) != nil || served.Database == "" {
-		return runJSON{}, false
+	if err != nil {
+		return 0, nil
 	}
-	return served, true
+	return response.StatusCode, data
 }
 
 // askSignInCode asks the server on port for a fresh sign-in code, with the secret of the run.

@@ -18,7 +18,7 @@ func TestMenuState(t *testing.T) {
 	english, korean := language{}, language{korean: true}
 	on, off := true, false
 
-	empty := menuState(english, nil, &off)
+	empty := menuState(english, nil, &off, menuPlace{offer: "choose"})
 	if empty.Badge != "" || empty.Tooltip != "Troy" {
 		t.Errorf("badge %q, tooltip %q", empty.Badge, empty.Tooltip)
 	}
@@ -27,6 +27,8 @@ func TestMenuState(t *testing.T) {
 		{Separator: true},
 		{Title: "Nothing in progress", Disabled: true},
 		{Separator: true},
+		{Title: "Records: this computer", Disabled: true},
+		{ID: menuSwitch, Title: "Use a Troy Server…"},
 		{ID: menuSettings, Title: "Settings…"},
 		{ID: menuLogin, Title: "Open at Login", Checkable: true},
 		{Separator: true},
@@ -34,7 +36,7 @@ func TestMenuState(t *testing.T) {
 	})
 
 	one := []inProgress{{ID: 42, ProjectID: 3, Title: "Price in cents", Project: "Shop"}}
-	state := menuState(korean, one, &on)
+	state := menuState(korean, one, &on, menuPlace{host: "troy.example.com", offer: "local"})
 	if state.Badge != "1" || state.Tooltip != "Troy: 진행 중 1개" {
 		t.Errorf("badge %q, tooltip %q", state.Badge, state.Tooltip)
 	}
@@ -44,6 +46,8 @@ func TestMenuState(t *testing.T) {
 		{Title: "진행 중 1개", Disabled: true},
 		{ID: menuRecord + 42, Title: "#42 Price in cents"},
 		{Separator: true},
+		{Title: "기록 위치: Troy 서버 troy.example.com", Disabled: true},
+		{ID: menuSwitch, Title: "이 컴퓨터의 데이터베이스 사용"},
 		{ID: menuSettings, Title: "설정…"},
 		{ID: menuLogin, Title: "로그인 시 열기", Checkable: true, Checked: true},
 		{Separator: true},
@@ -59,7 +63,7 @@ func TestMenuState(t *testing.T) {
 	}
 	many[0].Title = strings.Repeat("long title ", 10)
 	many[1].Ended = true
-	state = menuState(english, many, nil)
+	state = menuState(english, many, nil, menuPlace{})
 	if state.Badge != "11" || state.Tooltip != "Troy: 11 in progress" {
 		t.Errorf("badge %q, tooltip %q", state.Badge, state.Tooltip)
 	}
@@ -90,13 +94,13 @@ func TestMenuState(t *testing.T) {
 	if !more {
 		t.Error("no item for the records not listed")
 	}
-	if menuState(korean, many, nil).Menu[11].Title != "3개 더 보기…" {
-		t.Errorf("Korean: %+v", menuState(korean, many, nil).Menu[11])
+	if menuState(korean, many, nil, menuPlace{}).Menu[11].Title != "3개 더 보기…" {
+		t.Errorf("Korean: %+v", menuState(korean, many, nil, menuPlace{}).Menu[11])
 	}
 
 	// A number too large for a menu item's ID is left out of the list, not of the count.
 	huge := []inProgress{{ID: menuLastID, ProjectID: 1, Title: "Far"}}
-	if state := menuState(english, huge, nil); state.Badge != "1" || len(state.Menu) != 8 || state.Menu[3].ID != menuAllInProgress {
+	if state := menuState(english, huge, nil, menuPlace{}); state.Badge != "1" || len(state.Menu) != 9 || state.Menu[3].ID != menuAllInProgress {
 		t.Errorf("menu %+v", state.Menu)
 	}
 }
@@ -199,7 +203,7 @@ func openTestApp(t *testing.T, database string) *residentApp {
 	store, err := core.Open(database, core.Options{Agent: appAgent})
 	check(t, err)
 	t.Cleanup(func() { store.Release() })
-	return newResidentApp(store, nil, database, &Console{Stdout: &strings.Builder{}, stderr: &strings.Builder{}})
+	return newResidentApp(&appData{database: database, store: store}, &Console{Stdout: &strings.Builder{}, stderr: &strings.Builder{}})
 }
 
 func TestAppLoginOption(t *testing.T) {

@@ -42,12 +42,10 @@ type Options struct {
 	IdleExit time.Duration
 	// Where the address line is printed. nil prints nothing.
 	Out io.Writer
-	// Called once the server answers, with a function that makes an address that opens the
-	// app and signs a browser in: a sign-in code of its own each time, good once, for ten
-	// minutes. route is where the app opens, a route of its router such as "#/p/3/now?r=42",
-	// or "" for its start. The function may be called from any goroutine until Run returns.
-	// `troy app` opens the app from its menu with it.
-	Ready func(address func(route string) (string, error))
+	// Called once the server answers, with the running app: it makes the addresses that open
+	// the app and switches the app between the database and a Troy server (App). Its methods
+	// may be called from any goroutine until Run returns.
+	Ready func(app *App)
 	// The server is the one of `troy app`, which runs until it is quit: the state file says
 	// so, and a second `troy app` opens this one instead of starting another (RunningApp).
 	App  bool
@@ -80,6 +78,12 @@ type Deps struct {
 	// The estimated token count of a text, for the brief. nil uses usage.EstimateTokens, the
 	// rule of `troy stats`, rounded.
 	TokenEstimate func(text string) int
+	// Where this machine's Troy keeps its records: the database or a Troy server, never the
+	// owner key (GET /api/mode). check asks the server whether it answers and takes the key.
+	Mode func(check bool) (Mode, error)
+	// Switches where this machine's Troy keeps its records (PUT /api/mode) and returns where
+	// it is now. It is expected to switch the app too (App.Use).
+	SetMode func(change ModeChange) (Mode, error)
 	// Holder says whether the session that claimed records under an agent label is "live",
 	// "ended" or "unknown" (RecordSummary.holder). nil answers "unknown" for every label.
 	Holder func(label string) string
@@ -168,6 +172,7 @@ func newServer(options Options, assets fs.FS, token string, set settings) *serve
 		deps:      options.Deps,
 		assets:    assets,
 		token:     token,
+		signIns:   &signIns{},
 		now:       now,
 		keepAlive: set.keepAlive,
 		activity:  newActivity(),
@@ -198,6 +203,8 @@ func (s *server) addRoutes() {
 	}
 	s.addMachine("POST", "sign-in-code", gateNone, (*call).signInCode)
 	s.addMachine("GET", "run", gateNone, (*call).run) // not in docs/HTTP-API.md: for Running
+	s.addMachine("GET", "mode", gateNone, (*call).mode)
+	s.addMachine("PUT", "mode", gateNone, (*call).setMode)
 	s.add("GET", "now", gateShared, (*call).now)
 	s.routes = append(s.routes, route{method: "GET", parts: []string{"events"}, forward: s.mode == modeForward, stream: func(w http.ResponseWriter, r *http.Request) {
 		s.hub.stream(w, r, s.keepAlive)
@@ -277,17 +284,11 @@ func run(ctx context.Context, options Options, set settings) error {
 	port := listener.Addr().(*net.TCPAddr).Port
 
 	s := newServer(options, assets, token, set)
-	stopping, stop := context.WithCancel(context.Background())
-	defer stop()
-	s.stopping = stopping
-	if s.hub != nil {
-		stopListening := options.Store.OnChange(s.hub.changed)
-		defer stopListening()
-		go s.hub.run()
-	}
+	app := &App{current: s, set: set, port: port, version: options.Version, isApp: options.App, statePath: StatePath(s.dbPath)}
+	s.begin()
 
 	httpServer := &http.Server{
-		Handler:           s,
+		Handler:           app,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		// What the standard library would print about broken connections is of no use to the
@@ -297,23 +298,18 @@ func run(ctx context.Context, options Options, set settings) error {
 	served := make(chan error, 1)
 	go func() { served <- httpServer.Serve(listener) }()
 
-	statePath := StatePath(s.dbPath)
-	if statePath != "" && s.upstream != nil {
+	if app.statePath != "" && s.upstream != nil {
 		// Remote mode opens no database, so its folder may not be there yet.
-		_ = os.MkdirAll(filepath.Dir(statePath), 0o700)
+		_ = os.MkdirAll(filepath.Dir(app.statePath), 0o700)
 	}
-	if statePath != "" {
-		// Without the file a second `troy ui` starts a second server, which is harmless.
-		_ = writeState(statePath, uiState{
-			PID: os.Getpid(), Port: port, Token: token, StartedAt: time.Now().UnixMilli(),
-			Database: s.dbPath, Remote: s.remoteAddress(), Version: options.Version, App: options.App,
-		})
-	}
+	app.startedAt = time.Now().UnixMilli()
+	app.writeState(s)
 
 	// The address carries a sign-in code that works once, never the secret of the run: it
 	// ends up in the browser's command line, where other accounts of the machine may read it.
 	code, err := s.newSignInCode()
 	if err != nil {
+		app.close()
 		httpServer.Close()
 		return fmt.Errorf("cannot make the sign-in code: %w", err)
 	}
@@ -323,16 +319,7 @@ func run(ctx context.Context, options Options, set settings) error {
 		out.line("Serving the app from " + folder + " (" + AssetsEnv + ").")
 	}
 	if options.Ready != nil {
-		options.Ready(func(route string) (string, error) {
-			if route != "" && !validRoute(route) {
-				return "", fmt.Errorf("%q is not a route of the app", route)
-			}
-			code, err := s.newSignInCode()
-			if err != nil {
-				return "", fmt.Errorf("cannot make a sign-in code: %w", err)
-			}
-			return routeAddress(port, code, route), nil
-		})
+		options.Ready(app)
 	}
 	if set.listening != nil {
 		set.listening(listener.Addr(), address)
@@ -367,15 +354,9 @@ func run(ctx context.Context, options Options, set settings) error {
 		}
 	}
 
-	// Gone from the state file first, so nobody is sent to a server that is on its way out.
-	if statePath != "" {
-		removeState(statePath, token)
-	}
-	// The event streams never end by themselves; Shutdown would wait for them.
-	stop()
-	if s.hub != nil {
-		s.hub.close()
-	}
+	// Gone from the state file first, so nobody is sent to a server that is on its way out;
+	// then the event streams end, which never end by themselves and Shutdown would wait for.
+	app.close()
 	patience, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if err := httpServer.Shutdown(patience); err != nil {

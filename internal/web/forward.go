@@ -138,8 +138,15 @@ func (s *server) ask(ctx context.Context, method, path string, header http.Heade
 	wait := 250 * time.Millisecond
 	for {
 		response, err := s.send(ctx, method, path, header, body)
-		retry := err != nil || response.StatusCode == http.StatusBadGateway ||
-			response.StatusCode == http.StatusServiceUnavailable || response.StatusCode == http.StatusGatewayTimeout
+		var retry bool
+		if err != nil {
+			// A failure of the upstream's own (no owner key) is the same the next time.
+			var own *UpstreamError
+			retry = !errors.As(err, &own)
+		} else {
+			retry = response.StatusCode == http.StatusBadGateway || response.StatusCode == http.StatusServiceUnavailable ||
+				response.StatusCode == http.StatusGatewayTimeout
+		}
 		if !retry || !readOnly || ctx.Err() != nil || time.Now().Add(wait).After(deadline) {
 			if err != nil {
 				return nil, s.unreachable(ctx, err)
@@ -207,6 +214,10 @@ func (s *server) unreachable(ctx context.Context, err error) error {
 	if errors.Is(ctx.Err(), context.Canceled) {
 		// The browser went away: nobody reads the answer.
 		return &apiError{status: http.StatusBadGateway, kind: kindDatabase, message: "The request was given up."}
+	}
+	var own *UpstreamError
+	if errors.As(err, &own) {
+		return &apiError{status: http.StatusBadGateway, kind: kindDatabase, message: own.Message}
 	}
 	reason := err.Error()
 	var addressed *url.Error

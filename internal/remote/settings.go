@@ -28,6 +28,9 @@ const (
 type Settings struct {
 	URL string `json:"url,omitempty"`
 	Key string `json:"key,omitempty"`
+	// Off keeps the address and the key while Troy uses the local database (`troy remote off`,
+	// or the app's settings): `troy remote on` uses them again. Only the file has it.
+	Off bool `json:"off,omitempty"`
 }
 
 // Folder is Troy's data folder: the folder of the default database.
@@ -60,17 +63,22 @@ func ReadFile() (Settings, error) {
 }
 
 // Load is the settings in force: the file, with TROY_REMOTE and TROY_REMOTE_KEY over it. The
-// address is checked and put in its plain form. A machine with no address has no remote:
-// Active is false and the error is nil.
+// address is checked and put in its plain form. A machine with no address, or whose file is
+// turned off (and no TROY_REMOTE), has no remote: Active is false and the error is nil.
 func Load() (settings Settings, err error) {
 	settings, err = ReadFile()
 	if err != nil {
 		return Settings{}, err
 	}
+	saved := settings.URL
+	if settings.Off {
+		settings.URL = ""
+	}
+	settings.Off = false
 	if address := strings.TrimSpace(os.Getenv(AddressVariable)); address != "" {
 		// The saved key belongs to the saved address: an address from the environment gets
 		// only a key from the environment (unless it is the saved address itself).
-		if !sameAddress(address, settings.URL) {
+		if !sameAddress(address, saved) {
 			settings.Key = ""
 		}
 		settings.URL = address

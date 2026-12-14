@@ -44,6 +44,7 @@ func NewAPI(options APIOptions) *API {
 		mode:     modeServer,
 		dbPath:   absolutePath(options.Store.Path()),
 		now:      time.Now,
+		signIns:  &signIns{},
 		activity: newActivity(),
 	}
 	s.hub = newHub(s.dataVersion, 0, 0)

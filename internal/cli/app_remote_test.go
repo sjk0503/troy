@@ -14,6 +14,7 @@ import (
 	server "github.com/sjk0503/troy/internal/serve"
 	"github.com/sjk0503/troy/internal/sessions"
 	"github.com/sjk0503/troy/internal/tray"
+	"github.com/sjk0503/troy/internal/web"
 )
 
 // `troy ui` and `troy app` show the remote when one is set, also when `--db` names the default
@@ -43,9 +44,18 @@ func TestTheAppFollowsTheRemote(t *testing.T) {
 	}
 	t.Setenv("TROY_DB", "")
 
-	// A remote without its key is an error that says what to do, not a quiet local app.
+	// A remote without its key is still the remote: every request says what to do, and nothing
+	// is sent. The app starts (at login too) instead of failing where nobody reads it.
 	check(t, remote.Save(remote.Settings{URL: "https://troy.example.com"}))
-	if _, err := appUpstream(Context{}); err == nil || !strings.Contains(err.Error(), "set-key") {
+	data, err := openAppData(Context{})
+	check(t, err)
+	defer data.close()
+	_, upstream := data.current()
+	if upstream == nil || upstream.Address() != "https://troy.example.com" {
+		t.Fatalf("no key: %+v", upstream)
+	}
+	request, _ := http.NewRequest(http.MethodGet, "/api/now", nil)
+	if _, err := upstream.Do(request); err == nil || !strings.Contains(err.Error(), "set-key") {
 		t.Errorf("no key: %v", err)
 	}
 	for _, command := range []string{"ui", "app"} {
@@ -94,7 +104,13 @@ func TestTheMenuReadsTheServer(t *testing.T) {
 	api, err := remote.NewAPI(remote.Settings{URL: httpServer.URL, Key: remoteTestKey})
 	check(t, err)
 
-	app := newResidentApp(nil, api, filepath.Join(folder, "troy.db"), &Console{Stdout: &strings.Builder{}, stderr: &strings.Builder{}})
+	data := &appData{database: filepath.Join(folder, "troy.db"), upstream: api}
+	use := func(upstream web.Upstream) {
+		data.lock.Lock()
+		data.upstream = upstream
+		data.lock.Unlock()
+	}
+	app := newResidentApp(data, &Console{Stdout: &strings.Builder{}, stderr: &strings.Builder{}})
 	app.language = language{korean: false}
 	records, err := app.inProgress()
 	check(t, err)
@@ -115,7 +131,7 @@ func TestTheMenuReadsTheServer(t *testing.T) {
 	// A change on the server pokes the menu through the event stream.
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
-	go app.watchServer(ctx)
+	go app.watchServer(ctx, api)
 	time.Sleep(200 * time.Millisecond)
 	drainPokes(app)
 	_, err = store.Create(core.RecordDraft{ProjectID: shop.ID, Kind: core.KindNote, Title: "News"})
@@ -130,18 +146,19 @@ func TestTheMenuReadsTheServer(t *testing.T) {
 	// A key the server refuses, or a server too old for the app, is said as such.
 	refused, err := remote.NewAPI(remote.Settings{URL: httpServer.URL, Key: strings.Repeat("x", 40)})
 	check(t, err)
-	app.upstream = refused
+	use(refused)
 	if state := app.state(); state.Badge != "2" || !hasTitle(state, "127.0.0.1") || !strings.HasSuffix(titleAt(state, 3), "refused the owner key") {
 		t.Errorf("refused: %+v", state.Menu)
 	}
 	old := httptest.NewServer(http.NotFoundHandler())
 	defer old.Close()
-	app.upstream, err = remote.NewAPI(remote.Settings{URL: old.URL, Key: remoteTestKey})
+	tooOld, err := remote.NewAPI(remote.Settings{URL: old.URL, Key: remoteTestKey})
 	check(t, err)
+	use(tooOld)
 	if state := app.state(); !strings.HasPrefix(titleAt(state, 3), "Update Troy on 127.0.0.1") {
 		t.Errorf("too old: %+v", state.Menu)
 	}
-	app.upstream = api
+	use(api)
 
 	// A server that cannot be reached keeps the last records, and the menu says so.
 	httpServer.Close()

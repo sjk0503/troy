@@ -134,8 +134,27 @@ func TestRemoteCommandsKeepTheSettings(t *testing.T) {
 	expect(t, troy(t, "remote", "key").status == 2, "key without a target")
 	expect(t, troy(t, "remote", "key", "--copy", "--env-file", file).status == 2, "key with both targets")
 
+	// off goes back to the local database and keeps the address and the key, which on uses
+	// again; forget deletes them.
 	contains(t, succeeded(t, troy(t, "remote", "off")), "local database")
+	saved, _ = remote.ReadFile()
+	expect(t, saved.Off && saved.URL == "https://troy.example.com" && saved.Key == remoteTestKey, "after off: %+v", saved.URL)
+	loaded, err := remote.Load()
+	check(t, err)
+	expect(t, !loaded.Active(), "a remote that is off is active")
+	contains(t, succeeded(t, troy(t, "remote", "status")), "is off")
+	contains(t, succeeded(t, troy(t, "remote", "off")), "local database")
+	contains(t, succeeded(t, troy(t, "remote", "on")), "https://troy.example.com")
+	saved, _ = remote.ReadFile()
+	expect(t, !saved.Off && saved.Key == remoteTestKey, "after on: off %v", saved.Off)
+	succeeded(t, troy(t, "remote", "off"))
+	contains(t, succeeded(t, troy(t, "remote", "set", "https://troy.example.com")), "now uses")
+	saved, _ = remote.ReadFile()
+	expect(t, !saved.Off, "set leaves the remote off")
+	contains(t, succeeded(t, troy(t, "remote", "forget")), "Deleted")
 	expect(t, !fileExists(remote.Path()), "settings left behind")
+	run = troy(t, "remote", "on")
+	expect(t, run.status == 1 && strings.Contains(run.stderr, "no server is saved"), "on without a server: %+v", run)
 	contains(t, succeeded(t, troy(t, "remote", "off")), "local database")
 }
 

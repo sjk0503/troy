@@ -19,7 +19,9 @@
 // In remote mode (Options.Upstream) the endpoints of the data are forwarded to a Troy server,
 // which adds nothing to what a browser may hold: the owner key is added by the Upstream, on
 // this side (forward.go). troy serve answers them with NewAPI (api.go), the endpoints of the
-// data alone, behind its own key check.
+// data alone, behind its own key check. The running app switches between the database and a
+// Troy server without a restart (App.Use), and GET and PUT /api/mode show and change where the
+// records are kept, with the work done by the command line (mode.go).
 //
 // The files, by what they hold: web.go (Run and its options), server.go (the checks every
 // request passes and the routes), api_*.go (the endpoints), dto.go (the JSON shapes, mapped

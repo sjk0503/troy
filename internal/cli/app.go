@@ -13,7 +13,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjk0503/troy/internal/core"
-	"github.com/sjk0503/troy/internal/mcp"
 	"github.com/sjk0503/troy/internal/remote"
 	"github.com/sjk0503/troy/internal/sessions"
 	"github.com/sjk0503/troy/internal/tray"
@@ -46,13 +45,10 @@ var appCommand = Command{
 			return setLoginFromCommandLine(value, database, console)
 		}
 		open := !parsed.Flags["no-open"]
-		upstream, err := appUpstream(context)
-		if err != nil {
-			return 0, err
-		}
+		shown := appRemoteAddress(context)
 
 		// One app per database: a second `troy app` shows the one that is running.
-		if address, running := web.RunningApp(database, upstreamAddress(upstream), ""); running {
+		if address, running := web.RunningApp(database, shown, ""); running {
 			console.Out("Troy is already running at " + address)
 			if open {
 				if err := web.OpenBrowser(address); err != nil {
@@ -62,9 +58,9 @@ var appCommand = Command{
 			return 0, nil
 		}
 		if parsed.Flags["detach"] {
-			return startAppDetached(database, upstreamAddress(upstream), port, open, console)
+			return startAppDetached(database, shown, port, open, console)
 		}
-		return runApp(database, upstream, port, open, console)
+		return runApp(context, port, open, console)
 	},
 }
 
@@ -86,32 +82,25 @@ const (
 	remoteMenuTimeout = 20 * time.Second
 )
 
-// runApp shows the icon and serves the app until the icon's Quit or an interrupt. With an
-// upstream (remote mode) the menu and the app show the records of that Troy server, and no
-// database is opened.
-func runApp(database string, upstream *remote.API, port int, open bool, console *Console) (int, error) {
+// runApp shows the icon and serves the app until the icon's Quit or an interrupt. With a remote
+// set the menu and the app show the records of that Troy server; the app follows a change of
+// the settings while it runs.
+func runApp(start Context, port int, open bool, console *Console) (int, error) {
 	// Opened from the file explorer or at sign-in, Windows gives troy a console window of its
 	// own, which nothing is printed to that anyone reads: it goes.
 	if StartedByDoubleClick() {
 		freeConsole()
 	}
-	var store *core.Store
-	if upstream == nil {
-		opened, err := core.Open(database, core.Options{Agent: appAgent})
-		if err != nil {
-			return 0, err
-		}
-		defer opened.Close()
-		store = opened
+	data, err := openAppData(start)
+	if err != nil {
+		return 0, err
 	}
+	defer data.close()
 	ctx, stop := signal.NotifyContext(context.Background(), interruptSignals()...)
 	defer stop()
 
-	app := newResidentApp(store, upstream, database, console)
-	if store != nil {
-		stopListening := store.OnChange(app.poke)
-		defer stopListening()
-	}
+	app := newResidentApp(data, console)
+	go data.follow(ctx)
 
 	giveUp := time.Now().Add(loginPatience)
 	for {
@@ -145,9 +134,8 @@ func runApp(database string, upstream *remote.API, port int, open bool, console 
 
 // residentApp is what the icon's menu needs while `troy app` runs.
 type residentApp struct {
-	// The local database, or in remote mode (upstream set) nil.
-	store    *core.Store
-	upstream *remote.API
+	// Where the records are: the local database or a Troy server, switched while the app runs.
+	data     *appData
 	registry *sessions.Registry
 	database string
 	language language
@@ -164,6 +152,8 @@ type residentApp struct {
 	// In remote mode: what the menu says when the last reading failed (the records may be
 	// old), or "".
 	problem string
+	// What the menu says after a switch from its menu failed, or "".
+	notice string
 	// Makes addresses that open the app; set once the server answers.
 	address func(route string) (string, error)
 	// The icon that runs now.
@@ -174,13 +164,17 @@ type residentApp struct {
 	serverErr  error
 }
 
-func newResidentApp(store *core.Store, upstream *remote.API, database string, console *Console) *residentApp {
+func newResidentApp(data *appData, console *Console) *residentApp {
 	login, loginErr := systemLoginItem()
-	return &residentApp{
-		store: store, upstream: upstream, registry: sessions.Open(database), database: database, console: console,
+	a := &residentApp{
+		data: data, registry: sessions.Open(data.database), database: data.database, console: console,
 		language: language{korean: tray.Korean()}, login: login, loginErr: loginErr,
 		changed: make(chan struct{}, 1),
 	}
+	data.lock.Lock()
+	data.changed = a.poke
+	data.lock.Unlock()
+	return a
 }
 
 // poke asks for the menu to be read again. It never blocks, so the store may call it.
@@ -191,13 +185,19 @@ func (a *residentApp) poke() {
 	}
 }
 
+// remote is the Troy server the menu shows, nil for the local database.
+func (a *residentApp) remote() web.Upstream {
+	_, upstream := a.data.current()
+	return upstream
+}
+
 // runIcon shows one icon until it is quit or ctx ends, and runs the server while it is there.
 // It returns tray.ErrUnavailable when the icon could not be shown; nothing was started then.
 func (a *residentApp) runIcon(ctx context.Context, port int, open bool) error {
 	// In remote mode the icon does not wait for the server: it starts with the records of the
 	// last reading, and keepMenuCurrent reads at once.
 	initial := a.lastState()
-	if a.upstream == nil {
+	if a.remote() == nil {
 		initial = a.state()
 	}
 	icon := tray.New(tray.Options{
@@ -213,9 +213,7 @@ func (a *residentApp) runIcon(ctx context.Context, port int, open bool) error {
 	watching, stopWatching := context.WithCancel(ctx)
 	defer stopWatching()
 	go a.keepMenuCurrent(watching, icon, initial)
-	if a.upstream != nil {
-		go a.watchServer(watching)
-	}
+	go a.watchRemote(watching)
 
 	err := icon.Run(ctx)
 	stopWatching()
@@ -239,9 +237,10 @@ func (a *residentApp) startServer(port int, open bool) {
 		defer close(done)
 		options := a.webOptions(port, open)
 		options.App = true
-		options.Ready = func(address func(string) (string, error)) {
+		options.Ready = func(app *web.App) {
+			a.data.ready(app)
 			a.lock.Lock()
-			a.address = address
+			a.address = app.Address
 			a.lock.Unlock()
 		}
 		err := web.Run(serving, options)
@@ -270,53 +269,74 @@ func (a *residentApp) endServer() error {
 	return err
 }
 
-// webOptions is how the server behind the app is started: on the local database, or in
-// remote mode forwarding to the Troy server.
+// webOptions is how the server behind the app is started, on the source of the records now.
 func (a *residentApp) webOptions(port int, open bool) web.Options {
-	options := web.Options{Version: mcp.Version, Port: port, Open: open, Out: a.console.Stdout}
-	if a.upstream != nil {
-		options.Upstream, options.Database, options.Deps = a.upstream, a.database, machineDeps(a.database)
-	} else {
-		options.Store, options.Deps = a.store, uiDeps(a.store, a.database)
-	}
-	return options
+	return a.data.options(port, open, a.console)
 }
 
 // keepMenuCurrent reads the menu at once and then again every menuRefresh (remoteMenuRefresh in
 // remote mode), and at once when poked (a write of this process, a change the server
-// announced), and gives the icon the menu when it differs from shown, what the icon shows.
+// announced, a switch), and gives the icon the menu when it differs from shown, what the icon
+// shows.
 func (a *residentApp) keepMenuCurrent(ctx context.Context, icon *tray.Tray, shown tray.State) {
-	every := menuRefresh
-	if a.upstream != nil {
-		every = remoteMenuRefresh
-	}
-	ticker := time.NewTicker(every)
+	ticker := time.NewTicker(menuRefresh)
 	defer ticker.Stop()
 	for {
 		if state := a.state(); !reflect.DeepEqual(state, shown) {
 			icon.Set(state)
 			shown = state
 		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		case <-a.changed:
+		read := time.Now()
+	waiting:
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-a.changed:
+				break waiting
+			case <-ticker.C:
+				if a.remote() == nil || time.Since(read) >= remoteMenuRefresh {
+					break waiting
+				}
+			}
 		}
+	}
+}
+
+// watchRemote follows the event stream of the Troy server the menu shows, for as long as it
+// shows one, until ctx ends.
+func (a *residentApp) watchRemote(ctx context.Context) {
+	for ctx.Err() == nil {
+		upstream := a.remote()
+		watching, stop := context.WithCancel(ctx)
+		if upstream != nil {
+			go a.watchServer(watching, upstream)
+		}
+		// A switch changes what the menu shows; it is looked at every menuRefresh.
+		ticker := time.NewTicker(menuRefresh)
+		for a.remote() == upstream && ctx.Err() == nil {
+			select {
+			case <-ctx.Done():
+			case <-ticker.C:
+			}
+		}
+		ticker.Stop()
+		stop()
 	}
 }
 
 // state is what the icon shows now. When the records cannot be read, those of the last reading
 // stay.
 func (a *residentApp) state() tray.State {
+	upstream := a.remote()
 	records, err := a.inProgress()
 	a.lock.Lock()
 	if err == nil {
 		a.records = records
 	}
 	a.problem = ""
-	if err != nil && a.upstream != nil {
-		a.problem = a.problemNote(err)
+	if err != nil && upstream != nil {
+		a.problem = a.problemNote(err, hostOf(upstream.Address()))
 	}
 	a.lock.Unlock()
 	return a.lastState()
@@ -325,14 +345,16 @@ func (a *residentApp) state() tray.State {
 // lastState is what the icon shows for the records of the last reading, without reading again.
 func (a *residentApp) lastState() tray.State {
 	a.lock.Lock()
-	records, problem := a.records, a.problem
+	records, problem, notice := a.records, a.problem, a.notice
 	a.lock.Unlock()
 	var login *bool
 	if a.loginErr == nil {
 		enabled := a.login.enabled()
 		login = &enabled
 	}
-	state := menuState(a.language, records, login)
+	place := a.place()
+	place.notice = notice
+	state := menuState(a.language, records, login, place)
 	if problem != "" {
 		// Said under the count, so that an empty or old list is not taken for the truth.
 		note := tray.Item{Title: problem, Disabled: true}
@@ -341,13 +363,37 @@ func (a *residentApp) lastState() tray.State {
 	return state
 }
 
+// place is where the records are and what the menu offers to switch to.
+func (a *residentApp) place() menuPlace {
+	var place menuPlace
+	if upstream := a.remote(); upstream != nil {
+		place.host = hostOf(upstream.Address())
+	}
+	if a.data.fixed != "" {
+		return place
+	}
+	switch saved, err := remote.ReadFile(); {
+	case place.host != "":
+		place.offer = "local"
+	case err == nil && saved.URL != "" && saved.Key != "":
+		place.offer, place.savedHost = "remote", hostOf(saved.URL)
+	default:
+		place.offer = "choose"
+	}
+	return place
+}
+
 // inProgress reads the records in progress in the active projects, most recently changed first:
 // from the database, or in remote mode from the server.
 func (a *residentApp) inProgress() ([]inProgress, error) {
-	if a.upstream != nil {
-		return a.remoteInProgress()
+	store, upstream := a.data.current()
+	if upstream != nil {
+		return a.remoteInProgress(upstream)
 	}
-	projects, err := a.store.Projects(false)
+	if store == nil {
+		return nil, errors.New("the app has stopped")
+	}
+	projects, err := store.Projects(false)
 	if err != nil {
 		return nil, err
 	}
@@ -355,7 +401,7 @@ func (a *residentApp) inProgress() ([]inProgress, error) {
 	for _, summary := range projects {
 		names[summary.Project.ID] = summary.Project.Name
 	}
-	records, err := a.store.List(core.RecordQuery{Statuses: []core.RecordStatus{core.StatusDoing}, Limit: 100})
+	records, err := store.List(core.RecordQuery{Statuses: []core.RecordStatus{core.StatusDoing}, Limit: 100})
 	if err != nil {
 		return nil, err
 	}
@@ -384,6 +430,8 @@ func (a *residentApp) clicked(id int) {
 			a.console.Err("troy: Open at login: " + err.Error())
 		}
 		a.poke()
+	case menuSwitch:
+		a.switchPlace()
 	default:
 		a.lock.Lock()
 		records := a.records
@@ -392,6 +440,39 @@ func (a *residentApp) clicked(id int) {
 			a.open(route)
 		}
 	}
+}
+
+// switchPlace does what the menu's switch item offers: the local database, or the saved Troy
+// server, at once; without a saved server and key, the settings, where they are entered.
+func (a *residentApp) switchPlace() {
+	place := a.place()
+	var change web.ModeChange
+	switch place.offer {
+	case "local":
+		change.Mode = "local"
+	case "remote":
+		change.Mode = "remote"
+	case "choose":
+		a.open(modeRoute)
+		return
+	default:
+		return
+	}
+	// Asking the server may take a while, which the menu does not wait for.
+	go func() {
+		_, err := a.data.setMode(change)
+		a.lock.Lock()
+		a.notice = ""
+		if err != nil {
+			a.notice = a.language.L("Could not switch; see Settings", "전환하지 못했습니다. 설정을 확인하세요")
+		}
+		a.lock.Unlock()
+		a.poke()
+		if err != nil {
+			a.console.Err("troy: " + err.Error())
+			a.open(modeRoute)
+		}
+	}()
 }
 
 // toggleLogin turns "Open at login" on or off.
@@ -458,6 +539,7 @@ const (
 	menuLogin         = 3
 	menuQuit          = 4
 	menuAllInProgress = 5
+	menuSwitch        = 6
 	menuRecord        = 1_000_000
 	// Above this a menu ID does not fit every system (D-Bus menus number their items with
 	// 32-bit integers, and the tray package numbers what has no ID from 1<<30).
@@ -471,10 +553,25 @@ const (
 	menuTitleRunes = 60
 )
 
+// modeRoute is the part of the settings where the local database or a Troy server is chosen.
+const modeRoute = "#/settings/mode"
+
+// menuPlace is where the records are, as the menu says it, and what it offers to switch to.
+type menuPlace struct {
+	// The host of the Troy server shown, "" for this computer's database.
+	host string
+	// "local" (this computer's database), "remote" (the saved server, savedHost), "choose"
+	// (the settings, where a server is entered), or "" when the app cannot switch.
+	offer     string
+	savedHost string
+	// What a switch from the menu that failed says, or "".
+	notice string
+}
+
 // menuState is the icon's state for the records in progress: the menu, the count beside the
 // icon and its tooltip. login is whether Troy starts at login, nil when the system has no
-// place for that.
-func menuState(l language, records []inProgress, login *bool) tray.State {
+// place for that. place is where the records are.
+func menuState(l language, records []inProgress, login *bool, place menuPlace) tray.State {
 	count := len(records)
 	menu := []tray.Item{
 		{ID: menuOpen, Title: l.L("Open Troy", "Troy 열기"), Default: true},
@@ -511,7 +608,24 @@ func menuState(l language, records []inProgress, login *bool) tray.State {
 		more := count - listed
 		menu = append(menu, tray.Item{ID: menuAllInProgress, Title: l.L(fmt.Sprintf("%d more…", more), fmt.Sprintf("%d개 더 보기…", more))})
 	}
-	menu = append(menu, tray.Item{Separator: true}, tray.Item{ID: menuSettings, Title: l.L("Settings…", "설정…")})
+	menu = append(menu, tray.Item{Separator: true})
+	if place.host == "" {
+		menu = append(menu, tray.Item{Title: l.L("Records: this computer", "기록 위치: 이 컴퓨터"), Disabled: true})
+	} else {
+		menu = append(menu, tray.Item{Title: l.L("Records: Troy server "+place.host, "기록 위치: Troy 서버 "+place.host), Disabled: true})
+	}
+	switch place.offer {
+	case "local":
+		menu = append(menu, tray.Item{ID: menuSwitch, Title: l.L("Use This Computer's Database", "이 컴퓨터의 데이터베이스 사용")})
+	case "remote":
+		menu = append(menu, tray.Item{ID: menuSwitch, Title: l.L("Use the Troy Server "+place.savedHost, "Troy 서버 "+place.savedHost+" 사용")})
+	case "choose":
+		menu = append(menu, tray.Item{ID: menuSwitch, Title: l.L("Use a Troy Server…", "Troy 서버 사용…")})
+	}
+	if place.notice != "" {
+		menu = append(menu, tray.Item{Title: place.notice, Disabled: true})
+	}
+	menu = append(menu, tray.Item{ID: menuSettings, Title: l.L("Settings…", "설정…")})
 	if login != nil {
 		menu = append(menu, tray.Item{ID: menuLogin, Title: l.L("Open at Login", "로그인 시 열기"), Checkable: true, Checked: *login})
 	}

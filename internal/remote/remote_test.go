@@ -90,6 +90,32 @@ func TestEnvironmentOverridesTheFile(t *testing.T) {
 	}
 }
 
+// Settings that are off keep the address and the key and are not in force: Troy uses the local
+// database until they are on again, or until TROY_REMOTE names a server (the saved one keeps
+// its saved key).
+func TestSettingsThatAreOffAreNotInForce(t *testing.T) {
+	isolate(t)
+	if err := Save(Settings{URL: "https://troy.example.com", Key: testKey, Off: true}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load()
+	if err != nil || loaded.Active() || loaded.Off {
+		t.Errorf("off: %+v, %v", loaded.URL, err)
+	}
+	saved, err := ReadFile()
+	if err != nil || !saved.Off || saved.URL != "https://troy.example.com" || saved.Key != testKey {
+		t.Errorf("the file lost what it keeps: %+v, %v", saved.URL, err)
+	}
+	t.Setenv(AddressVariable, "https://troy.example.com")
+	if loaded, _ := Load(); !loaded.Active() || loaded.Key != testKey {
+		t.Errorf("TROY_REMOTE of the saved server: active %v, key kept %v", loaded.Active(), loaded.Key == testKey)
+	}
+	t.Setenv(AddressVariable, "https://other.example.com")
+	if loaded, _ := Load(); !loaded.Active() || loaded.Key != "" {
+		t.Errorf("TROY_REMOTE of another server got the saved key: %v", loaded.Key != "")
+	}
+}
+
 func TestAddressValidation(t *testing.T) {
 	good := map[string]string{
 		"https://troy.example.com":       "https://troy.example.com",

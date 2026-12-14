@@ -131,7 +131,7 @@ func TestTheSignInAddressCanSayWhereTheAppOpens(t *testing.T) {
 	var address func(route string) (string, error)
 	r := startRun(t, func(options *Options, _ *settings) {
 		options.App = true
-		options.Ready = func(make func(string) (string, error)) { address = make }
+		options.Ready = func(app *App) { address = app.Address }
 	})
 	if address == nil {
 		t.Fatal("Ready was not called before the server was up")

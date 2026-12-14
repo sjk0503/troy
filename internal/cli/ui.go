@@ -47,13 +47,10 @@ var uiCommand = Command{
 		}
 		open := !parsed.Flags["no-open"]
 		database := absoluteDatabase(context)
-		upstream, err := appUpstream(context)
-		if err != nil {
-			return 0, err
-		}
+		shown := appRemoteAddress(context)
 
 		// One server per database: a second `troy ui` shows the one that is running.
-		if address, running := web.Running(database, upstreamAddress(upstream)); running {
+		if address, running := web.Running(database, shown); running {
 			console.Out("Troy is already running at " + address)
 			if open {
 				if err := web.OpenBrowser(address); err != nil {
@@ -64,9 +61,14 @@ var uiCommand = Command{
 		}
 
 		if parsed.Flags["detach"] {
-			return startDetached(database, upstreamAddress(upstream), port, open, console)
+			return startDetached(database, shown, port, open, console)
 		}
-		return serve(database, upstream, port, open, idle, console)
+		data, err := openAppData(context)
+		if err != nil {
+			return 0, err
+		}
+		defer data.close()
+		return serve(data, port, open, idle, console)
 	},
 }
 
@@ -92,53 +94,39 @@ func absoluteDatabase(context Context) string {
 	return database
 }
 
-// serve runs the server in this process until it is interrupted or idle for too long. With an
-// upstream (remote mode) it shows the records of that Troy server and opens no database.
-func serve(database string, upstream *remote.API, port int, open bool, idle time.Duration, console *Console) (int, error) {
-	options := web.Options{Version: mcp.Version, Port: port, Open: open, IdleExit: idle, Out: console.Stdout}
-	if upstream != nil {
-		options.Upstream, options.Database, options.Deps = upstream, database, machineDeps(database)
-		console.Out("Showing the records of the Troy server " + upstream.Host() + ".")
-	} else {
-		store, err := core.Open(database, core.Options{Agent: appAgent})
-		if err != nil {
-			return 0, err
-		}
-		defer store.Close()
-		options.Store, options.Deps = store, uiDeps(store, database)
+// serve runs the server in this process until it is interrupted or idle for too long. It shows
+// the records of the Troy server of `troy remote` when one is set, and follows a change of the
+// settings while it runs.
+func serve(data *appData, port int, open bool, idle time.Duration, console *Console) (int, error) {
+	options := data.options(port, open, console)
+	options.IdleExit = idle
+	if options.Upstream != nil {
+		console.Out("Showing the records of the Troy server " + hostOf(options.Upstream.Address()) + ".")
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), interruptSignals()...)
 	defer stop()
+	go data.follow(ctx)
 	if err := web.Run(ctx, options); err != nil {
 		return 0, &Failure{Message: err.Error()}
 	}
 	return 0, nil
 }
 
-// appUpstream is the Troy server `troy ui` and `troy app` show (appRemote), or nil for the local
-// database. A remote without an owner key is an error that says what to do.
-func appUpstream(context Context) (*remote.API, error) {
+// appRemoteAddress is the address of the Troy server `troy ui` and `troy app` show (appRemote),
+// "" for the local database: what a running app that shows the same says in its state file.
+func appRemoteAddress(context Context) string {
 	settings, active, err := appRemote(context)
-	if err != nil {
-		return nil, &Failure{Message: err.Error()}
-	}
-	if !active {
-		return nil, nil
-	}
-	api, err := remote.NewAPI(settings)
-	if err != nil {
-		return nil, &Failure{Message: "Troy is set to the remote server " + settings.Host() + ", but " + err.Error() + "."}
-	}
-	return api, nil
-}
-
-// upstreamAddress is the address of the Troy server an app shows, "" for the local database.
-func upstreamAddress(upstream *remote.API) string {
-	if upstream == nil {
+	if err != nil || !active {
+		// Settings that cannot be used leave the app on the local database, which says so.
 		return ""
 	}
-	return upstream.Address()
+	return settings.URL
+}
+
+// hostOf is the host of an address, for messages.
+func hostOf(address string) string {
+	return remote.Settings{URL: address}.Host()
 }
 
 // startDetached starts `troy ui` again as a process of its own, waits until that server
