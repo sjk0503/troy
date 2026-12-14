@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"runtime"
 	"strings"
 
@@ -142,6 +143,9 @@ func DecodePlace(text string) (Place, error) {
 		}
 	default:
 		return Place{}, errors.New("the place's repository is not root, undetermined or empty")
+	}
+	if err := place.checkPaths(); err != nil {
+		return Place{}, err
 	}
 	if _, ok := refusalFrom(place.Refusal); !ok {
 		return Place{}, errors.New("the place's refusal is not holds-projects, not-for-work or empty")
@@ -298,4 +302,59 @@ func (s *Server) SetAgentOverride(label string) {
 	if trimmed(label) != "" {
 		s.settle()
 	}
+}
+
+// Limits on a place a client sends: a path of a real file system is far shorter.
+const (
+	maxPlacePath      = 4096
+	maxPlaceEnclosing = 64
+)
+
+// checkPaths refuses a place whose paths a client's own ExaminePlace could not have made: each
+// non-empty path must be absolute and already clean in the style of the client's system, free
+// of `~`, and at most 4096 bytes; Enclosing has at most 64 entries; Root and Link are neither
+// the top of a file system nor the home folder.
+func (p Place) checkPaths() error {
+	check := func(name, path string) error {
+		switch {
+		case path == "":
+			return nil
+		case len(path) > maxPlacePath:
+			return fmt.Errorf("the place's %s is longer than %d bytes", name, maxPlacePath)
+		case strings.Contains(path, "~"):
+			return fmt.Errorf("the place's %s holds a ~", name)
+		case !core.IsCleanAbsolutePathFor(p.System, path):
+			return fmt.Errorf("the place's %s is not an absolute, clean path", name)
+		}
+		return nil
+	}
+	fields := []struct{ name, path string }{
+		{"folder", p.Folder}, {"canonical", p.Canonical}, {"root", p.Root}, {"worktree", p.Worktree},
+		{"undetermined", p.Undetermined}, {"link", p.Link}, {"home", p.Home},
+	}
+	for _, field := range fields {
+		if err := check(field.name, field.path); err != nil {
+			return err
+		}
+	}
+	if len(p.Enclosing) > maxPlaceEnclosing {
+		return fmt.Errorf("the place has more than %d enclosing repositories", maxPlaceEnclosing)
+	}
+	for _, path := range p.Enclosing {
+		if err := check("enclosing entry", path); err != nil {
+			return err
+		}
+	}
+	for _, field := range []struct{ name, path string }{{"root", p.Root}, {"link", p.Link}} {
+		if field.path == "" {
+			continue
+		}
+		if core.IsRootFolderFor(p.System, field.path) {
+			return fmt.Errorf("the place's %s is the top of a file system", field.name)
+		}
+		if p.Home != "" && core.SamePathFor(p.System, field.path, p.Home) {
+			return fmt.Errorf("the place's %s is the home folder", field.name)
+		}
+	}
+	return nil
 }

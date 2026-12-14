@@ -370,3 +370,25 @@ func (s pathStyle) recordPath(raw string) string {
 	}
 	return joined
 }
+
+// styleOf is the path style of a system named by its GOOS value; anything but "windows" (an
+// empty name included) writes paths as POSIX does.
+func styleOf(system string) pathStyle {
+	if system == "windows" {
+		return windowsPaths
+	}
+	return posixPaths
+}
+
+// IsCleanAbsolutePathFor reports whether path is absolute and already clean (equal to its
+// cleaned form) in the style of the named system (a GOOS value), whatever system this runs on.
+func IsCleanAbsolutePathFor(system, path string) bool {
+	clean, ok := styleOf(system).normalize(path)
+	return ok && clean == path
+}
+
+// IsRootFolderFor is IsRootFolder in the style of the named system (a GOOS value).
+func IsRootFolderFor(system, path string) bool { return styleOf(system).isRoot(path) }
+
+// SamePathFor is SamePath in the style of the named system (a GOOS value).
+func SamePathFor(system, a, b string) bool { return styleOf(system).same(a, b) }

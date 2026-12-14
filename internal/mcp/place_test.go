@@ -429,3 +429,57 @@ func TestPlaceRemoteSpeaksOfTheClientsSystem(t *testing.T) {
 	h := newRemoteHarness(t, nil, &place)
 	equal(t, h.fails("troy_save", args{"project": folder, "kind": "note", "title": "x"}), saveRefusalFor(system, folder, NotForWork))
 }
+
+func TestPlaceWithPathsNoClientCouldSendIsRefused(t *testing.T) {
+	encode := func(place Place) string { return must(EncodePlace(place))(t) }
+	good := Place{Folder: "/Users/me/dev/shop", Canonical: "/Users/me/dev/shop", Home: "/Users/me", System: "darwin",
+		Repository: "root", Root: "/Users/me/dev/shop", Enclosing: []string{"/Users/me/dev"}, Link: "/Users/me/dev/shop"}
+	_, err := DecodePlace(encode(good))
+	expect(t, err == nil, "a good place decodes: %v", err)
+
+	with := func(change func(p *Place)) string {
+		p := good
+		p.Enclosing = append([]string(nil), good.Enclosing...)
+		change(&p)
+		return encode(p)
+	}
+	long := "/" + strings.Repeat("a", 4096)
+	many := make([]string, 65)
+	for i := range many {
+		many[i] = "/a"
+	}
+	for name, text := range map[string]string{
+		"relative folder":       with(func(p *Place) { p.Folder = "shop" }),
+		"relative canonical":    with(func(p *Place) { p.Canonical = "../x" }),
+		"dotdot":                with(func(p *Place) { p.Folder = "/Users/me/../you" }),
+		"trailing slash":        with(func(p *Place) { p.Folder = "/Users/me/dev/shop/" }),
+		"double slash":          with(func(p *Place) { p.Worktree = "/Users//me" }),
+		"tilde":                 with(func(p *Place) { p.Home = "~/me" }),
+		"tilde inside":          with(func(p *Place) { p.Undetermined = "/Users/~me" }),
+		"too long":              with(func(p *Place) { p.Folder = long }),
+		"too many enclosing":    with(func(p *Place) { p.Enclosing = many }),
+		"enclosing relative":    with(func(p *Place) { p.Enclosing = []string{"dev"} }),
+		"root is top":           with(func(p *Place) { p.Root = "/" }),
+		"link is top":           with(func(p *Place) { p.Link = "/" }),
+		"root is home":          with(func(p *Place) { p.Root = "/Users/me" }),
+		"link is home":          with(func(p *Place) { p.Link = "/Users/me" }),
+		"windows relative":      with(func(p *Place) { p.System = "windows"; p.Folder = `dev\shop` }),
+		"windows on posix path": with(func(p *Place) { p.System = "windows" }),
+	} {
+		if _, err := DecodePlace(text); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+	}
+
+	windows := Place{Folder: `C:\Users\me\dev\shop`, Canonical: `C:\Users\me\dev\shop`, Home: `C:\Users\me`, System: "windows",
+		Repository: "root", Root: `C:\Users\me\dev\shop`, Link: `C:\Users\me\dev\shop`, Worktree: `\\server\share\shop`}
+	_, err = DecodePlace(encode(windows))
+	expect(t, err == nil, "a Windows place decodes on any system: %v", err)
+	windows.Root = `C:\`
+	_, err = DecodePlace(encode(windows))
+	expect(t, err != nil, "a Windows drive root is no root")
+	windows.Root = `C:\Users\me\dev\shop`
+	windows.Link = `C:\Users\me\dev\shop\..\x`
+	_, err = DecodePlace(encode(windows))
+	expect(t, err != nil, "an unclean Windows path is refused")
+}
