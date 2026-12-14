@@ -1,0 +1,355 @@
+package remote
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjk0503/troy/internal/mcp"
+)
+
+// isolate points Troy's data folder at an empty temporary one and clears the variables.
+func isolate(t *testing.T) string {
+	t.Helper()
+	folder := t.TempDir()
+	t.Setenv("TROY_DB", filepath.Join(folder, "troy.db"))
+	t.Setenv(AddressVariable, "")
+	t.Setenv(KeyVariable, "")
+	return folder
+}
+
+const testKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+func TestSettingsAreOwnerOnlyAndWrittenWhole(t *testing.T) {
+	folder := isolate(t)
+	if err := Save(Settings{URL: "https://troy.example.com", Key: testKey}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(folder, FileName)
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Errorf("mode %v, want 0600", info.Mode().Perm())
+	}
+	var saved Settings
+	data, _ := os.ReadFile(path)
+	if err := json.Unmarshal(data, &saved); err != nil || saved.Key != testKey || saved.URL != "https://troy.example.com" {
+		t.Errorf("file holds %q (%v)", data, err)
+	}
+	entries, _ := os.ReadDir(folder)
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".tmp") {
+			t.Errorf("left behind: %s", entry.Name())
+		}
+	}
+	// Written again over the first: still whole, still owner-only.
+	if err := Save(Settings{URL: "https://other.example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load()
+	if err != nil || loaded.URL != "https://other.example.com" || loaded.Key != "" {
+		t.Errorf("loaded %+v, %v", loaded, err)
+	}
+	if err := Remove(); err != nil || Remove() != nil {
+		t.Errorf("remove: %v", err)
+	}
+	if loaded, _ := Load(); loaded.Active() {
+		t.Error("still active after remove")
+	}
+}
+
+func TestEnvironmentOverridesTheFile(t *testing.T) {
+	isolate(t)
+	if err := Save(Settings{URL: "https://file.example.com", Key: "filekey"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(AddressVariable, "https://env.example.com/")
+	t.Setenv(KeyVariable, "envkey")
+	loaded, err := Load()
+	if err != nil || loaded.URL != "https://env.example.com" || loaded.Key != "envkey" {
+		t.Errorf("loaded %+v, %v", loaded, err)
+	}
+	if loaded.Host() != "env.example.com" {
+		t.Errorf("host %q", loaded.Host())
+	}
+	// The file itself is untouched by the environment.
+	if file, _ := ReadFile(); file.URL != "https://file.example.com" {
+		t.Errorf("file read as %+v", file)
+	}
+}
+
+func TestAddressValidation(t *testing.T) {
+	good := map[string]string{
+		"https://troy.example.com":       "https://troy.example.com",
+		"https://troy.example.com/":      "https://troy.example.com",
+		" https://troy.example.com:8443": "https://troy.example.com:8443",
+		"http://127.0.0.1:8080":          "http://127.0.0.1:8080",
+		"http://localhost:9":             "http://localhost:9",
+		"http://[::1]:8080/":             "http://[::1]:8080",
+	}
+	for in, want := range good {
+		if got, err := NormalizeURL(in); err != nil || got != want {
+			t.Errorf("%q: %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for _, in := range []string{
+		"http://troy.example.com", "ftp://troy.example.com", "troy.example.com", "https://", "",
+		"https://user:pass@troy.example.com", "https://troy.example.com?x=1", "http://127.0.0.1.example.com",
+	} {
+		if got, err := NormalizeURL(in); err == nil {
+			t.Errorf("%q accepted as %q", in, got)
+		}
+	}
+}
+
+func TestNewKeyIs64Hex(t *testing.T) {
+	first, _ := NewKey()
+	second, _ := NewKey()
+	if len(first) != 64 || first == second || strings.Trim(first, "0123456789abcdef") != "" {
+		t.Errorf("keys %q %q", first, second)
+	}
+}
+
+// fake is a Troy server that records what it is sent.
+type fake struct {
+	*httptest.Server
+	lock     sync.Mutex
+	requests []seen
+	handle   func(w http.ResponseWriter, r *http.Request, body []byte, call int)
+}
+
+type seen struct {
+	method string
+	header http.Header
+	body   string
+}
+
+func newFake(t *testing.T, handle func(w http.ResponseWriter, r *http.Request, body []byte, call int)) *fake {
+	f := &fake{handle: handle}
+	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		f.lock.Lock()
+		f.requests = append(f.requests, seen{r.Method, r.Header.Clone(), string(body)})
+		call := len(f.requests)
+		f.lock.Unlock()
+		f.handle(w, r, body, call)
+	}))
+	t.Cleanup(f.Close)
+	return f
+}
+
+func (f *fake) seen() []seen {
+	f.lock.Lock()
+	defer f.lock.Unlock()
+	return append([]seen(nil), f.requests...)
+}
+
+func echo(w http.ResponseWriter, r *http.Request, body []byte, _ int) {
+	switch {
+	case r.Method == http.MethodDelete:
+		w.WriteHeader(http.StatusNoContent)
+	case !bytes.Contains(body, []byte(`"id"`)):
+		w.WriteHeader(http.StatusAccepted)
+	default:
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"echo":true}}` + "\n"))
+	}
+}
+
+func bridgeFor(f *fake, agent string) *Bridge {
+	settings := Settings{URL: f.URL, Key: testKey}
+	client := NewClient(settings, "/Users/me/dev/shop", "/Users/me", agent)
+	return &Bridge{Client: client, Patience: 600 * time.Millisecond, Backoff: 20 * time.Millisecond}
+}
+
+func TestBridgeForwardsLinesAndHeaders(t *testing.T) {
+	f := newFake(t, echo)
+	b := bridgeFor(f, "reviewer")
+	var out bytes.Buffer
+	b.Run(strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`+"\n\n"+`{"jsonrpc":"2.0","method":"notifications/initialized"}`+"\n"+`{"jsonrpc":"2.0","id":1,"method":"ping"}`), &out)
+	lines := strings.Split(strings.TrimRight(out.String(), "\n"), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[0], `"echo":true`) {
+		t.Fatalf("output %q", out.String())
+	}
+	requests := f.seen()
+	if len(requests) != 4 || requests[3].method != http.MethodDelete {
+		t.Fatalf("requests %+v", requests)
+	}
+	session := requests[0].header.Get("Troy-Session")
+	if len(session) != 32 {
+		t.Errorf("session %q", session)
+	}
+	for _, r := range requests {
+		if r.header.Get("Authorization") != "Bearer "+testKey || r.header.Get("Troy-Session") != session || r.header.Get("Troy-Agent") != "reviewer" {
+			t.Errorf("headers %v", r.header)
+		}
+		place, err := mcp.DecodePlace(r.header.Get("Troy-Place"))
+		if err != nil || place.Folder != "/Users/me/dev/shop" {
+			t.Errorf("place %v %v", place, err)
+		}
+	}
+	if requests[0].method != http.MethodPost || !strings.Contains(requests[0].body, "ping") {
+		t.Errorf("first %+v", requests[0])
+	}
+}
+
+func TestBridgeSendsNoAgentHeaderWithoutOne(t *testing.T) {
+	f := newFake(t, echo)
+	bridgeFor(f, "").Run(strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`+"\n"), io.Discard)
+	if _, present := f.seen()[0].header["Troy-Agent"]; present {
+		t.Error("Troy-Agent sent")
+	}
+}
+
+func TestBridgeWritesNothingFor202(t *testing.T) {
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, _ []byte, _ int) { w.WriteHeader(http.StatusAccepted) })
+	var out bytes.Buffer
+	bridgeFor(f, "").Run(strings.NewReader(`{"jsonrpc":"2.0","method":"notifications/initialized"}`+"\n"), &out)
+	if out.Len() != 0 {
+		t.Errorf("wrote %q", out.String())
+	}
+}
+
+func TestBridgeWritesEachEventOfAStream(t *testing.T) {
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, _ []byte, _ int) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Write([]byte("event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\ndata: {\"jsonrpc\":\"2.0\",\"id\":7,\n" +
+			"data: \"result\":{}}\n\n"))
+	})
+	var out bytes.Buffer
+	bridgeFor(f, "").Run(strings.NewReader(`{"jsonrpc":"2.0","id":7,"method":"x"}`+"\n"), &out)
+	want := `{"jsonrpc":"2.0","method":"notifications/progress"}` + "\n" + `{"jsonrpc":"2.0","id":7,"result":{}}` + "\n"
+	if out.String() != want {
+		t.Errorf("got %q want %q", out.String(), want)
+	}
+}
+
+func TestBridgeRetriesAServerThatIsWaking(t *testing.T) {
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, body []byte, call int) {
+		if r.Method == http.MethodPost && call < 3 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		echo(w, r, body, call)
+	})
+	var out bytes.Buffer
+	bridgeFor(f, "").Run(strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`+"\n"), &out)
+	if !strings.Contains(out.String(), `"echo":true`) {
+		t.Errorf("output %q", out.String())
+	}
+}
+
+func TestBridgeAnswersARequestWhenTheServerIsUnreachable(t *testing.T) {
+	f := newFake(t, echo)
+	f.Close()
+	var out bytes.Buffer
+	b := bridgeFor(f, "")
+	b.Run(strings.NewReader(`{"jsonrpc":"2.0","id":"abc","method":"tools/list"}`+"\n"+`{"jsonrpc":"2.0","method":"notifications/initialized"}`+"\n"), &out)
+	lines := strings.Split(strings.TrimRight(out.String(), "\n"), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("output %q", out.String())
+	}
+	var reply struct {
+		ID    string `json:"id"`
+		Error struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(lines[0]), &reply); err != nil || reply.ID != "abc" || reply.Error.Code != -32000 ||
+		!strings.HasPrefix(reply.Error.Message, "Troy server 127.0.0.1:") || !strings.Contains(reply.Error.Message, "is not reachable: ") {
+		t.Errorf("reply %q (%v)", lines[0], err)
+	}
+	if strings.Contains(out.String(), testKey) {
+		t.Error("the key is in the output")
+	}
+}
+
+func TestBridgeSaysWhenTheKeyIsRefused(t *testing.T) {
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, _ []byte, _ int) { w.WriteHeader(http.StatusUnauthorized) })
+	var out bytes.Buffer
+	bridgeFor(f, "").Run(strings.NewReader(`{"jsonrpc":"2.0","id":3,"method":"ping"}`+"\n"), &out)
+	if !strings.Contains(out.String(), `"id":3`) || !strings.Contains(out.String(), "refused the owner key") {
+		t.Errorf("output %q", out.String())
+	}
+	if n := len(f.seen()); n != 2 { // one POST (never retried) and the DELETE
+		t.Errorf("%d requests", n)
+	}
+}
+
+func TestBridgePassesOnAJSONRPCErrorBody(t *testing.T) {
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, _ []byte, _ int) {
+		w.WriteHeader(http.StatusNotFound)
+		w.Write([]byte(`{"jsonrpc":"2.0","id":1,"error":{"code":-32001,"message":"gone"}}`))
+	})
+	var out bytes.Buffer
+	bridgeFor(f, "").Run(strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`+"\n"), &out)
+	if !strings.Contains(out.String(), `"gone"`) {
+		t.Errorf("output %q", out.String())
+	}
+}
+
+func TestToolTextAndCheck(t *testing.T) {
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, body []byte, _ int) {
+		switch {
+		case r.URL.Path == "/healthz":
+			w.Write([]byte("ok"))
+		case r.Method == http.MethodDelete:
+			w.WriteHeader(http.StatusNoContent)
+		case r.Header.Get("Authorization") != "Bearer "+testKey:
+			w.WriteHeader(http.StatusUnauthorized)
+		case strings.Contains(string(body), `"ping"`):
+			w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"troy","version":"9.9.9"}}}}`))
+		default:
+			w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"Project #1 \"shop\""}]}}`))
+		}
+	})
+	settings := Settings{URL: f.URL, Key: testKey}
+	text, err := ToolText(settings, "/Users/me/dev/shop", "/Users/me", "troy-hook", "troy_context", map[string]any{"max_chars": 2400}, 8*time.Second)
+	if err != nil || text != `Project #1 "shop"` {
+		t.Fatalf("%q %v", text, err)
+	}
+	var call struct {
+		Params struct {
+			Name      string         `json:"name"`
+			Arguments map[string]any `json:"arguments"`
+			Meta      map[string]any `json:"_meta"`
+		} `json:"params"`
+	}
+	for _, r := range f.seen() {
+		if r.method == http.MethodPost {
+			json.Unmarshal([]byte(r.body), &call)
+		}
+	}
+	info, _ := call.Params.Meta["io.modelcontextprotocol/clientInfo"].(map[string]any)
+	if call.Params.Name != "troy_context" || call.Params.Meta["io.modelcontextprotocol/protocolVersion"] != mcp.ModernVersion || info["name"] != "troy-hook" {
+		t.Errorf("call %+v", call)
+	}
+	if last := f.seen()[len(f.seen())-1]; last.method != http.MethodDelete {
+		t.Error("session not ended")
+	}
+
+	status := Check(settings)
+	if !status.Reachable || !status.KeyAccepted || status.Version != "9.9.9" || status.Problem != "" {
+		t.Errorf("status %+v", status)
+	}
+	status = Check(Settings{URL: f.URL, Key: "wrong"})
+	if !status.Reachable || status.KeyAccepted || status.Problem == "" {
+		t.Errorf("wrong key: %+v", status)
+	}
+	f.Close()
+	if status = Check(settings); status.Reachable {
+		t.Errorf("closed: %+v", status)
+	}
+}

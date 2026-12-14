@@ -185,6 +185,7 @@ func TestOverviewListsEveryCommand(t *testing.T) {
 		"  demo         Add the example project to the database.\n" +
 		"  doctor       Check the database and print where everything is.\n" +
 		"  version      Print the version.\n" +
+		"  remote       " + remoteCommand.Summary + "\n" +
 		"  help         show this list, or 'troy help <command>'\n" +
 		"\n" +
 		"Every command accepts --help.\n"

@@ -25,7 +25,7 @@ func Commands() []Command {
 	return []Command{
 		mcpCommand, uiCommand, appCommand, nowCommand, contextCommand, searchCommand, readCommand, projectsCommand, newProjectCommand,
 		exportCommand, backupCommand, statsCommand, guideCommand, connectCommand, demoCommand,
-		doctorCommand, versionCommand,
+		doctorCommand, versionCommand, remoteCommand,
 	}
 }
 
@@ -322,6 +322,12 @@ func payloadFrom(value mcp.JSON) hookPayload {
 var mcpCommand = Command{
 	Name: "mcp", Summary: "Run the MCP server on stdin and stdout (what AI clients start).",
 	Run: func(_ Parsed, console *Console, context Context) (int, error) {
+		if settings, active, err := activeRemote(context); err != nil {
+			return 0, err
+		} else if active {
+			runBridge(settings, console)
+			return 0, nil
+		}
 		options := mcp.ServerOptions{}
 		if context.DB != nil {
 			options.DBPath = *context.DB
@@ -341,6 +347,12 @@ var contextCommand = Command{
 			return 0, err
 		}
 		if parsed.Flags["quiet"] {
+			if settings, active, err := activeRemote(context); err == nil && active {
+				if text := remoteHookText(settings, parsed.Options["project"], maxChars); text != "" {
+					console.Out(text)
+				}
+				return 0, nil
+			}
 			started := mcp.StartStopwatch()
 			payload := readHookPayload(console.In)
 			path := core.ExpandTilde(databasePath(context))
