@@ -168,9 +168,18 @@ func echo(w http.ResponseWriter, r *http.Request, body []byte, _ int) {
 	}
 }
 
+// exampleFolder and exampleHome are a made-up working folder and home folder in the style of
+// the system the tests run on, since a place's paths must be absolute in its client's style.
+var exampleFolder, exampleHome = func() (string, string) {
+	if runtime.GOOS == "windows" {
+		return `C:\Users\me\dev\shop`, `C:\Users\me`
+	}
+	return "/Users/me/dev/shop", "/Users/me"
+}()
+
 func bridgeFor(f *fake, agent string) *Bridge {
 	settings := Settings{URL: f.URL, Key: testKey}
-	client := NewClient(settings, "/Users/me/dev/shop", "/Users/me", agent)
+	client := NewClient(settings, exampleFolder, exampleHome, agent)
 	return &Bridge{Client: client, Patience: 600 * time.Millisecond, Backoff: 20 * time.Millisecond}
 }
 
@@ -196,7 +205,7 @@ func TestBridgeForwardsLinesAndHeaders(t *testing.T) {
 			t.Errorf("headers %v", r.header)
 		}
 		place, err := mcp.DecodePlace(r.header.Get("Troy-Place"))
-		if err != nil || place.Folder != "/Users/me/dev/shop" {
+		if err != nil || place.Folder != exampleFolder {
 			t.Errorf("place %v %v", place, err)
 		}
 	}
@@ -317,7 +326,7 @@ func TestToolTextAndCheck(t *testing.T) {
 		}
 	})
 	settings := Settings{URL: f.URL, Key: testKey}
-	text, err := ToolText(settings, "/Users/me/dev/shop", "/Users/me", "troy-hook", "troy_context", map[string]any{"max_chars": 2400}, 8*time.Second)
+	text, err := ToolText(settings, exampleFolder, exampleHome, "troy-hook", "troy_context", map[string]any{"max_chars": 2400}, 8*time.Second)
 	if err != nil || text != `Project #1 "shop"` {
 		t.Fatalf("%q %v", text, err)
 	}

@@ -457,7 +457,7 @@ func TestPlaceWithPathsNoClientCouldSendIsRefused(t *testing.T) {
 		"trailing slash":        with(func(p *Place) { p.Folder = "/Users/me/dev/shop/" }),
 		"double slash":          with(func(p *Place) { p.Worktree = "/Users//me" }),
 		"tilde":                 with(func(p *Place) { p.Home = "~/me" }),
-		"tilde inside":          with(func(p *Place) { p.Undetermined = "/Users/~me" }),
+		"tilde folder":          with(func(p *Place) { p.Folder = "~" }),
 		"too long":              with(func(p *Place) { p.Folder = long }),
 		"too many enclosing":    with(func(p *Place) { p.Enclosing = many }),
 		"enclosing relative":    with(func(p *Place) { p.Enclosing = []string{"dev"} }),
@@ -477,6 +477,13 @@ func TestPlaceWithPathsNoClientCouldSendIsRefused(t *testing.T) {
 		Repository: "root", Root: `C:\Users\me\dev\shop`, Link: `C:\Users\me\dev\shop`, Worktree: `\\server\share\shop`}
 	_, err = DecodePlace(encode(windows))
 	expect(t, err == nil, "a Windows place decodes on any system: %v", err)
+	// A `~` inside a name is part of a real path: a Windows short name, or a folder `a~b`.
+	short := windows
+	short.Home, short.Folder, short.Canonical = `C:\Users\RUNNER~1`, `C:\Users\RUNNER~1\dev\shop`, `C:\Users\RUNNER~1\dev\shop`
+	_, err = DecodePlace(encode(short))
+	expect(t, err == nil, "a Windows short name decodes: %v", err)
+	_, err = DecodePlace(with(func(p *Place) { p.Folder, p.Canonical = "/Users/me/dev/a~b", "/Users/me/dev/a~b" }))
+	expect(t, err == nil, "a folder with a ~ in its name decodes: %v", err)
 	windows.Root = `C:\`
 	_, err = DecodePlace(encode(windows))
 	expect(t, err != nil, "a Windows drive root is no root")

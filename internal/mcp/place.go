@@ -330,9 +330,11 @@ const (
 )
 
 // checkPaths refuses a place whose paths a client's own ExaminePlace could not have made: each
-// non-empty path must be absolute and already clean in the style of the client's system, free
-// of `~`, and at most 4096 bytes; Enclosing has at most 64 entries; Root and Link are neither
-// the top of a file system nor the home folder.
+// non-empty path must be absolute and already clean in the style of the client's system, and
+// at most 4096 bytes; Enclosing has at most 64 entries; Root and Link are neither the top of a
+// file system nor the home folder. An absolute path never starts with the `~` that names a home
+// folder, so a `~` left unexpanded is refused with the rest; a `~` inside a name (`a~b`, or a
+// Windows short name such as `PROGRA~1`) is part of a real path and is kept.
 func (p Place) checkPaths() error {
 	check := func(name, path string) error {
 		switch {
@@ -340,8 +342,6 @@ func (p Place) checkPaths() error {
 			return nil
 		case len(path) > maxPlacePath:
 			return fmt.Errorf("the place's %s is longer than %d bytes", name, maxPlacePath)
-		case strings.Contains(path, "~"):
-			return fmt.Errorf("the place's %s holds a ~", name)
 		case !core.IsCleanAbsolutePathFor(p.System, path):
 			return fmt.Errorf("the place's %s is not an absolute, clean path", name)
 		}

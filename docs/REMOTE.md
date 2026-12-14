@@ -94,7 +94,8 @@ key as `Authorization: Bearer <key>`, and names the project in its calls.
   does one with a path no client could have sent: every path field (`folder`, `canonical`,
   `root`, `enclosing`, `worktree`, `undetermined`, `link`, `home`), when not empty, must be
   absolute and already clean in the style of the place's `system` (`/...`, or a Windows drive
-  or UNC path), hold no `~` and be at most 4096 bytes; `enclosing` has at most 64 entries;
+  or UNC path), so never an unexpanded `~`, and be at most 4096 bytes (a `~` inside a name, such
+  as a Windows short name `PROGRA~1`, is part of a real path); `enclosing` has at most 64 entries;
   `root` and `link` are neither the top of a file system nor the home folder.
 - `Troy-Agent` (from the bridge): the client's `TROY_AGENT`, which replaces the agent label.
   At most 64 characters from `A-Z a-z 0-9 . _ / -`, else `400`. Sending the value the session
