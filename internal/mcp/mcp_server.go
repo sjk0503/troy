@@ -99,6 +99,11 @@ type Server struct {
 	// could not be registered is not tried again at every call.
 	settled string
 	swept   bool
+	// remote: a server of `troy serve` (ServerOptions.Remote). place is the client's working
+	// place for the requests that follow (SetPlace), agentOverride its TROY_AGENT (SetAgentOverride).
+	remote        bool
+	place         *Place
+	agentOverride string
 }
 
 // ServerOptions are what NewServer takes. The zero value is the server `troy mcp` runs.
@@ -122,6 +127,10 @@ type ServerOptions struct {
 	// Sessions is the session registry (tests). Otherwise the one next to the database; an
 	// in-memory database has none.
 	Sessions *sessions.Registry
+	// Remote makes the server one session of `troy serve`: it never looks at the file system
+	// or the environment of its own process for the client's, and takes the client's place
+	// from SetPlace. See docs/REMOTE.md.
+	Remote bool
 }
 
 // NewServer makes a server. Nothing is opened until the first tool call.
@@ -129,7 +138,7 @@ func NewServer(options ServerOptions) *Server {
 	server := &Server{
 		openedStore: options.Store, dbPath: options.DBPath, environment: options.Environment,
 		workingDirectory: options.WorkingDirectory, home: options.Home, tag: options.Tag,
-		usageLog: options.UsageLog, usageSession: usage.NewSessionID(),
+		usageLog: options.UsageLog, usageSession: usage.NewSessionID(), remote: options.Remote,
 	}
 	if server.environment == nil {
 		server.environment = processEnvironment()
