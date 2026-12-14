@@ -450,6 +450,19 @@ nested in a repository an archived project is linked to (a second project would 
 records; the error names the archived one); and a plain folder with an archived project's link
 on it or above it. Reads never create anything.
 
+**On a server.** A server ([REMOTE.md](REMOTE.md)) cannot look at the disk its client works
+on, so the client examines its working folder (`mcp.ExaminePlace`) and sends what
+`folderState` and `troy_new_project` would ask the disk: the folder and its canonical
+spelling, the repository root and the roots around it, the linked worktree, the folder of a
+`.git` file git could not answer for, why a plain folder gets no project, and the folder
+`troy_new_project` links without a path (`mcp.Place`). `folderState` takes these facts in
+place of the disk, so a server answers as a local server in the same folder would (a test
+runs both on the same folder trees). A folder in a tool's argument is known only when it is
+the place's own folder or its project root; any other is refused, and so is every folder when
+the client sent no place. The store is handed the client's canonical spellings, and the link
+`troy_new_project` makes without a path is stored in that spelling as well (locally it is the
+folder as found), because a server cannot canonicalize a stored link on the client's disk later.
+
 **Creating a record.** Validate, then in one transaction: check for the duplicate window,
 insert the record, insert `parent` as a `part_of` link and every draft link (same rules as
 `link`). A repeated save inside the window (ten minutes) stores no second record, but its
