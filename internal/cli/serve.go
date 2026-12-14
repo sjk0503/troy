@@ -24,8 +24,11 @@ var serveCommand = Command{
 		if listen == "" {
 			listen = defaultListenAddress(os.Getenv("PORT"))
 		}
+		database := absoluteDatabase(context_)
 		instance, err := server.New(server.Config{
-			Database: absoluteDatabase(context_), Key: os.Getenv(ownerKeyVariable), Listen: listen, Log: console.stderr,
+			Database: database, Key: os.Getenv(ownerKeyVariable), Listen: listen, Log: console.stderr,
+			// The usage summary of the app's API: the server's own usage log.
+			Stats: func(days int) (any, bool, error) { return statsValue(database, days) },
 		})
 		if err != nil {
 			return 0, &Failure{Message: err.Error()}

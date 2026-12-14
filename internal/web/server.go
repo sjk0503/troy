@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -23,6 +24,15 @@ type server struct {
 	store   *core.Store
 	version string
 	deps    Deps
+	// What the routes are for (see addRoutes).
+	mode mode
+	// The Troy server the data endpoints are forwarded to in remote mode; nil otherwise, and
+	// store is nil when it is set.
+	upstream Upstream
+	// Ends the forwarded event streams when the server stops; nil without an upstream.
+	stopping context.Context
+	// How long a forwarded read keeps trying a server that is not ready.
+	patience time.Duration
 	// The app's files.
 	assets fs.FS
 	// The secret of this run. It is kept in the state file (readable by its owner only) and
@@ -156,6 +166,10 @@ func (s *server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	endpoint, args := s.match(r.Method, r.URL.Path)
 	if endpoint == nil {
 		writeError(w, http.StatusNotFound, kindNotFound, "No such endpoint: "+r.Method+" "+r.URL.Path+".")
+		return
+	}
+	if endpoint.forward {
+		s.forward(w, r, endpoint, args)
 		return
 	}
 	if endpoint.stream != nil {
@@ -390,6 +404,9 @@ type route struct {
 	handle func(c *call) (answer, error)
 	// For the event stream, which writes for as long as it lives.
 	stream func(w http.ResponseWriter, r *http.Request)
+	// In remote mode: the endpoint is answered by the server, to which the request is
+	// forwarded (forward.go). The endpoints about this machine (addMachine) never are.
+	forward bool
 }
 
 // call is one request on its way through an endpoint.
@@ -403,7 +420,18 @@ type call struct {
 	shapes shapes
 }
 
+// add is an endpoint of the data: answered from the store, forwarded to the server in remote
+// mode, and one of troy serve's.
 func (s *server) add(method, pattern string, gate gateMode, handle func(c *call) (answer, error)) {
+	s.routes = append(s.routes, route{method: method, parts: strings.Split(pattern, "/"), gate: gate, handle: handle, forward: s.mode == modeForward})
+}
+
+// addMachine is an endpoint about this machine (its AI clients, the sign-in of its browsers):
+// answered here in every mode, remote mode too, and not one of troy serve's.
+func (s *server) addMachine(method, pattern string, gate gateMode, handle func(c *call) (answer, error)) {
+	if s.mode == modeServer {
+		return
+	}
 	s.routes = append(s.routes, route{method: method, parts: strings.Split(pattern, "/"), gate: gate, handle: handle})
 }
 

@@ -4,6 +4,11 @@
 The web app is the only intended client. This file is the contract between the Go server
 (`internal/web`) and the web app (`internal/web/assets`).
 
+In remote mode ([REMOTE.md](REMOTE.md), "The app") the same server forwards the endpoints of
+the data to the Troy server's `/api/`, which answers them as described here, and answers those
+about this machine (the sign-in code, the AI clients, the guide) itself. `GET /api/meta` then
+also has `remote` (the server's host) and `remoteVersion`.
+
 Everything is JSON unless noted. Field names are camelCase. Times are integer milliseconds since
 1970 (`Millis`). Ids are integers.
 
@@ -162,7 +167,9 @@ Relations read "source <relation> target":
 
     GET /api/meta
       -> { version, os: "windows" | "darwin" | "linux", dbPath, usageLogPath: string,
-           ftsAvailable: boolean, dataVersion: number }
+           ftsAvailable: boolean, dataVersion: number,
+           remote?: string, remoteVersion?: string }     // remote mode: the server's host and version;
+                                                         // dbPath and usageLogPath are the server's
 
     GET /api/now
       -> { dataVersion: number,

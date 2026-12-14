@@ -15,6 +15,7 @@ Three pieces:
 | `troy serve` | the server | MCP over HTTP (Streamable HTTP) on one database, behind the owner key. |
 | `troy mcp`, with a remote set | each machine | A bridge: stdio from the AI client on one side, the server on the other. It works out the project from the working folder on its own machine and tells the server. |
 | `troy remote` | each machine | Sets the server's address and the owner key for this machine, and checks them. |
+| `troy ui`, `troy app`, with a remote set | each machine | The web app and the menu bar icon, showing the server's records. The app's API requests are forwarded to the server by this machine's `troy`, which adds the owner key; no browser ever holds it. |
 
 A client that cannot run `troy` (a cloud session) talks to `troy serve` directly with the owner
 key as `Authorization: Bearer <key>`, and names the project in its calls.
@@ -37,12 +38,13 @@ key as `Authorization: Bearer <key>`, and names the project in its calls.
 | `POST /mcp` | yes | One JSON-RPC message in, its reply out (below). |
 | `GET /mcp` | yes | `405`, `Allow: POST, DELETE`: the server opens no stream of its own. |
 | `DELETE /mcp` | yes | Ends the session the request names: `204`, or `404` when there is none. |
+| `/api/...` | yes | The app's API ([HTTP-API.md](HTTP-API.md)) on the server's database, for a `troy ui` or `troy app` in remote mode (below, "The app"). |
 | anything else | – | `404`, empty. |
 
 ### Signing in
 
-- Every request to `/mcp` carries `Authorization: Bearer <owner key>`. The key is compared as
-  SHA-256 digests in constant time, before the body is read.
+- Every request to `/mcp` and `/api/` carries `Authorization: Bearer <owner key>`. The key is
+  compared as SHA-256 digests in constant time, before the body is read.
 - A missing or wrong key answers `401` with `WWW-Authenticate: Bearer realm="troy"` and an
   empty body. Nothing about the server (version, database, tools) is visible without the key.
 - Failed attempts are limited: the first failure opens a fixed window of one minute, and after
@@ -52,13 +54,19 @@ key as `Authorization: Bearer <key>`, and names the project in its calls.
 - A request with an `Origin` header is refused with `403` before the key is looked at, and does
   not count as a failure: no web page is meant to call `/mcp`, and a page must not be able to
   spend the budget and lock the owner out (this also stops DNS rebinding).
-- The checks run in this order: `Origin`, key, method, `Content-Type`, body, `Troy-Place`.
+- `/api/` refuses, in the same way, a request with `Origin` or with `Sec-Fetch-Site` (any
+  value): only a `troy` program calls it, and a recent browser sends `Sec-Fetch-Site` on every
+  request, also on one that sends no `Origin` (a page that loads the address as an image).
+- The checks run in this order: `Origin`, key, method, `Content-Type`, body, `Troy-Place`. On
+  `/api/`: `Origin` and `Sec-Fetch-Site`, key, the bound below, then the API's own checks.
 
 ### Limits
 
-- At most 32 requests to `/mcp` are in flight across the server. One more is answered `503`
-  with `Retry-After: 1` at once, before anything is read (`/healthz` and `/robots.txt` are
-  exempt). A bridge retries such an answer.
+- At most 32 requests to `/mcp` and `/api/` are in flight across the server. One more is
+  answered `503` with `Retry-After: 1` at once, before anything is read (`/healthz` and
+  `/robots.txt` are exempt). A bridge retries such an answer. The event streams
+  (`GET /api/events`) are counted apart: at most 8 are open, and one more is answered `503`
+  with `Retry-After: 5`.
 - A body over 4 MiB: `413`. `Content-Type` other than `application/json`: `415`.
 - Header read 10 s, whole request 60 s, reply 120 s, idle keep-alive 120 s, headers 32 KiB.
 - Every answer carries `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` and
@@ -114,6 +122,17 @@ key as `Authorization: Bearer <key>`, and names the project in its calls.
   a session that is gone (restarted server, expiry) remembers nothing: its next message answers
   `404`, and the bridge starts the session over (below).
 - On `SIGTERM` or `SIGINT` the server stops taking requests, ends every session and exits.
+
+### The app's API
+
+`/api/` is the API of [HTTP-API.md](HTTP-API.md) on the server's database, for the app of a
+machine in remote mode (below, "The app"). It has the endpoints of the data only: the sign-in
+code, the AI clients, the guide and `/api/run` are about a machine and answer `404` here. It
+writes with the agent label `app`, as the app on a machine does. The brief is made by a runtime
+of the server (no folder, home or environment of the server's own), the usage summary reads the
+server's usage log, and whether the session holding a record has ended comes from the server's
+session registry. Writes need `X-Troy: 1`, as in the app's own server. The database is opened
+for the API at its first request, not before.
 
 ### No folders on the server
 
@@ -206,11 +225,53 @@ machine's place (a one-off session it ends at once), within 8 seconds, and print
 the local hook it prints nothing and fails silently when there is nothing to say or the server
 cannot be reached.
 
+### The app: `troy ui` and `troy app`
+
+With a remote set, `troy ui` and `troy app` (the menu bar icon) show the server's records and
+open no database. The browser never talks to the server and never holds the owner key:
+
+- The local `troy` serves the web app on `127.0.0.1` as in local mode, and the browser signs in
+  to it as in local mode (a sign-in code, then a secret of the browser's own).
+- Its `/api/` endpoints of the data are forwarded to the server's `/api/`, with the owner key
+  added by the local `troy`. A request is forwarded only once it has passed every local check
+  (host, sign-in, origin, `X-Troy` on writes) and matched a route of the API; it goes to the
+  path of that route, rebuilt from its parts with each value escaped (a value `.` or `..` is
+  refused), with its query. Only `Accept`, `Content-Type` and `X-Troy` are sent along, and only
+  `Content-Type`, `Content-Length`, `Content-Disposition` and `Retry-After` come back: never the
+  browser's own secret or cookies, never the server's other headers. A request body is read
+  here first, at most 2 MiB.
+- The endpoints about this machine are answered here and never forwarded: the sign-in code,
+  the AI clients and connecting them, the guide, and `GET /api/run` (which a second `troy ui`
+  asks). The server has none of them. `GET /api/meta` is the server's, with this machine's
+  `version` and `os`, and `remote` (the server's host) and `remoteVersion` added; the settings
+  page then says the data is on that server.
+- An answer the browser must not take for its own: the server refusing the key (`401`) is
+  answered `502` with a message that names `troy remote status`; too many failed sign-ins
+  (`429`) `503`; a redirect, an empty `404` (a server too old to have the API) or any answer
+  that is not the API's JSON `502` with a message of its own. An error of the API (JSON) is
+  passed on as it is.
+- A request that only reads is tried again for up to 20 seconds when the server cannot be
+  reached or answers `502`, `503` or `504` (a server waking up); a write is sent once.
+- `GET /api/events` is the server's event stream, passed on as it arrives; it ends when the
+  browser goes away, the local server stops, or nothing came for 45 seconds, and the app opens
+  it again.
+- The menu bar icon reads `GET /api/now` of the server and follows its event stream: a change
+  is shown at once, and the menu is read again every minute besides. While the server cannot
+  be reached the menu keeps the records of the last reading and says `Cannot reach <host>`.
+
+The state file of a running `troy ui` or `troy app` names the server it shows, and a second
+`troy ui` opens a running one only when it shows the same (the local database, or the same
+server).
+
+The app follows the remote also when `--db` names the default database, because the entry that
+starts `troy app` at login and `--detach` name it so (`troy --db <default> app --no-open`). A
+`--db` naming another database, or `TROY_DB`, keeps it on that database.
+
 ### Commands that read the local database
 
-`now`, `search`, `read`, `projects`, `export`, `backup`, `stats`, `ui` and `app` still read the
-local database. With a remote active they first print one line to stderr: `Troy is set to the
-remote server <host>; this command reads the local database, which the remote does not update.`
+`now`, `search`, `read`, `projects`, `export`, `backup` and `stats` still read the local
+database. With a remote active they first print one line to stderr: `Troy is set to the remote
+server <host>; this command reads the local database, which the remote does not update.`
 
 ## Cloud sessions
 
@@ -235,3 +296,9 @@ afterwards.
 
 To move a database in: `troy backup <file>` on the machine that has it, copy the file to
 `/workspace/troy.db.import`, restart the container.
+
+`.dockerignore` lists by name what is not sent to the build (version control, agents' and
+editors' state, key files, databases, docs) rather than excluding everything with `*` and
+letting `go.mod`, `go.sum`, `cmd` and `internal` back in with `!` exceptions: a builder that
+packs the folder itself, as `onpod build` does, may not handle the exceptions and would then
+send nothing but the Dockerfile.

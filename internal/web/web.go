@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"time"
@@ -20,8 +21,15 @@ import (
 // Options is what Run needs.
 type Options struct {
 	// The store the API reads and writes, opened by the caller with the agent label "app".
-	// Run does not close it.
+	// Run does not close it. Exactly one of Store and Upstream is set.
 	Store *core.Store
+	// Remote mode: the Troy server that holds the data. The endpoints of the data are
+	// forwarded to it, with the owner key added by the Upstream and never shown to a browser;
+	// the endpoints about this machine (its AI clients, the sign-in) are answered here.
+	Upstream Upstream
+	// With Upstream: the local database whose folder holds the state file, so that a second
+	// `troy ui` finds this server. Empty keeps no state file.
+	Database string
 	// Troy's version, for /api/meta and the state file.
 	Version string
 	// The port on 127.0.0.1 to listen on. 0 picks a free one.
@@ -117,9 +125,36 @@ type settings struct {
 	launch func(address string) error
 	// Called once the server answers, with where it listens and the address that signs in.
 	listening func(listener net.Addr, address string)
+	// How long a forwarded read keeps trying a server that is not ready. 0 is forwardPatience.
+	patience time.Duration
 }
 
 const defaultStartupGrace = time.Minute
+
+// Upstream is the Troy server that holds the data in remote mode. The command line's is
+// remote.API.
+type Upstream interface {
+	// Address is the server's address, such as https://troy.example.com. It identifies the
+	// server and holds no secret.
+	Address() string
+	// Do sends request to the server, with the owner key added. Its URL is a path under /api/
+	// with its query; its headers are the ones to send. It never follows a redirect. The caller
+	// closes the body of the answer.
+	Do(request *http.Request) (*http.Response, error)
+}
+
+// mode is what a server's routes are for.
+type mode int
+
+const (
+	// `troy ui` on a local store: every endpoint, answered from the store.
+	modeLocal mode = iota
+	// `troy ui` in remote mode: the endpoints about this machine are answered here, the
+	// others are forwarded to the server.
+	modeForward
+	// The API of troy serve (NewAPI): the endpoints of the data, without those about a machine.
+	modeServer
+)
 
 // newServer puts a server together. It does not listen.
 func newServer(options Options, assets fs.FS, token string, set settings) *server {
@@ -133,23 +168,38 @@ func newServer(options Options, assets fs.FS, token string, set settings) *serve
 		deps:      options.Deps,
 		assets:    assets,
 		token:     token,
-		dbPath:    absolutePath(options.Store.Path()),
 		now:       now,
 		keepAlive: set.keepAlive,
 		activity:  newActivity(),
 	}
-	s.hub = newHub(s.dataVersion, set.pollEvery, set.minInterval)
+	if options.Upstream != nil {
+		s.mode, s.upstream = modeForward, options.Upstream
+		s.patience = set.patience
+		if s.patience <= 0 {
+			s.patience = forwardPatience
+		}
+		s.dbPath = absolutePath(options.Database)
+	} else {
+		s.dbPath = absolutePath(options.Store.Path())
+		s.hub = newHub(s.dataVersion, set.pollEvery, set.minInterval)
+	}
 	s.addRoutes()
 	return s
 }
 
-// addRoutes is every endpoint of docs/HTTP-API.md, in its order.
+// addRoutes is every endpoint of docs/HTTP-API.md, in its order, for the server's mode.
 func (s *server) addRoutes() {
 	// State
-	s.add("GET", "meta", gateShared, (*call).meta)
-	s.add("POST", "sign-in-code", gateNone, (*call).signInCode)
+	if s.mode == modeForward {
+		// The server's answer, with what this machine knows added.
+		s.addMachine("GET", "meta", gateNone, (*call).remoteMeta)
+	} else {
+		s.add("GET", "meta", gateShared, (*call).meta)
+	}
+	s.addMachine("POST", "sign-in-code", gateNone, (*call).signInCode)
+	s.addMachine("GET", "run", gateNone, (*call).run) // not in docs/HTTP-API.md: for Running
 	s.add("GET", "now", gateShared, (*call).now)
-	s.routes = append(s.routes, route{method: "GET", parts: []string{"events"}, stream: func(w http.ResponseWriter, r *http.Request) {
+	s.routes = append(s.routes, route{method: "GET", parts: []string{"events"}, forward: s.mode == modeForward, stream: func(w http.ResponseWriter, r *http.Request) {
 		s.hub.stream(w, r, s.keepAlive)
 	}})
 
@@ -185,18 +235,18 @@ func (s *server) addRoutes() {
 	// run other programs), so they do not hold the gate.
 	s.add("GET", "stats", gateNone, (*call).stats)
 
-	// Setup
-	s.add("GET", "clients", gateNone, (*call).clients)
-	s.add("POST", "clients/{}/connect", gateNone, (*call).connect)
-	s.add("POST", "clients/{}/disconnect", gateNone, (*call).disconnect)
-	s.add("GET", "guide", gateNone, (*call).guide)
+	// Setup: the AI clients and the guide are this machine's.
+	s.addMachine("GET", "clients", gateNone, (*call).clients)
+	s.addMachine("POST", "clients/{}/connect", gateNone, (*call).connect)
+	s.addMachine("POST", "clients/{}/disconnect", gateNone, (*call).disconnect)
+	s.addMachine("GET", "guide", gateNone, (*call).guide)
 	s.add("POST", "demo", gateAlone, (*call).demo)
 	s.add("GET", "backup", gateNone, (*call).backup) // holds the gate itself, for the copy only
 }
 
 func run(ctx context.Context, options Options, set settings) error {
-	if options.Store == nil {
-		return errors.New("the web server needs a store")
+	if (options.Store == nil) == (options.Upstream == nil) {
+		return errors.New("the web server needs a store or a server to forward to, and not both")
 	}
 	if options.Port < 0 || options.Port > 65535 {
 		return fmt.Errorf("%d is not a port: use a number from 1 to 65535, or 0 for a free one", options.Port)
@@ -227,9 +277,14 @@ func run(ctx context.Context, options Options, set settings) error {
 	port := listener.Addr().(*net.TCPAddr).Port
 
 	s := newServer(options, assets, token, set)
-	stopListening := options.Store.OnChange(s.hub.changed)
-	defer stopListening()
-	go s.hub.run()
+	stopping, stop := context.WithCancel(context.Background())
+	defer stop()
+	s.stopping = stopping
+	if s.hub != nil {
+		stopListening := options.Store.OnChange(s.hub.changed)
+		defer stopListening()
+		go s.hub.run()
+	}
 
 	httpServer := &http.Server{
 		Handler:           s,
@@ -242,12 +297,16 @@ func run(ctx context.Context, options Options, set settings) error {
 	served := make(chan error, 1)
 	go func() { served <- httpServer.Serve(listener) }()
 
-	statePath := StatePath(options.Store.Path())
+	statePath := StatePath(s.dbPath)
+	if statePath != "" && s.upstream != nil {
+		// Remote mode opens no database, so its folder may not be there yet.
+		_ = os.MkdirAll(filepath.Dir(statePath), 0o700)
+	}
 	if statePath != "" {
 		// Without the file a second `troy ui` starts a second server, which is harmless.
 		_ = writeState(statePath, uiState{
 			PID: os.Getpid(), Port: port, Token: token, StartedAt: time.Now().UnixMilli(),
-			Database: s.dbPath, Version: options.Version, App: options.App,
+			Database: s.dbPath, Remote: s.remoteAddress(), Version: options.Version, App: options.App,
 		})
 	}
 
@@ -313,7 +372,10 @@ func run(ctx context.Context, options Options, set settings) error {
 		removeState(statePath, token)
 	}
 	// The event streams never end by themselves; Shutdown would wait for them.
-	s.hub.close()
+	stop()
+	if s.hub != nil {
+		s.hub.close()
+	}
 	patience, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if err := httpServer.Shutdown(patience); err != nil {

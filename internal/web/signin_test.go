@@ -91,7 +91,7 @@ func TestTheSignInAddressWorksOnceAndTheBrowserSecretIsNotTheRunSecret(t *testin
 		t.Error("the run's secret signed a browser in")
 	}
 	// A second `troy ui` gets an address of its own, which signs in another browser once.
-	address, ok := Running(r.dbPath)
+	address, ok := Running(r.dbPath, "")
 	if !ok || address == r.address {
 		t.Fatalf("Running = %q, %v", address, ok)
 	}
@@ -176,14 +176,14 @@ func TestTheSignInAddressCanSayWhereTheAppOpens(t *testing.T) {
 	}
 
 	// A second `troy app` finds this one, and asks it for an address of its own.
-	other, ok := RunningApp(r.dbPath, "#/settings")
+	other, ok := RunningApp(r.dbPath, "", "#/settings")
 	if !ok || !strings.HasSuffix(other, "&go=%23%2Fsettings") {
 		t.Fatalf("RunningApp = %q, %v", other, ok)
 	}
 	if got := location(other); !strings.HasPrefix(got, "/#s=") || !strings.HasSuffix(got, "&to=%23%2Fsettings") {
 		t.Errorf("sent to %q", got)
 	}
-	if found, ok := RunningApp(r.dbPath, "javascript:alert(1)"); !ok || strings.Contains(found, "go=") {
+	if found, ok := RunningApp(r.dbPath, "", "javascript:alert(1)"); !ok || strings.Contains(found, "go=") {
 		t.Errorf("RunningApp with a bad route = %q, %v", found, ok)
 	}
 }
@@ -191,10 +191,10 @@ func TestTheSignInAddressCanSayWhereTheAppOpens(t *testing.T) {
 // A server of `troy ui` is not the app: RunningApp does not count it, Running does.
 func TestRunningAppIgnoresTheServerOfTroyUI(t *testing.T) {
 	r := startRun(t, nil)
-	if address, ok := RunningApp(r.dbPath, ""); ok {
+	if address, ok := RunningApp(r.dbPath, "", ""); ok {
 		t.Errorf("RunningApp = %q", address)
 	}
-	if _, ok := Running(r.dbPath); !ok {
+	if _, ok := Running(r.dbPath, ""); !ok {
 		t.Error("Running did not find it")
 	}
 	data, err := os.ReadFile(StatePath(r.dbPath))

@@ -199,7 +199,7 @@ func openTestApp(t *testing.T, database string) *residentApp {
 	store, err := core.Open(database, core.Options{Agent: appAgent})
 	check(t, err)
 	t.Cleanup(func() { store.Release() })
-	return newResidentApp(store, database, &Console{Stdout: &strings.Builder{}, stderr: &strings.Builder{}})
+	return newResidentApp(store, nil, database, &Console{Stdout: &strings.Builder{}, stderr: &strings.Builder{}})
 }
 
 func TestAppLoginOption(t *testing.T) {

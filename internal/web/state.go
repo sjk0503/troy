@@ -31,9 +31,12 @@ type uiState struct {
 	Token string `json:"token"`
 	// When the server started, in milliseconds since 1970.
 	StartedAt int64 `json:"startedAt"`
-	// The database file the server serves, as an absolute path.
+	// The database file the server serves, as an absolute path. In remote mode, the local
+	// database whose folder holds this file.
 	Database string `json:"database"`
-	Version  string `json:"version"`
+	// In remote mode, the address of the Troy server the app shows. Absent otherwise.
+	Remote  string `json:"remote,omitempty"`
+	Version string `json:"version"`
 	// Started by `troy app`, which runs until it is quit. Absent from the file otherwise.
 	App bool `json:"app,omitempty"`
 }
@@ -78,9 +81,11 @@ func routeAddress(port int, code, route string) string {
 // Running reports whether a Troy server is up for the database at dbPath and, when one is, an
 // address that opens it, with a fresh sign-in code. It reads the state file and then asks the
 // server it names, with the secret of the run from the file: only the server that wrote the
-// file accepts it, and its answer says which database it serves.
-func Running(dbPath string) (url string, ok bool) {
-	state, ok := runningServer(dbPath)
+// file accepts it, and its answer says which database it serves. remote is the address of the
+// Troy server the app should show (remote mode), or "" for the local database: a server that
+// shows another does not count.
+func Running(dbPath, remote string) (url string, ok bool) {
+	state, ok := runningServer(dbPath, remote)
 	if !ok {
 		return "", false
 	}
@@ -90,26 +95,27 @@ func Running(dbPath string) (url string, ok bool) {
 // RunningApp is Running for the server of `troy app` only: it reports whether `troy app` runs
 // for the database and, when it does, an address that opens the app at route ("" for its
 // start). A server that `troy ui` started does not count.
-func RunningApp(dbPath, route string) (url string, ok bool) {
+func RunningApp(dbPath, remote, route string) (url string, ok bool) {
 	if route != "" && !validRoute(route) {
 		route = ""
 	}
-	state, ok := runningServer(dbPath)
+	state, ok := runningServer(dbPath, remote)
 	if !ok || !state.App {
 		return "", false
 	}
 	return askAddress(state, route)
 }
 
-// runningServer is the state of the server that is up for the database at dbPath, if one is.
-func runningServer(dbPath string) (uiState, bool) {
+// runningServer is the state of the server that is up for the database at dbPath and shows
+// remote ("" for the database itself), if one is.
+func runningServer(dbPath, remote string) (uiState, bool) {
 	wanted := absolutePath(dbPath)
 	state, found := readState(StatePath(dbPath))
-	if !found || !sameDatabase(state.Database, wanted) {
+	if !found || !sameDatabase(state.Database, wanted) || state.Remote != remote {
 		return uiState{}, false
 	}
-	served, alive := askDatabase(state.Port, state.Token, 2*time.Second)
-	if !alive || !sameDatabase(served, wanted) {
+	served, alive := askRun(state.Port, state.Token, 2*time.Second)
+	if !alive || !sameDatabase(served.Database, wanted) || served.Remote != remote {
 		return uiState{}, false
 	}
 	return state, true
@@ -228,31 +234,28 @@ func removeState(path, token string) {
 	}
 }
 
-// askDatabase asks the server on port which database it serves, signed in with token.
-// alive is false when nothing answers there or the answer is not a Troy server's that knows
-// the token.
-func askDatabase(port int, token string, timeout time.Duration) (dbPath string, alive bool) {
-	request, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(port)+"/api/meta", nil)
+// askRun asks the server on port which database it keeps its state file for and which Troy
+// server it shows (GET /api/run), signed in with token. alive is false when nothing answers
+// there or the answer is not a Troy server's that knows the token.
+func askRun(port int, token string, timeout time.Duration) (served runJSON, alive bool) {
+	request, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(port)+"/api/run", nil)
 	if err != nil {
-		return "", false
+		return runJSON{}, false
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
 	response, err := localClient(timeout).Do(request)
 	if err != nil {
-		return "", false
+		return runJSON{}, false
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return "", false
-	}
-	var meta struct {
-		DBPath string `json:"dbPath"`
+		return runJSON{}, false
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
-	if err != nil || json.Unmarshal(data, &meta) != nil || meta.DBPath == "" {
-		return "", false
+	if err != nil || json.Unmarshal(data, &served) != nil || served.Database == "" {
+		return runJSON{}, false
 	}
-	return meta.DBPath, true
+	return served, true
 }
 
 // askSignInCode asks the server on port for a fresh sign-in code, with the secret of the run.

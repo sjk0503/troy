@@ -218,8 +218,13 @@ function dataSection() {
   const projects = everyProject() ?? [];
   const records = projects.reduce((sum, item) => sum + item.stats.records, 0);
   if (exportScope !== 'all' && !projects.some((item) => String(item.project.id) === exportScope)) exportScope = 'all';
+  // In remote mode (troy remote set) the data is the Troy server's, and the paths are on it.
+  const server = meta.data?.remote;
   return section('data', L('Data', '데이터'),
-    L('Everything is in one SQLite database on this computer. Removing Troy does not remove it.', '모든 데이터는 이 컴퓨터의 SQLite 데이터베이스 하나에 있습니다. Troy를 지워도 데이터는 남습니다.'),
+    server
+      ? L(`Everything is on the Troy server ${server}, in one SQLite database that every connected machine uses. The paths below are on the server.`,
+        `모든 데이터는 Troy 서버 ${server}에 있습니다. 연결된 모든 기기가 함께 쓰는 SQLite 데이터베이스 하나이며, 아래 경로는 서버의 경로입니다.`)
+      : L('Everything is in one SQLite database on this computer. Removing Troy does not remove it.', '모든 데이터는 이 컴퓨터의 SQLite 데이터베이스 하나에 있습니다. Troy를 지워도 데이터는 남습니다.'),
     meta.data === undefined
       ? (meta.error ? loadError(meta.error, () => retry('/api/meta')) : skeleton(2))
       : [
@@ -277,6 +282,7 @@ function aboutSection() {
       h('span', { class: 'brand-mark about-mark' }, icon('troy', { size: 22 })),
       h('div', null,
         h('p', { class: 'about-name' }, 'Troy', meta && h('span', { class: 'about-version' }, L(`version ${meta.version}`, `버전 ${meta.version}`), system && `, ${system}`)),
+        meta?.remote && h('p', { class: 'field-hint' }, L(`Server: ${meta.remote}, version ${meta.remoteVersion ?? '?'}`, `서버: ${meta.remote}, 버전 ${meta.remoteVersion ?? '?'}`)),
         h('p', { class: 'field-hint' }, L('Project memory for the AI agents you work with: the tasks, decisions and findings they save as they go, kept in one file on this computer.',
           '함께 일하는 AI 에이전트를 위한 프로젝트 기억입니다. 에이전트가 작업하며 남기는 할 일, 결정, 알아낸 것을 이 컴퓨터의 파일 하나에 모아 둡니다.')),
         h('p', { class: 'field-hint' }, L('MIT License', 'MIT 라이선스')))));

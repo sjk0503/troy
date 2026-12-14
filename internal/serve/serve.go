@@ -21,7 +21,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjk0503/troy/internal/core"
 	"github.com/sjk0503/troy/internal/mcp"
+	"github.com/sjk0503/troy/internal/web"
 )
 
 // Limits and timeouts of the server (docs/REMOTE.md, "Limits").
@@ -34,14 +36,17 @@ const (
 	DefaultMaxSessions = 64
 	// DefaultIdleExpiry is how long an unused session lives.
 	DefaultIdleExpiry = 12 * time.Hour
-	// DefaultMaxInFlight is how many requests to /mcp run at once; one more is answered 503.
+	// DefaultMaxInFlight is how many requests to /mcp and /api/ run at once; one more is
+	// answered 503.
 	DefaultMaxInFlight = 32
+	// DefaultMaxStreams is how many event streams (GET /api/events) are open at once; one more
+	// is answered 503.
+	DefaultMaxStreams = 8
 	// MaxAgentLength is the longest Troy-Agent value.
 	MaxAgentLength = 64
 
 	maxHeaderBytes    = 32 << 10
 	readHeaderTimeout = 10 * time.Second
-	readTimeout       = 60 * time.Second
 	writeTimeout      = 120 * time.Second
 	idleTimeout       = 120 * time.Second
 	shutdownGrace     = 10 * time.Second
@@ -49,6 +54,10 @@ const (
 	failureBudget = 20
 	failureWindow = time.Minute
 )
+
+// readTimeout is how long reading a whole request may take; a variable so that a test can see
+// the event stream outlive it.
+var readTimeout = 60 * time.Second
 
 // Config is what New takes.
 type Config struct {
@@ -68,9 +77,14 @@ type Config struct {
 	IdleExpiry time.Duration
 	// JanitorInterval is how often idle sessions are looked for; 0 means one minute.
 	JanitorInterval time.Duration
-	// MaxInFlight is how many requests to /mcp run at once across the server; 0 means
-	// DefaultMaxInFlight.
+	// MaxInFlight is how many requests to /mcp and /api/ run at once across the server; 0
+	// means DefaultMaxInFlight. The event streams are counted apart (MaxStreams).
 	MaxInFlight int
+	// MaxStreams is how many event streams are open at once; 0 means DefaultMaxStreams.
+	MaxStreams int
+	// Stats is the usage summary of the app's API (GET /api/stats), as `troy stats --json`
+	// prints it; nil answers 501.
+	Stats func(days int) (value any, exists bool, err error)
 	// Now is the clock for session expiry and the failure window; nil means time.Now.
 	Now func() time.Time
 }
@@ -83,8 +97,16 @@ type Server struct {
 	log     *lockedWriter
 	limiter *limiter
 	pool    *pool
-	// slots is a semaphore: one value per request to /mcp in flight.
+	// slots is a semaphore: one value per request to /mcp or /api/ in flight.
 	slots chan struct{}
+	// streams is a semaphore: one value per open event stream.
+	streams chan struct{}
+
+	// The app's API and its store, opened at the first request for it (openAPI).
+	apiLock  sync.Mutex
+	api      *web.API
+	apiStore *core.Store
+	apiGone  bool
 }
 
 // New checks the configuration and returns a server. It opens nothing.
@@ -107,6 +129,9 @@ func New(config Config) (*Server, error) {
 	if config.MaxInFlight <= 0 {
 		config.MaxInFlight = DefaultMaxInFlight
 	}
+	if config.MaxStreams <= 0 {
+		config.MaxStreams = DefaultMaxStreams
+	}
 	if config.JanitorInterval <= 0 {
 		config.JanitorInterval = time.Minute
 	}
@@ -117,6 +142,7 @@ func New(config Config) (*Server, error) {
 		log:     &lockedWriter{to: config.Log},
 		limiter: &limiter{now: config.Now},
 		slots:   make(chan struct{}, config.MaxInFlight),
+		streams: make(chan struct{}, config.MaxStreams),
 	}
 	server.pool = newPool(config.MaxSessions, config.IdleExpiry, config.Now, func() *mcp.Server {
 		return mcp.NewServer(mcp.ServerOptions{DBPath: config.Database, Remote: true})
@@ -138,8 +164,11 @@ func checkKey(key string) error {
 	return nil
 }
 
-// Close ends every session. The server must not be used afterwards.
-func (s *Server) Close() { s.pool.closeAll() }
+// Close ends every session and the app's API. The server must not be used afterwards.
+func (s *Server) Close() {
+	s.pool.closeAll()
+	s.closeAPI()
+}
 
 // Handler is the HTTP handler: routes, owner key, limits and sessions.
 func (s *Server) Handler() http.Handler {
@@ -149,9 +178,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/mcp", s.bounded(s.mcp))
 	// The mux would redirect and answer for paths it cleans; everything else is a plain 404.
 	return s.wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/healthz", "/robots.txt", "/mcp":
+		switch path := r.URL.Path; {
+		case path == "/healthz", path == "/robots.txt", path == "/mcp":
 			mux.ServeHTTP(w, r)
+		case strings.HasPrefix(path, "/api/"):
+			s.serveAPI(w, r)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -208,6 +239,10 @@ func (r *statusRecorder) Write(data []byte) (int, error) {
 	return r.ResponseWriter.Write(data)
 }
 
+// Unwrap lets http.ResponseController reach the connection (flushing an event stream, its
+// deadlines).
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
+
 func clip(text string, limit int) string {
 	if len(text) > limit {
 		return text[:limit]
@@ -242,6 +277,22 @@ func (s *Server) authorized(r *http.Request) bool {
 	return subtle.ConstantTimeCompare(digest[:], s.digest[:]) == 1
 }
 
+// signedIn reports whether the request carries the owner key. When it does not, it has
+// answered: 401, or 429 once the failure budget is spent.
+func (s *Server) signedIn(w http.ResponseWriter, r *http.Request) bool {
+	if s.authorized(r) {
+		return true
+	}
+	if s.limiter.fail() {
+		w.Header().Set("Retry-After", strconv.Itoa(s.limiter.retryAfter()))
+		w.WriteHeader(http.StatusTooManyRequests)
+		return false
+	}
+	w.Header().Set("WWW-Authenticate", `Bearer realm="troy"`)
+	w.WriteHeader(http.StatusUnauthorized)
+	return false
+}
+
 // mcp is /mcp: Origin, key, method, then the session.
 func (s *Server) mcp(w http.ResponseWriter, r *http.Request) {
 	// An Origin means a web page is calling: none is meant to. Checked before the key, so that a
@@ -250,14 +301,7 @@ func (s *Server) mcp(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
-	if !s.authorized(r) {
-		if s.limiter.fail() {
-			w.Header().Set("Retry-After", strconv.Itoa(s.limiter.retryAfter()))
-			w.WriteHeader(http.StatusTooManyRequests)
-			return
-		}
-		w.Header().Set("WWW-Authenticate", `Bearer realm="troy"`)
-		w.WriteHeader(http.StatusUnauthorized)
+	if !s.signedIn(w, r) {
 		return
 	}
 	switch r.Method {
@@ -526,6 +570,8 @@ func (s *Server) Run(ctx context.Context) error {
 	var result error
 	select {
 	case <-ctx.Done():
+		// The event streams never end by themselves; Shutdown would wait for them.
+		s.endStreams()
 		grace, cancel := context.WithTimeout(context.Background(), shutdownGrace)
 		if err := httpServer.Shutdown(grace); err != nil {
 			_ = httpServer.Close()
@@ -540,6 +586,7 @@ func (s *Server) Run(ctx context.Context) error {
 	close(stopJanitor)
 	<-janitorDone
 	s.pool.closeAll()
+	s.closeAPI()
 	s.log.printf("troy serve: stopped\n")
 	return result
 }

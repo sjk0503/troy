@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -34,10 +35,42 @@ func activeRemote(context Context) (remote.Settings, bool, error) {
 	return settings, settings.Active(), nil
 }
 
+// appRemote is the remote `troy ui` and `troy app` show: as activeRemote, except that a `--db`
+// naming the default database does not keep them local. Their login entry and their start in
+// the background name the database so (`troy --db <default> app --no-open`), and they are the
+// app of this machine, which shows what its agents use.
+func appRemote(context Context) (remote.Settings, bool, error) {
+	if os.Getenv("TROY_DB") != "" {
+		return remote.Settings{}, false, nil
+	}
+	if context.DB != nil && !isDefaultDatabase(*context.DB) {
+		return remote.Settings{}, false, nil
+	}
+	settings, err := remote.Load()
+	if err != nil {
+		return remote.Settings{}, false, err
+	}
+	return settings, settings.Active(), nil
+}
+
+// isDefaultDatabase reports whether path names the default database of this machine (with
+// TROY_DB unset).
+func isDefaultDatabase(path string) bool {
+	absolute := func(path string) string {
+		path = core.ExpandTilde(path)
+		if resolved, err := filepath.Abs(path); err == nil {
+			return resolved
+		}
+		return filepath.Clean(path)
+	}
+	return core.SamePath(absolute(path), absolute(core.DefaultPath()))
+}
+
 // readsLocalDatabase are the commands that read the local database whatever remote is set.
+// `ui` and `app` show the remote (appRemote).
 var readsLocalDatabase = map[string]bool{
 	"now": true, "search": true, "read": true, "projects": true, "export": true, "backup": true,
-	"stats": true, "ui": true, "app": true,
+	"stats": true,
 }
 
 // noteRemote says on the standard error that a command reads the local database although a
