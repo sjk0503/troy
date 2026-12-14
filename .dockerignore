@@ -1,0 +1,9 @@
+# Only what the image builds from: go.mod, go.sum, cmd and internal.
+*
+!go.mod
+!go.sum
+!cmd
+!internal
+internal/web/dev
+**/*_test.go
+**/testdata
