@@ -25,7 +25,7 @@ func Commands() []Command {
 	return []Command{
 		mcpCommand, uiCommand, appCommand, nowCommand, contextCommand, searchCommand, readCommand, projectsCommand, newProjectCommand,
 		exportCommand, backupCommand, statsCommand, guideCommand, connectCommand, demoCommand,
-		doctorCommand, versionCommand,
+		doctorCommand, serveCommand, versionCommand,
 	}
 }
 

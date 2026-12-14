@@ -184,6 +184,7 @@ func TestOverviewListsEveryCommand(t *testing.T) {
 		"  connect      List the AI clients Troy can register with, or connect (or with --remove, disconnect) one by id. Connecting Claude Code or Codex also adds the session-start hook to its hooks file; --remove takes it out again.\n" +
 		"  demo         Add the example project to the database.\n" +
 		"  doctor       Check the database and print where everything is.\n" +
+		"  serve        Serve the database to AI clients over HTTP (remote mode), behind the owner key in $TROY_OWNER_KEY (at least 32 characters, never printed). --listen is the address, default :$PORT, else :8080. Stops on SIGTERM or Ctrl+C. See docs/REMOTE.md.\n" +
 		"  version      Print the version.\n" +
 		"  help         show this list, or 'troy help <command>'\n" +
 		"\n" +
