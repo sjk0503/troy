@@ -80,6 +80,7 @@ func Main(arguments []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	status := 0
 	parsed, err := command.parse(commandArguments)
 	if err == nil {
+		noteRemote(console, command.Name, context)
 		status, err = command.Run(parsed, console, context)
 	}
 	if err == nil {

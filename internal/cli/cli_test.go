@@ -186,6 +186,7 @@ func TestOverviewListsEveryCommand(t *testing.T) {
 		"  doctor       Check the database and print where everything is.\n" +
 		"  serve        Serve the database to AI clients over HTTP (remote mode), behind the owner key in $TROY_OWNER_KEY (at least 32 characters, never printed). --listen is the address, default :$PORT, else :8080. Stops on SIGTERM or Ctrl+C. See docs/REMOTE.md.\n" +
 		"  version      Print the version.\n" +
+		"  remote       " + remoteCommand.Summary + "\n" +
 		"  help         show this list, or 'troy help <command>'\n" +
 		"\n" +
 		"Every command accepts --help.\n"
