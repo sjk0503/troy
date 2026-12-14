@@ -35,7 +35,16 @@ type Client struct {
 func NewClient(settings Settings, folder, home, agent string) *Client {
 	return &Client{
 		Settings: settings, Session: RandomSession(), Place: EncodedPlace(folder, home), Agent: agent,
-		HTTP: &http.Client{Timeout: RequestTimeout},
+		HTTP: newHTTPClient(RequestTimeout),
+	}
+}
+
+// newHTTPClient is an HTTP client that never follows a redirect: the owner key goes to the
+// address that was set and to no other, and a 3xx is an answer the caller reports as an error.
+func newHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout:       timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 }
 
@@ -94,7 +103,7 @@ func (c *Client) httpClient() *http.Client {
 	if c.HTTP != nil {
 		return c.HTTP
 	}
-	return &http.Client{Timeout: RequestTimeout}
+	return newHTTPClient(RequestTimeout)
 }
 
 // reply is what one POST got.

@@ -353,3 +353,48 @@ func TestToolTextAndCheck(t *testing.T) {
 		t.Errorf("closed: %+v", status)
 	}
 }
+
+func TestSavedKeyIsNotUsedForAnotherAddress(t *testing.T) {
+	isolate(t)
+	if err := Save(Settings{URL: "https://file.example.com", Key: "filekey"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(AddressVariable, "https://env.example.com")
+	loaded, err := Load()
+	if err != nil || loaded.URL != "https://env.example.com" || loaded.Key != "" {
+		t.Errorf("another address, no key: %+v, %v", loaded, err)
+	}
+	t.Setenv(KeyVariable, "envkey")
+	if loaded, _ = Load(); loaded.Key != "envkey" {
+		t.Errorf("the environment's own key is used: %+v", loaded)
+	}
+	t.Setenv(KeyVariable, "")
+	// The saved address itself, spelled differently, keeps the saved key.
+	t.Setenv(AddressVariable, "https://FILE.example.com/")
+	if loaded, _ = Load(); loaded.Key != "filekey" {
+		t.Errorf("the same address keeps its key: %+v", loaded)
+	}
+}
+
+func TestNoClientFollowsARedirect(t *testing.T) {
+	target := newFake(t, echo)
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, _ []byte, _ int) {
+		http.Redirect(w, r, target.URL+r.URL.Path, http.StatusFound)
+	})
+	settings := Settings{URL: f.URL, Key: testKey}
+
+	var out bytes.Buffer
+	bridgeFor(f, "").Run(strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`+"\n"), &out)
+	if !strings.Contains(out.String(), "HTTP 302") {
+		t.Errorf("the bridge names the status: %q", out.String())
+	}
+	if _, err := ToolText(settings, "", "", "troy-hook", "troy_context", map[string]any{}, 8*time.Second); err == nil || !strings.Contains(err.Error(), "302") {
+		t.Errorf("ToolText: %v", err)
+	}
+	if status := Check(settings); status.Reachable || !strings.Contains(status.Problem, "302") {
+		t.Errorf("Check: %+v", status)
+	}
+	if got := target.seen(); len(got) != 0 {
+		t.Errorf("the redirect target was reached with %d requests (the key went along)", len(got))
+	}
+}

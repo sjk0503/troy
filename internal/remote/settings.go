@@ -68,6 +68,11 @@ func Load() (settings Settings, err error) {
 		return Settings{}, err
 	}
 	if address := strings.TrimSpace(os.Getenv(AddressVariable)); address != "" {
+		// The saved key belongs to the saved address: an address from the environment gets
+		// only a key from the environment (unless it is the saved address itself).
+		if !sameAddress(address, settings.URL) {
+			settings.Key = ""
+		}
 		settings.URL = address
 	}
 	if key := strings.TrimSpace(os.Getenv(KeyVariable)); key != "" {
@@ -79,6 +84,16 @@ func Load() (settings Settings, err error) {
 	}
 	settings.URL, err = NormalizeURL(settings.URL)
 	return settings, err
+}
+
+// sameAddress reports whether two addresses are valid and the same server.
+func sameAddress(a, b string) bool {
+	first, err := NormalizeURL(a)
+	if err != nil {
+		return false
+	}
+	second, err := NormalizeURL(b)
+	return err == nil && strings.EqualFold(first, second)
 }
 
 // Active reports whether a remote is set.

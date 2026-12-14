@@ -106,7 +106,7 @@ type Status struct {
 func Check(settings Settings) Status {
 	var status Status
 	client := NewClient(settings, "", "", "")
-	httpClient := &http.Client{Timeout: 15 * time.Second}
+	httpClient := newHTTPClient(15 * time.Second)
 	client.HTTP = httpClient
 	health, err := httpClient.Get(settings.URL + "/healthz")
 	if err != nil {
