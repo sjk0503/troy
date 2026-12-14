@@ -397,7 +397,7 @@ func TestDeleteEndsTheSession(t *testing.T) {
 func TestPlaceHeader(t *testing.T) {
 	f := newFixture(t, nil)
 	statusOf(t, f.post(pingBody, map[string]string{"Troy-Session": troySession(1)["Troy-Session"], "Troy-Place": "!!not base64!!"}), http.StatusBadRequest)
-	encoded, _ := mcp.EncodePlace(mcp.Place{Folder: "/Users/me/dev/shop"})
+	encoded, _ := mcp.EncodePlace(mcp.Place{Folder: "/Users/me/dev/shop", Canonical: "/Users/me/dev/shop"})
 	statusOf(t, f.post(pingBody, map[string]string{"Troy-Session": troySession(1)["Troy-Session"], "Troy-Place": encoded}), http.StatusOK)
 	empty, _ := mcp.EncodePlace(mcp.Place{})
 	statusOf(t, f.post(pingBody, map[string]string{"Troy-Session": troySession(1)["Troy-Session"], "Troy-Place": empty}), http.StatusBadRequest)
