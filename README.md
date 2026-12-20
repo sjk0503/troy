@@ -19,28 +19,28 @@
 Claude Code ──┐
 Codex ────────┼── troy mcp (one process per client, stdio) ──┐
 Cursor ───────┘                                              ├── troy.db (SQLite, WAL)
-browser ───────── troy ui (127.0.0.1 only) ──────────────────┘
+browser ───────── troy app or troy ui (127.0.0.1 only) ──────┘
 ```
 
-Every AI client starts its own `troy mcp` process. There is no background service. `troy ui` is one more process on the same file: it serves the app to your browser and refreshes it when anything changes. Agents keep working when the app is closed.
+Every AI client starts its own `troy mcp` process. Nothing else has to run. `troy app` is one more process on the same file: it keeps Troy's icon in the menu bar (macOS), the notification area (Windows) or the system tray (Linux), and serves the app to your browser, which it refreshes when anything changes. `troy ui` serves the app without the icon. Agents keep working when the app is closed.
 
 ## Install
 
 ### From a release
 
-Releases are built by pushing a version tag: GitHub Actions builds every system and attaches one archive each (`troy-0.3.0-linux-amd64.tar.gz`, `troy-0.3.0-darwin-arm64.tar.gz`, `troy-0.3.0-windows-amd64.zip` and so on) with a `SHA256SUMS` file. **No release has been published yet. Until one is, install from source (below).**
+Download the archive for your system from the [latest release](https://github.com/sjk0503/troy/releases/latest): `troy-0.4.0-darwin-arm64.tar.gz` (Apple silicon), `troy-0.4.0-darwin-amd64.tar.gz` (Intel Mac), `troy-0.4.0-linux-amd64.tar.gz`, `troy-0.4.0-linux-arm64.tar.gz`, `troy-0.4.0-windows-amd64.zip` or `troy-0.4.0-windows-arm64.zip`. `SHA256SUMS` next to them lists their checksums. GitHub Actions builds the release when a version tag is pushed.
 
 macOS and Linux: unpack the archive and run the script in it. It installs the `troy` next to it.
 
 ```bash
-tar -xzf troy-0.3.0-linux-amd64.tar.gz
-troy-0.3.0-linux-amd64/install.sh
+tar -xzf troy-0.4.0-linux-amd64.tar.gz
+troy-0.4.0-linux-amd64/install.sh
 ```
 
 Windows (PowerShell), after unpacking the zip:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File troy-0.3.0-windows-amd64\install.ps1
+powershell -ExecutionPolicy Bypass -File troy-0.4.0-windows-amd64\install.ps1
 ```
 
 Run on its own, either script takes the `troy` next to it, or in a source checkout `build/troy` or a fresh build with Go, and otherwise downloads the latest release for your system and checks it against `SHA256SUMS` before installing.
@@ -66,14 +66,14 @@ powershell -ExecutionPolicy Bypass -File Scripts\install.ps1
 | | macOS | Linux | Windows |
 |---|---|---|---|
 | The command | `~/.local/bin/troy` | `~/.local/bin/troy` | `%LOCALAPPDATA%\Programs\Troy\troy.exe` |
-| A launcher that runs `troy ui --detach` | `~/Applications/Troy.app` | `~/.local/share/applications/troy.desktop` | Start Menu shortcut "Troy" |
+| A launcher that runs `troy app` | `~/Applications/Troy.app` | `~/.local/share/applications/troy.desktop` | Start Menu shortcut "Troy" |
 | PATH | warns when `~/.local/bin` is not on it | warns when `~/.local/bin` is not on it | adds the folder to your user PATH |
 
 No administrator rights are needed. `PREFIX_BIN` changes the folder of the command on macOS and Linux. The new binary is written next to the old one and renamed over it, so a running MCP server is never left with half a file. On Windows, if the replacement is refused, close the AI clients that run Troy and run the install again.
 
 **Updating:** run the same install again (`git pull --ff-only && make install` in a source checkout). Your projects and records stay where they are. Restart connected AI clients so they start the new `troy mcp`.
 
-**Uninstalling:** `make uninstall` or `Scripts/install.sh --uninstall` (macOS, Linux), `install.ps1 -Uninstall` (Windows). This removes the command and the launcher the script made, and the PATH entry on Windows. It never touches your data.
+**Uninstalling:** `make uninstall` or `Scripts/install.sh --uninstall` (macOS, Linux), `install.ps1 -Uninstall` (Windows). This removes the command and the launcher the script made, the entry that starts Troy at login when Troy made it, and the PATH entry on Windows. It never touches your data.
 
 ## Connect an AI client
 
@@ -232,7 +232,7 @@ These are warnings, never locks on your work. A session that crashed cannot bloc
 
 ## The app
 
-`troy ui` opens the app in your browser. Each screen answers one question:
+`troy app` (or the Troy launcher) opens the app in your browser and keeps Troy's icon where your system keeps the icons of programs that run in the background. Each screen answers one question:
 
 - **Now**: what is happening in a project. In progress first, with who holds each task and whether that session is still live, then what can start, what is blocked, what collides, the decisions in effect and what changed recently.
 - **Graph**, in two views. The project map lays every record out by the flow of work, earlier on the left, grouped under their parent tasks. The focus view puts one record in the middle with each kind of neighbour in a fixed place: what it needs first on the left, what it unblocks on the right, what it belongs to above, what it contains below.
@@ -254,18 +254,21 @@ The app runs on this computer only. The server listens on 127.0.0.1 and answers 
 
 The app needs a browser from 2023 or later: Chrome or Edge 111, Firefox 113, Safari 16.4. It has been checked in Chromium on every change; Firefox and Safari have not been tried yet.
 
-`troy ui` runs until you stop it with Ctrl+C. `troy ui --detach` starts it in the background, where it stops by itself about ten minutes after its last window is closed; the launcher the installer makes runs exactly that. A second `troy ui` for the same database opens the server that is already running instead of starting another.
+**The icon.** `troy app` puts Troy's icon in the menu bar on macOS, in the notification area of the taskbar on Windows and in the system tray on Linux (KDE, Xfce, Cinnamon, MATE and others; GNOME needs the AppIndicator extension). Beside it (in its tooltip on Windows), the number of records in progress. Its menu lists them, each opening the app at that record, and has **Open Troy**, **Settings…**, **Open at Login** and **Quit Troy**. On Windows and Linux a click on the icon opens the app, and the other button opens the menu. The menu is in Korean when your system's language is Korean, and in English otherwise. The server behind the app runs as long as the icon is there; **Quit Troy** ends both. A second `troy app` for the same database opens the one that is running. `troy app --no-open` starts without opening the app, `--detach` starts it in the background (what the macOS and Linux launchers run), and `--login on` or `--login off` does what **Open at Login** does: a launch agent on macOS (`~/Library/LaunchAgents/dev.troy.app.plist`), a value under `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run` on Windows, an autostart entry on Linux (`~/.config/autostart/troy.desktop`). Where the desktop has no place for the icon, `troy app` opens the app and stops by itself some minutes after its window is closed, as `troy ui --detach` does.
+
+`troy ui` serves the app without the icon. It runs until you stop it with Ctrl+C. `troy ui --detach` starts it in the background, where it stops by itself about ten minutes after its last window is closed. A second `troy ui` for the same database opens the server that is already running (that of `troy app` too) instead of starting another.
 
 ## Command line
 
 ```
-troy 0.3.0: project memory for AI coding agents
+troy 0.4.0: project memory for AI coding agents
 
 usage: troy [--db <path>] <command> [options]
 
 commands:
   mcp          Run the MCP server on stdin and stdout (what AI clients start).
   ui           Open the Troy app in your browser: what is in progress, the graph, records and settings. It runs a small server on this computer only, until you stop it (Ctrl+C). --detach starts it in the background, where it stops by itself some minutes after its window is closed.
+  app          Keep Troy running with its icon in the menu bar (macOS), the notification area (Windows) or the system tray (Linux). The icon's menu shows what is in progress and opens the app. --no-open starts it without opening the app, --detach starts it in the background, and --login on or off sets whether it starts when you log in.
   now          Show what is in progress and what can start, in every active project.
   context      Print the project's state: in progress, ready, blocked, decisions. In a folder without a project whose first save creates one (a git repository, or a work folder at least two levels below the home folder), print how. --quiet prints nothing when neither applies and never fails (for session-start hooks).
   search       Find records whose title, tags or body contain every word.
@@ -279,7 +282,9 @@ commands:
   connect      List the AI clients Troy can register with, or connect (or with --remove, disconnect) one by id. Connecting Claude Code or Codex also adds the session-start hook to its hooks file; --remove takes it out again.
   demo         Add the example project to the database.
   doctor       Check the database and print where everything is.
+  serve        Serve the database to AI clients over HTTP (remote mode), behind the owner key in $TROY_OWNER_KEY (at least 32 characters, never printed). --listen is the address, default :$PORT, else :8080. Stops on SIGTERM or Ctrl+C. See docs/REMOTE.md.
   version      Print the version.
+  remote       Use a Troy server instead of the local database (docs/REMOTE.md). set <url> names the server (https; http only for this machine) and uses it. new-key makes an owner key and keeps it here; set-key reads one from standard input. key --env-file writes TROY_OWNER_KEY=<key> to a file for the server's settings, key --copy puts the key on the clipboard. status checks the address and the key. off goes back to the local database and keeps the address and the key; on uses them again; forget deletes them. Nothing is moved between the local database and the server. The key is never printed. $TROY_REMOTE and $TROY_REMOTE_KEY override the saved settings. --db or $TROY_DB keeps a command on that local database; only 'troy ui' and 'troy app' with --db naming the default database still follow these settings, as does the app's own switch in its settings.
   help         show this list, or 'troy help <command>'
 
 Every command accepts --help.
@@ -323,6 +328,10 @@ Troy keeps a small log of how agents use it, so you can judge whether it earns i
 
 `troy stats` summarizes the last 7 days (`--days N`; `--json` for the numbers and a per-day series): what this build adds to every session, server starts per client, hook runs, calls and errors per tool, the text each tool returned, the estimated context cost, how often claims and warnings came up, and two use ratios (of the records shown to agents, how many the same session followed up; of the records saved, how many a later session used again). Token counts are estimated from text size; exact numbers are in each client's own session logs.
 
+## Remote mode (optional)
+
+By default everything stays on your computer. If you also work on other machines or in cloud sessions (Claude Code on the web, Codex cloud), `troy serve` can hold the database on a server of your own, behind one owner key. On each machine, `troy remote set <url>` and the key make `troy mcp`, the session-start hook and the app use that server instead of the local file; the app's settings and its menu switch between the two. Nothing is moved between the local database and the server. How to run the server (a Dockerfile is included) and what each side checks is in [docs/REMOTE.md](docs/REMOTE.md).
+
 ## Does it save tokens?
 
 Not inside one session. In the scenario measured it saved a whole session: the one that would otherwise be needed to correct work done without knowing a decision the code does not show. A notes file did the same at about the same cost, whether it was written by hand or by sessions that a project rule told to keep it.
@@ -338,7 +347,7 @@ Not inside one session. In the scenario measured it saved a whole session: the o
 - The database is the same file, used as it is: on macOS still `~/Library/Application Support/Troy/troy.db`. Nothing is converted.
 - `make install` replaces `~/.local/bin/troy`, which 0.2 linked into the app. Registered clients and hooks call that path, so they keep working. Restart them to load the new server.
 - The old `/Applications/Troy.app` still opens the same data. Quit it and move it to the Trash when you no longer want it; the installer reminds you when it finds it.
-- The new app has no menu bar icon, no global hotkey and no start at login. In their place: `troy ui` (or the Troy launcher in `~/Applications`, Spotlight or the Dock), and `troy now` for a glance in a terminal.
+- The menu bar icon is back with `troy app` (the Troy launcher in `~/Applications`, Spotlight or the Dock runs it), with the records in progress in its menu and **Open at Login**. Its menu opens the app in a browser window instead of a panel. There is no global hotkey; `troy now` gives a glance in a terminal.
 
 ## Development
 

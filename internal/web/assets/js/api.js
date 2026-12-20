@@ -158,6 +158,7 @@ export const api = {
   get: (path, { signal } = {}) => json('GET', path, undefined, signal),
   post: (path, body = {}) => json('POST', path, body),
   patch: (path, body) => json('PATCH', path, body),
+  put: (path, body) => json('PUT', path, body),
   delete: (path) => json('DELETE', path),
 
   /**

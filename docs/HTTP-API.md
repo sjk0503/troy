@@ -4,6 +4,11 @@
 The web app is the only intended client. This file is the contract between the Go server
 (`internal/web`) and the web app (`internal/web/assets`).
 
+In remote mode ([REMOTE.md](REMOTE.md), "The app") the same server forwards the endpoints of
+the data to the Troy server's `/api/`, which answers them as described here, and answers those
+about this machine (the sign-in code, the AI clients, the guide, where the records are kept)
+itself. `GET /api/meta` then also has `remote` (the server's host) and `remoteVersion`.
+
 Everything is JSON unless noted. Field names are camelCase. Times are integer milliseconds since
 1970 (`Millis`). Ids are integers.
 
@@ -26,6 +31,13 @@ Everything is JSON unless noted. Field names are camelCase. Times are integer mi
     browser's own** and answers `302` to `/#s=<browser secret>`. A fragment is never sent to
     any server. A wrong, used or expired code answers `302` to `/` and hands nothing over; so
     does a `HEAD`, which does not use a good code up. The answer is not stored (`Cache-Control: no-store`).
+  - The address may also say where the app opens: `/?t=<code>&go=<route>`, where `<route>` is
+    a route of the app's router (`#/p/3/now?r=42`, `#/settings`), escaped. The menu of
+    `troy app` opens a record this way. A route is `#/` followed by at most 298 letters,
+    digits and `/ ? = & , . _ - + %`; anything else is dropped and the app opens at its start.
+    After a good code the answer is `302` to `/#s=<browser secret>&to=<route, escaped>`, and
+    the app puts the route in the address in place of the secret (it checks the route the same
+    way). After a code that does not sign in it is `302` to `/<route>`.
   - Before its router reads the address, the app removes the browser secret from the address
     with `history.replaceState`, so history does not keep it and the address bar does not
     show it. The page signs its own requests in with it, and once the server has accepted one
@@ -155,7 +167,9 @@ Relations read "source <relation> target":
 
     GET /api/meta
       -> { version, os: "windows" | "darwin" | "linux", dbPath, usageLogPath: string,
-           ftsAvailable: boolean, dataVersion: number }
+           ftsAvailable: boolean, dataVersion: number,
+           remote?: string, remoteVersion?: string }     // remote mode: the server's host and version;
+                                                         // dbPath and usageLogPath are the server's
 
     GET /api/now
       -> { dataVersion: number,
@@ -173,6 +187,26 @@ Relations read "source <relation> target":
     POST /api/sign-in-code              (Authorization: Bearer <the run secret from ui.json>, X-Troy: 1)
       -> { code: string }              // a fresh sign-in code for /?t=, good once, for 10 minutes
                                        // what a second `troy ui` opens; 403 with a browser's secret
+
+    GET /api/mode?check=1
+      -> Mode                          // where this machine's Troy keeps its records; never the owner key
+    PUT /api/mode  { mode: "local" }
+                 | { mode: "remote", server?: string, key?: string }
+      -> Mode                          // switches as `troy remote off` / `on`, `set`, `set-key` do, and
+                                       // switches the app at once (REMOTE.md, "Switching in the app")
+      Mode = { mode: "local" | "remote",         // what the app shows now
+               saved: "local" | "remote",        // what the settings say: what new AI sessions use
+               server: string, host: string,     // the saved server, also while the database is used; "" for none
+               hasKey: boolean,                  // an owner key is saved (the key itself is never sent)
+               database: string,                 // the local database
+               fixed: "" | "database" | "environment",   // why this app cannot switch (--db or TROY_DB;
+                                                          // TROY_REMOTE or TROY_REMOTE_KEY)
+               problem?: string,                 // what is wrong with the saved settings
+               check?: { reachable: boolean, keyAccepted: boolean, version?: string, problem?: string } }
+                                                 // with ?check=1 and a server to check
+      PUT answers 400 for an address or key that is not one, 409 when the server cannot be reached
+      or refuses the key (nothing is saved then) and when the app cannot switch. Answered by this
+      machine in every mode; troy serve has neither route.
 
 ### Projects
 

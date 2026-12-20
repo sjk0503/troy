@@ -55,7 +55,7 @@ const (
 	ServerName = "troy"
 	// Version is Troy's version: what the server reports and `troy version` prints.
 	// The repository's VERSION file holds the same text.
-	Version = "0.3.0"
+	Version = "0.4.0"
 	// ModernVersion is the stateless protocol revision.
 	ModernVersion = "2026-07-28"
 
@@ -99,6 +99,13 @@ type Server struct {
 	// could not be registered is not tried again at every call.
 	settled string
 	swept   bool
+	// remote: a server of `troy serve` (ServerOptions.Remote). place is the client's working
+	// place for the requests that follow (SetPlace), agentOverride its TROY_AGENT (SetAgentOverride).
+	remote        bool
+	place         *Place
+	agentOverride string
+	// overrides are the distinct non-empty agentOverride values this session has used.
+	overrides map[string]struct{}
 }
 
 // ServerOptions are what NewServer takes. The zero value is the server `troy mcp` runs.
@@ -122,6 +129,13 @@ type ServerOptions struct {
 	// Sessions is the session registry (tests). Otherwise the one next to the database; an
 	// in-memory database has none.
 	Sessions *sessions.Registry
+	// Remote makes the server one session of `troy serve`: it never looks at the file system
+	// or the environment of its own process for the client's, and takes the client's place
+	// from SetPlace. See docs/REMOTE.md. WorkingDirectory and Home are then not used, a nil
+	// Environment means none, and an Environment given serves the server's own settings
+	// (TROY_USAGE, TROY_TRACE) only: TROY_AGENT comes from SetAgentOverride, and TROY_PROJECT
+	// is never read.
+	Remote bool
 }
 
 // NewServer makes a server. Nothing is opened until the first tool call.
@@ -129,18 +143,25 @@ func NewServer(options ServerOptions) *Server {
 	server := &Server{
 		openedStore: options.Store, dbPath: options.DBPath, environment: options.Environment,
 		workingDirectory: options.WorkingDirectory, home: options.Home, tag: options.Tag,
-		usageLog: options.UsageLog, usageSession: usage.NewSessionID(),
+		usageLog: options.UsageLog, usageSession: usage.NewSessionID(), remote: options.Remote,
+	}
+	if server.remote {
+		// The client's folder is the place it names, and never this process's.
+		server.workingDirectory, server.home = "", ""
+		if server.environment == nil {
+			server.environment = map[string]string{}
+		}
 	}
 	if server.environment == nil {
 		server.environment = processEnvironment()
 	}
-	if server.workingDirectory == "" {
+	if server.workingDirectory == "" && !server.remote {
 		server.workingDirectory = CurrentDirectory()
 	}
 	if server.tag == "" {
 		server.tag = RandomTag()
 	}
-	server.agentLabel = AgentLabel("", server.tag, environmentValue(server.environment, "TROY_AGENT"))
+	server.agentLabel = AgentLabel("", server.tag, server.agentVariable())
 	if server.openedStore != nil {
 		server.openedStore.SetAgent(server.agentLabel)
 	}
@@ -170,10 +191,28 @@ func NewServer(options ServerOptions) *Server {
 		server.openedStore.SetHolderEnded(server.holderEnded)
 	}
 	// A label set from outside is final from the start.
-	if trimmed(environmentValue(server.environment, "TROY_AGENT")) != "" {
+	if trimmed(server.agentVariable()) != "" {
 		server.settle()
 	}
 	return server
+}
+
+// agentVariable is what replaces the agent label: TROY_AGENT for a local server, the client's
+// (SetAgentOverride) for a remote one, which never takes it from its own environment.
+func (s *Server) agentVariable() string {
+	if s.remote {
+		return s.agentOverride
+	}
+	return environmentValue(s.environment, "TROY_AGENT")
+}
+
+// instructions are the server instructions this session is sent. A remote server that was
+// told no place says that each call names its project.
+func (s *Server) instructions() string {
+	if s.remote && s.place == nil {
+		return RemoteInstructions
+	}
+	return Instructions
 }
 
 // holderEnded reports whether the session registered under label has ended. A registry that
@@ -208,7 +247,16 @@ func (s *Server) settle() {
 		s.earlier = append(s.earlier, s.session)
 		s.session = nil
 	}
-	if trimmed(environmentValue(s.environment, "TROY_AGENT")) != "" {
+	// A label this process already holds is taken up again, not opened a second time: a client
+	// that changes its label back and forth must not pile up open files.
+	for index, held := range s.earlier {
+		if held.Label() == s.agentLabel {
+			s.session = held
+			s.earlier = append(s.earlier[:index], s.earlier[index+1:]...)
+			return
+		}
+	}
+	if trimmed(s.agentVariable()) != "" {
 		if session, err := s.registry.Join(s.agentLabel); err == nil {
 			s.session = session
 		}
@@ -486,7 +534,7 @@ func (s *Server) respond(method string, params map[string]JSON) (JSON, error) {
 		return finish(map[string]JSON{
 			"supportedVersions": JSONFrom(SupportedVersions()),
 			"capabilities":      capabilities(),
-			"instructions":      JSONString(Instructions),
+			"instructions":      JSONString(s.instructions()),
 			"ttlMs":             JSONInt(3_600_000),
 			"cacheScope":        JSONString("public"),
 		}, true), nil
@@ -557,14 +605,14 @@ func (s *Server) initialize(params map[string]JSON) (JSON, error) {
 		"protocolVersion": version,
 		"capabilities":    capabilities(),
 		"serverInfo":      map[string]any{"name": ServerName, "version": Version},
-		"instructions":    Instructions,
+		"instructions":    s.instructions(),
 	}), nil
 }
 
 // learn takes the name the client gave itself.
 func (s *Server) learn(clientName string) {
 	s.clientName = clientName
-	s.agentLabel = AgentLabel(clientName, s.tag, environmentValue(s.environment, "TROY_AGENT"))
+	s.agentLabel = AgentLabel(clientName, s.tag, s.agentVariable())
 	if s.openedStore != nil {
 		s.openedStore.SetAgent(s.agentLabel)
 	}
@@ -627,10 +675,15 @@ func (s *Server) runTool(tool ToolSpec, arguments map[string]JSON, note *UsageNo
 	if err != nil {
 		return "", err
 	}
-	runtime := NewRuntime(store, RuntimeOptions{
+	options := RuntimeOptions{
 		Environment: s.environment, WorkingDirectory: s.workingDirectory, Home: s.home, Usage: note,
 		HolderEnded: s.holderEnded,
-	})
+	}
+	if s.remote {
+		// No environment of this process: TROY_PROJECT is the client's to set, in its calls.
+		options = RuntimeOptions{Remote: true, Place: s.place, Usage: note, HolderEnded: s.holderEnded}
+	}
+	runtime := NewRuntime(store, options)
 	return tool.Run(runtime, NewArguments(tool.Name, arguments))
 }
 

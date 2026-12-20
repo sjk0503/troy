@@ -141,7 +141,7 @@ func (r *running) get(path string) (*http.Response, error) {
 // Running) and returns its session secret.
 func (r *running) browserSession() string {
 	r.t.Helper()
-	address, ok := Running(r.dbPath)
+	address, ok := Running(r.dbPath, "")
 	if !ok {
 		r.t.Fatal("Running did not find the server")
 	}
@@ -321,7 +321,7 @@ func TestStateFileSaysWhereTheServerIs(t *testing.T) {
 		filepath.Dir(r.dbPath) + string(filepath.Separator) + "." + string(filepath.Separator) + "troy.db",
 	} {
 		// Each time with a fresh sign-in code: the printed one works once.
-		address, ok := Running(spelling)
+		address, ok := Running(spelling, "")
 		prefix := "http://127.0.0.1:" + strconv.Itoa(r.port) + "/?t="
 		if !ok || !strings.HasPrefix(address, prefix) || address == r.address || !isToken(strings.TrimPrefix(address, prefix)) {
 			t.Errorf("Running(%s) = %q, %v; want an address on port %d with a fresh code", spelling, address, ok, r.port)
@@ -331,7 +331,7 @@ func TestStateFileSaysWhereTheServerIs(t *testing.T) {
 	other := filepath.Join(filepath.Dir(r.dbPath), "other.db")
 	openStore(t, other, "app", nil)
 	for _, wrong := range []string{other, filepath.Join(t.TempDir(), "troy.db"), "", ":memory:"} {
-		if address, ok := Running(wrong); ok || address != "" {
+		if address, ok := Running(wrong, ""); ok || address != "" {
 			t.Errorf("Running(%q) = %q, %v; want none", wrong, address, ok)
 		}
 	}
@@ -344,7 +344,7 @@ func TestStateFileSaysWhereTheServerIs(t *testing.T) {
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Errorf("the state file is still there after a clean stop (%v)", err)
 	}
-	if address, ok := Running(r.dbPath); ok {
+	if address, ok := Running(r.dbPath, ""); ok {
 		t.Errorf("Running after the stop = %q, true", address)
 	}
 }
@@ -371,7 +371,7 @@ func TestRunningAsksTheServerItself(t *testing.T) {
 	deadPort := gone.Addr().(*net.TCPAddr).Port
 	gone.Close()
 	write(uiState{PID: 1, Port: deadPort, Token: token, Database: dbPath})
-	if address, ok := Running(dbPath); ok {
+	if address, ok := Running(dbPath, ""); ok {
 		t.Errorf("a server that is gone: Running = %q, true", address)
 	}
 	if _, err := os.Stat(StatePath(dbPath)); err != nil {
@@ -381,13 +381,13 @@ func TestRunningAsksTheServerItself(t *testing.T) {
 	// Something else answers on the port.
 	stranger := newHarness(t)
 	write(uiState{PID: 1, Port: stranger.port, Token: token, Database: dbPath})
-	if address, ok := Running(dbPath); ok {
+	if address, ok := Running(dbPath, ""); ok {
 		t.Errorf("another server on the port, which does not know the token: Running = %q, true", address)
 	}
 	// A Troy server that knows the token but serves another database (two databases in one
 	// folder share the place of the state file).
 	write(uiState{PID: 1, Port: stranger.port, Token: stranger.server.token, Database: dbPath})
-	if address, ok := Running(dbPath); ok {
+	if address, ok := Running(dbPath, ""); ok {
 		t.Errorf("a server of another database: Running = %q, true", address)
 	}
 	// And when it is this database's server, it is found.
@@ -395,7 +395,7 @@ func TestRunningAsksTheServerItself(t *testing.T) {
 	if err := os.Rename(StatePath(dbPath), StatePath(stranger.dbPath)); err != nil {
 		t.Fatal(err)
 	}
-	if address, ok := Running(stranger.dbPath); !ok || !strings.HasPrefix(address, "http://127.0.0.1:"+strconv.Itoa(stranger.port)+"/?t=") ||
+	if address, ok := Running(stranger.dbPath, ""); !ok || !strings.HasPrefix(address, "http://127.0.0.1:"+strconv.Itoa(stranger.port)+"/?t=") ||
 		strings.Contains(address, stranger.server.token) {
 		t.Errorf("the database's own server: Running = %q, %v", address, ok)
 	}
@@ -415,7 +415,7 @@ func TestRunningAsksTheServerItself(t *testing.T) {
 		if _, found := readState(StatePath(stranger.dbPath)); found {
 			t.Errorf("a state file holding %q was believed", text)
 		}
-		if address, ok := Running(stranger.dbPath); ok {
+		if address, ok := Running(stranger.dbPath, ""); ok {
 			t.Errorf("a state file holding %q: Running = %q, true", text, address)
 		}
 	}

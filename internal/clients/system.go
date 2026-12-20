@@ -1,6 +1,7 @@
 package clients
 
 import (
+	"github.com/sjk0503/troy/internal/core"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -115,7 +116,9 @@ func lookupEnv(goos string, env map[string]string, name string) string {
 func (s *System) environ() []string {
 	list := make([]string, 0, len(s.Env))
 	for key, value := range s.Env {
-		list = append(list, key+"="+value)
+		if !core.IsSecretVariable(key) {
+			list = append(list, key+"="+value)
+		}
 	}
 	return list
 }

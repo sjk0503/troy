@@ -19,3 +19,6 @@ func detach(command *exec.Cmd) {
 // StartedByDoubleClick is a Windows matter: there a program opened from the file explorer
 // gets a console window of its own.
 func StartedByDoubleClick() bool { return false }
+
+// freeConsole is a Windows matter.
+func freeConsole() {}

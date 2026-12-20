@@ -437,7 +437,7 @@ func environmentList(environment map[string]string) []string {
 // gitEnvironment is the environment git runs with: none of the caller's `GIT_*` variables.
 // A server or hook started from a git hook, a rebase `exec` or a wrapper inherits `GIT_DIR`
 // and `GIT_WORK_TREE` of another repository, and git would then answer for that one instead
-// of the folder asked.
+// of the folder asked. The owner keys of remote mode are left out too.
 func gitEnvironment(inherited map[string]string) map[string]string {
 	environment := make(map[string]string, len(inherited)+2)
 	for name, value := range inherited {
@@ -445,7 +445,7 @@ func gitEnvironment(inherited map[string]string) map[string]string {
 		if runtime.GOOS == "windows" {
 			prefix = strings.ToUpper(name)
 		}
-		if !strings.HasPrefix(prefix, "GIT_") {
+		if !strings.HasPrefix(prefix, "GIT_") && !core.IsSecretVariable(name) {
 			environment[name] = value
 		}
 	}
