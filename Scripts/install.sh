@@ -112,6 +112,12 @@ mkdir -p "$PREFIX_BIN"
 # an old Troy.app, and copying onto a link would overwrite the file it points at.
 cp "$SOURCE" "$PREFIX_BIN/.troy.new"
 chmod 755 "$PREFIX_BIN/.troy.new"
+# A browser marks what it downloads, unpacking passes the mark on, and cp keeps it. macOS kills
+# a marked binary that is not notarized the moment it starts, so the copy is cleared: running
+# this script is the decision to trust the archive.
+if [ "$OS" = "Darwin" ]; then
+    xattr -d com.apple.quarantine "$PREFIX_BIN/.troy.new" 2>/dev/null || true
+fi
 mv -f "$PREFIX_BIN/.troy.new" "$PREFIX_BIN/troy"
 [ -z "$CLEANUP" ] || rm -rf "$CLEANUP"
 
@@ -135,6 +141,7 @@ EOF
             fi
         done
         : > "$launcher/Contents/Resources/made-by-troy-install"
+        xattr -dr com.apple.quarantine "$launcher" 2>/dev/null || true
         cat > "$launcher/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

@@ -28,19 +28,19 @@ Every AI client starts its own `troy mcp` process. Nothing else has to run. `tro
 
 ### From a release
 
-Download the archive for your system from the [latest release](https://github.com/sjk0503/troy/releases/latest): `troy-0.4.0-darwin-arm64.tar.gz` (Apple silicon), `troy-0.4.0-darwin-amd64.tar.gz` (Intel Mac), `troy-0.4.0-linux-amd64.tar.gz`, `troy-0.4.0-linux-arm64.tar.gz`, `troy-0.4.0-windows-amd64.zip` or `troy-0.4.0-windows-arm64.zip`. `SHA256SUMS` next to them lists their checksums. GitHub Actions builds the release when a version tag is pushed.
+Download the archive for your system from the [latest release](https://github.com/sjk0503/troy/releases/latest): `troy-0.4.1-darwin-arm64.tar.gz` (Apple silicon), `troy-0.4.1-darwin-amd64.tar.gz` (Intel Mac), `troy-0.4.1-linux-amd64.tar.gz`, `troy-0.4.1-linux-arm64.tar.gz`, `troy-0.4.1-windows-amd64.zip` or `troy-0.4.1-windows-arm64.zip`. `SHA256SUMS` next to them lists their checksums. GitHub Actions builds the release when a version tag is pushed.
 
 macOS and Linux: unpack the archive and run the script in it. It installs the `troy` next to it.
 
 ```bash
-tar -xzf troy-0.4.0-linux-amd64.tar.gz
-troy-0.4.0-linux-amd64/install.sh
+tar -xzf troy-0.4.1-linux-amd64.tar.gz
+troy-0.4.1-linux-amd64/install.sh
 ```
 
 Windows (PowerShell), after unpacking the zip:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File troy-0.4.0-windows-amd64\install.ps1
+powershell -ExecutionPolicy Bypass -File troy-0.4.1-windows-amd64\install.ps1
 ```
 
 Run on its own, either script takes the `troy` next to it, or in a source checkout `build/troy` or a fresh build with Go, and otherwise downloads the latest release for your system and checks it against `SHA256SUMS` before installing.
@@ -261,7 +261,7 @@ The app needs a browser from 2023 or later: Chrome or Edge 111, Firefox 113, Saf
 ## Command line
 
 ```
-troy 0.4.0: project memory for AI coding agents
+troy 0.4.1: project memory for AI coding agents
 
 usage: troy [--db <path>] <command> [options]
 

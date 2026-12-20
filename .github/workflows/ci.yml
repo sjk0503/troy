@@ -127,8 +127,19 @@ jobs:
           export PREFIX_BIN="$HOME/.local/bin"
           mkdir -p "$HOME"
           export XDG_CONFIG_HOME="$HOME/.config"
-          sh Scripts/install.sh build/troy
+          source=build/troy
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            # What a browser download looks like: macOS kills a marked binary that is not notarized.
+            source="$RUNNER_TEMP/downloaded-troy"
+            cp build/troy "$source"
+            xattr -w com.apple.quarantine "0081;00000000;Safari;" "$source"
+          fi
+          sh Scripts/install.sh "$source"
           "$PREFIX_BIN/troy" version
+          if [ "$RUNNER_OS" = "macOS" ] && xattr -p com.apple.quarantine "$PREFIX_BIN/troy" 2>/dev/null; then
+            echo "the installed troy still carries the download mark" >&2
+            exit 1
+          fi
           # Open at login, then the uninstall takes it away with the rest.
           "$PREFIX_BIN/troy" --db "$HOME/troy.db" app --login on
           if [ "$RUNNER_OS" = "macOS" ]; then login="$HOME/Library/LaunchAgents/dev.troy.app.plist"; plutil -lint "$login"; else login="$XDG_CONFIG_HOME/autostart/troy.desktop"; fi
@@ -142,7 +153,12 @@ jobs:
         shell: pwsh
         run: |
           $dir = Join-Path $env:RUNNER_TEMP "TroyInstall"
-          ./Scripts/install.ps1 -Source build/troy.exe -InstallDir $dir
+          # What a browser download looks like: a Zone.Identifier stream for the internet zone.
+          $downloaded = Join-Path $env:RUNNER_TEMP "downloaded-troy.exe"
+          Copy-Item -LiteralPath build/troy.exe -Destination $downloaded
+          Set-Content -LiteralPath $downloaded -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
+          ./Scripts/install.ps1 -Source $downloaded -InstallDir $dir
+          if (Get-Item -LiteralPath (Join-Path $dir "troy.exe") -Stream Zone.Identifier -ErrorAction SilentlyContinue) { throw "the installed troy.exe still carries the download mark" }
           & (Join-Path $dir "troy.exe") version
           if ($LASTEXITCODE -ne 0) { throw "the installed troy.exe does not run" }
           $shortcut = Join-Path ([Environment]::GetFolderPath("Programs")) "Troy.lnk"

@@ -114,6 +114,9 @@ New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
 # MCP server) is replaced in one step or not at all.
 $staged = Join-Path $InstallDir "troy.new.exe"
 Copy-Item -LiteralPath $Source -Destination $staged -Force
+# A browser marks what it downloads (the Zone.Identifier stream) and the copy keeps the mark:
+# running this script is the decision to trust the archive, so the installed file is cleared.
+Unblock-File -LiteralPath $staged -ErrorAction SilentlyContinue
 # A running `troy app` holds troy.exe: it is stopped, and started again afterwards with the
 # arguments it had (without opening a window).
 $restart = @()

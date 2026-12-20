@@ -28,19 +28,19 @@ AI 클라이언트는 각자 `troy mcp` 프로세스를 띄웁니다. 그 밖에
 
 ### 릴리스에서 설치
 
-[최신 릴리스](https://github.com/sjk0503/troy/releases/latest)에서 내 시스템에 맞는 압축 파일을 받습니다: `troy-0.4.0-darwin-arm64.tar.gz`(Apple 실리콘), `troy-0.4.0-darwin-amd64.tar.gz`(Intel Mac), `troy-0.4.0-linux-amd64.tar.gz`, `troy-0.4.0-linux-arm64.tar.gz`, `troy-0.4.0-windows-amd64.zip`, `troy-0.4.0-windows-arm64.zip`. 함께 있는 `SHA256SUMS`에 체크섬이 있습니다. 릴리스는 버전 태그를 푸시하면 GitHub Actions가 만듭니다.
+[최신 릴리스](https://github.com/sjk0503/troy/releases/latest)에서 내 시스템에 맞는 압축 파일을 받습니다: `troy-0.4.1-darwin-arm64.tar.gz`(Apple 실리콘), `troy-0.4.1-darwin-amd64.tar.gz`(Intel Mac), `troy-0.4.1-linux-amd64.tar.gz`, `troy-0.4.1-linux-arm64.tar.gz`, `troy-0.4.1-windows-amd64.zip`, `troy-0.4.1-windows-arm64.zip`. 함께 있는 `SHA256SUMS`에 체크섬이 있습니다. 릴리스는 버전 태그를 푸시하면 GitHub Actions가 만듭니다.
 
 macOS와 Linux는 압축을 풀고 안에 든 스크립트를 실행합니다. 스크립트는 옆에 있는 `troy`를 설치합니다.
 
 ```bash
-tar -xzf troy-0.4.0-linux-amd64.tar.gz
-troy-0.4.0-linux-amd64/install.sh
+tar -xzf troy-0.4.1-linux-amd64.tar.gz
+troy-0.4.1-linux-amd64/install.sh
 ```
 
 Windows는 zip을 푼 뒤 PowerShell에서 실행합니다.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File troy-0.4.0-windows-amd64\install.ps1
+powershell -ExecutionPolicy Bypass -File troy-0.4.1-windows-amd64\install.ps1
 ```
 
 스크립트만 실행하면 옆에 있는 `troy`를 쓰고, 없으면 소스 폴더의 `build/troy`나 Go로 새로 빌드한 파일을 씁니다. 그마저 없으면 내 시스템에 맞는 최신 릴리스를 내려받아 `SHA256SUMS`와 대조한 뒤 설치합니다.
@@ -261,7 +261,7 @@ More: troy_context for the full state, troy_read {"ids":[…]} for bodies. Save 
 ## 명령줄
 
 ```
-troy 0.4.0: project memory for AI coding agents
+troy 0.4.1: project memory for AI coding agents
 
 usage: troy [--db <path>] <command> [options]
 
