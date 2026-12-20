@@ -155,7 +155,7 @@ func TestVersionIsTheOneInTheVersionFile(t *testing.T) {
 	for _, word := range []string{"version", "--version", "-V"} {
 		equal(t, succeeded(t, troy(t, word)), "troy "+mcp.Version+"\n")
 	}
-	equal(t, succeeded(t, troy(t, "version")), "troy 0.4.0\n")
+	equal(t, succeeded(t, troy(t, "version")), "troy 0.4.1\n")
 }
 
 func TestOverviewListsEveryCommand(t *testing.T) {
@@ -163,7 +163,7 @@ func TestOverviewListsEveryCommand(t *testing.T) {
 	if runtime.GOOS == "darwin" {
 		computer = "Mac"
 	}
-	want := "troy 0.4.0: project memory for AI coding agents\n" +
+	want := "troy 0.4.1: project memory for AI coding agents\n" +
 		"\n" +
 		"usage: troy [--db <path>] <command> [options]\n" +
 		"\n" +

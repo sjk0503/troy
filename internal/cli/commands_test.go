@@ -122,7 +122,7 @@ func TestDoctorSaysWhereEverythingIs(t *testing.T) {
 	t.Chdir(folder)
 	database := filepath.Join(folder, "troy.db")
 	equal(t, succeeded(t, troy(t, "--db", database, "doctor")),
-		"troy 0.4.0\n"+
+		"troy 0.4.1\n"+
 			"binary:   "+testBinary()+"\n"+
 			"database: "+database+"\n"+
 			"          not created yet; Troy creates it the first time it is opened.\n")
@@ -138,7 +138,7 @@ func TestDoctorSaysWhereEverythingIs(t *testing.T) {
 	report := func(content string) string {
 		stat, err := os.Stat(database)
 		check(t, err)
-		return "troy 0.4.0\n" +
+		return "troy 0.4.1\n" +
 			"binary:   " + testBinary() + "\n" +
 			"database: " + database + "\n" +
 			"          " + strconv.FormatInt(stat.Size(), 10) + " bytes\n" +
