@@ -13,6 +13,7 @@ import (
 	"github.com/sjk0503/troy/internal/clients"
 	"github.com/sjk0503/troy/internal/core"
 	"github.com/sjk0503/troy/internal/mcp"
+	"github.com/sjk0503/troy/internal/remote"
 	"github.com/sjk0503/troy/internal/sessions"
 	"github.com/sjk0503/troy/internal/usage"
 	"github.com/sjk0503/troy/internal/web"
@@ -31,14 +32,9 @@ var uiCommand = Command{
 	Summary: "Open the Troy app in your browser: what is in progress, the graph, records and settings. It runs a small server on this computer only, until you stop it (Ctrl+C). --detach starts it in the background, where it stops by itself some minutes after its window is closed.",
 	Flags:   []string{"no-open", "detach"}, Options: []string{"port", "idle-exit"},
 	Run: func(parsed Parsed, console *Console, context Context) (int, error) {
-		port := 0
-		if given, err := parsed.Int("port"); err != nil {
+		port, err := portOption(parsed)
+		if err != nil {
 			return 0, err
-		} else if given != nil {
-			if *given < 1 || *given > 65535 {
-				return 0, &UsageError{Message: fmt.Sprintf("--port must be between 1 and 65535, got %d.", *given)}
-			}
-			port = *given
 		}
 		idle := time.Duration(0)
 		if given, err := parsed.Int("idle-exit"); err != nil {
@@ -50,14 +46,11 @@ var uiCommand = Command{
 			idle = time.Duration(*given) * time.Second
 		}
 		open := !parsed.Flags["no-open"]
-
-		database := core.ExpandTilde(databasePath(context))
-		if absolute, err := filepath.Abs(database); err == nil {
-			database = absolute
-		}
+		database := absoluteDatabase(context)
+		shown := appRemoteAddress(context)
 
 		// One server per database: a second `troy ui` shows the one that is running.
-		if address, running := web.Running(database); running {
+		if address, running := web.Running(database, shown); running {
 			console.Out("Troy is already running at " + address)
 			if open {
 				if err := web.OpenBrowser(address); err != nil {
@@ -68,39 +61,78 @@ var uiCommand = Command{
 		}
 
 		if parsed.Flags["detach"] {
-			return startDetached(database, port, open, console)
+			return startDetached(database, shown, port, open, console)
 		}
-		return serve(database, port, open, idle, console)
+		data, err := openAppData(context)
+		if err != nil {
+			return 0, err
+		}
+		defer data.close()
+		return serve(data, port, open, idle, console)
 	},
 }
 
-// serve runs the server in this process until it is interrupted or idle for too long.
-func serve(database string, port int, open bool, idle time.Duration, console *Console) (int, error) {
-	store, err := core.Open(database, core.Options{Agent: appAgent})
-	if err != nil {
+// portOption is --port: 0 when it is not given, for a free port.
+func portOption(parsed Parsed) (int, error) {
+	given, err := parsed.Int("port")
+	if err != nil || given == nil {
 		return 0, err
 	}
-	defer store.Close()
+	if *given < 1 || *given > 65535 {
+		return 0, &UsageError{Message: fmt.Sprintf("--port must be between 1 and 65535, got %d.", *given)}
+	}
+	return *given, nil
+}
+
+// absoluteDatabase is the database the command line names, as an absolute path: the state
+// file and a login item hold it so.
+func absoluteDatabase(context Context) string {
+	database := core.ExpandTilde(databasePath(context))
+	if absolute, err := filepath.Abs(database); err == nil {
+		database = absolute
+	}
+	return database
+}
+
+// serve runs the server in this process until it is interrupted or idle for too long. It shows
+// the records of the Troy server of `troy remote` when one is set, and follows a change of the
+// settings while it runs.
+func serve(data *appData, port int, open bool, idle time.Duration, console *Console) (int, error) {
+	options := data.options(port, open, console)
+	options.IdleExit = idle
+	if options.Upstream != nil {
+		console.Out("Showing the records of the Troy server " + hostOf(options.Upstream.Address()) + ".")
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), interruptSignals()...)
 	defer stop()
-	err = web.Run(ctx, web.Options{
-		Store: store, Version: mcp.Version, Port: port, Open: open, IdleExit: idle, Out: console.Stdout,
-		Deps: uiDeps(store, database),
-	})
-	if err != nil {
+	go data.follow(ctx)
+	if err := web.Run(ctx, options); err != nil {
 		return 0, &Failure{Message: err.Error()}
 	}
 	return 0, nil
 }
 
-// startDetached starts `troy ui` again as a process of its own, waits until that server
-// answers, and returns. The new process opens the browser itself.
-func startDetached(database string, port int, open bool, console *Console) (int, error) {
-	self, err := os.Executable()
-	if err != nil {
-		return 0, &Failure{Message: "Cannot find the troy program to start it in the background: " + err.Error()}
+// appRemoteAddress is the address of the Troy server `troy ui` and `troy app` show (appRemote),
+// "" for the local database: what a running app that shows the same says in its state file.
+func appRemoteAddress(context Context) string {
+	settings, active, err := appRemote(context)
+	if err != nil || !active {
+		// Settings that cannot be used leave the app on the local database, which says so.
+		return ""
 	}
+	return settings.URL
+}
+
+// hostOf is the host of an address, for messages.
+func hostOf(address string) string {
+	return remote.Settings{URL: address}.Host()
+}
+
+// startDetached starts `troy ui` again as a process of its own, waits until that server
+// answers, and returns. The new process opens the browser itself. remote is the address of the
+// Troy server it shows ("" for the database), as the new process works it out itself.
+func startDetached(database, remote string, port int, open bool, console *Console) (int, error) {
 	arguments := []string{"--db", database, "ui", "--idle-exit", strconv.Itoa(int(detachedIdle / time.Second))}
 	if port != 0 {
 		arguments = append(arguments, "--port", strconv.Itoa(port))
@@ -108,16 +140,13 @@ func startDetached(database string, port int, open bool, console *Console) (int,
 	if !open {
 		arguments = append(arguments, "--no-open")
 	}
-	command := exec.Command(self, arguments...)
-	detach(command)
-	if err := command.Start(); err != nil {
+	if err := spawnDetached(arguments); err != nil {
 		return 0, &Failure{Message: "Cannot start Troy in the background: " + err.Error()}
 	}
-	_ = command.Process.Release()
 
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
-		if address, running := web.Running(database); running {
+		if address, running := web.Running(database, remote); running {
 			console.Out("Troy is running in the background at " + address)
 			console.Out("It stops by itself " + strconv.Itoa(int(detachedIdle/time.Minute)) + " minutes after its window is closed.")
 			return 0, nil
@@ -127,11 +156,45 @@ func startDetached(database string, port int, open bool, console *Console) (int,
 	return 0, &Failure{Message: "Troy did not start in the background within 10 seconds. Run 'troy ui' without --detach to see why."}
 }
 
+// spawnDetached starts this program with arguments as a process of its own (see detach) and
+// does not wait for it.
+func spawnDetached(arguments []string) error {
+	self, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("cannot find the troy program: %w", err)
+	}
+	command := exec.Command(self, arguments...)
+	command.Env = core.WithoutSecrets(os.Environ())
+	detach(command)
+	if err := command.Start(); err != nil {
+		return err
+	}
+	return command.Process.Release()
+}
+
 // uiDeps connects the server to the packages it does not know: the text agents read, the
-// guide, and the AI clients on this computer.
+// usage summary, and what machineDeps gives.
 func uiDeps(store *core.Store, database string) web.Deps {
 	registry := sessions.Open(database)
 	runtime := mcp.NewRuntime(store, mcp.RuntimeOptions{HolderEnded: holderEnded(database)})
+	deps := machineDeps(database)
+	// With sessionStart: the lean state the session-start hook prints at a session's start.
+	deps.Brief = func(projectID int64, sessionStart bool) (string, error) {
+		return runtime.Context(strconv.FormatInt(projectID, 10), mcp.ContextOptions{SessionStart: sessionStart})
+	}
+	deps.Stats = func(days int) (any, bool, error) {
+		return statsValue(database, days)
+	}
+	deps.Holder = func(label string) string {
+		return registry.State(label).String()
+	}
+	deps.UsageLogPath = usage.PathForDatabase(database)
+	return deps
+}
+
+// machineDeps is what the server answers about this computer in every mode, remote mode
+// included: the guide and the AI clients on it. It opens no database.
+func machineDeps(database string) web.Deps {
 	system := currentClients()
 	binary := defaultBinary()
 
@@ -155,16 +218,6 @@ func uiDeps(store *core.Store, database string) web.Deps {
 	}
 
 	return web.Deps{
-		// With sessionStart: the lean state the session-start hook prints at a session's start.
-		Brief: func(projectID int64, sessionStart bool) (string, error) {
-			return runtime.Context(strconv.FormatInt(projectID, 10), mcp.ContextOptions{SessionStart: sessionStart})
-		},
-		Stats: func(days int) (any, bool, error) {
-			return statsValue(database, days)
-		},
-		Holder: func(label string) string {
-			return registry.State(label).String()
-		},
 		Guide: func() (string, string, string) {
 			// The hook names the database only when it is not the default one, as `troy guide --hook` does.
 			named := ""
@@ -215,6 +268,5 @@ func uiDeps(store *core.Store, database string) web.Deps {
 			}
 			return said(system.Disconnect(guide))
 		},
-		UsageLogPath: usage.PathForDatabase(database),
 	}
 }

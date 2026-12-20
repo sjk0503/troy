@@ -14,11 +14,15 @@ const (
 	ceilingAlwaysLoaded = 2_600 // the two definitions loaded up front, as a model is given them
 	// Codex refuses a tool whose input schema is over 5,000 bytes.
 	ceilingSchema = 4_000
+	// A server's instructions for a session that told it no folder add one paragraph: every
+	// call names its project.
+	ceilingRemoteInstructions = 1_200
 )
 
 func TestSurfaceStaysSmall(t *testing.T) {
 	surface := MeasureSurface()
 	expect(t, surface.Instructions.Bytes <= ceilingInstructions, "instructions: %d bytes, ceiling %d", surface.Instructions.Bytes, ceilingInstructions)
+	expect(t, len(RemoteInstructions) <= ceilingRemoteInstructions, "remote instructions: %d bytes, ceiling %d", len(RemoteInstructions), ceilingRemoteInstructions)
 	whole := JSONObject(map[string]JSON{"tools": ToolListing()}).Text()
 	expect(t, len(whole) <= ceilingToolsList, "tools/list: %d bytes, ceiling %d", len(whole), ceilingToolsList)
 	expect(t, surface.AlwaysLoaded.Bytes <= ceilingAlwaysLoaded, "always-loaded definitions: %d bytes, ceiling %d", surface.AlwaysLoaded.Bytes, ceilingAlwaysLoaded)
@@ -46,7 +50,8 @@ func TestSurfaceStaysSmall(t *testing.T) {
 // No em dash and no middle dot in anything the server sends before work starts.
 func TestSurfaceHasNoLongDashesOrMiddleDots(t *testing.T) {
 	for name, text := range map[string]string{
-		"instructions": Instructions, "tools": ToolListing().Text(), "snippet": ProjectSnippet, "session start": SessionStartLine,
+		"instructions": Instructions, "remote instructions": RemoteInstructions, "tools": ToolListing().Text(),
+		"snippet": ProjectSnippet, "session start": SessionStartLine,
 	} {
 		for _, forbidden := range []string{"—", "·"} {
 			if strings.Contains(text, forbidden) {
@@ -56,4 +61,9 @@ func TestSurfaceHasNoLongDashesOrMiddleDots(t *testing.T) {
 	}
 	// The first paragraph, which was measured to make agents use Troy, is unchanged.
 	hasPrefix(t, Instructions, "Troy is the project memory every AI session on this machine shares. Use it without being asked: call troy_context when you start work, then troy_save each decision, finding and finished piece of work as it happens.\n\n")
+	// A server's variant keeps that rule and fits it in what Codex shows of a server.
+	first, _, _ := strings.Cut(RemoteInstructions, "\n")
+	hasSuffix(t, first, "Use it without being asked: call troy_context when you start work, then troy_save each decision, finding and finished piece of work as it happens.")
+	expect(t, characterCount(first) <= LeadLength-3, "the remote first paragraph is %d characters", characterCount(first))
+	hasSuffix(t, RemoteInstructions, strings.SplitN(Instructions, "\n", 2)[1])
 }

@@ -849,12 +849,15 @@ type saveTarget struct {
 // takes for a project, and only when nothing else claims it.
 func (r *ToolRuntime) saveTarget(reference string) (saveTarget, error) {
 	named := r.named(reference)
-	folder, ok := folderReference(named)
-	if named == "" || !ok {
+	facts, isFolder, err := r.folderArgument(named)
+	if err != nil {
+		return saveTarget{}, err
+	}
+	if named == "" || !isFolder {
 		project, err := r.project(reference, false)
 		return saveTarget{project: project}, err
 	}
-	state, err := r.folderState(folder)
+	state, err := r.folderState(facts)
 	if err != nil {
 		return saveTarget{}, err
 	}
@@ -868,7 +871,7 @@ func (r *ToolRuntime) saveTarget(reference string) (saveTarget, error) {
 	case folderUndetermined:
 		return saveTarget{}, &ToolError{Message: undeterminedMessage(state.worktree)}
 	}
-	return saveTarget{}, &ToolError{Message: saveRefusal(folder, state.refusal)}
+	return saveTarget{}, &ToolError{Message: r.saveRefusal(facts.folder, state.refusal)}
 }
 
 func (r *ToolRuntime) linkDrafts(arguments Arguments) ([]core.LinkDraft, error) {

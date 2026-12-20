@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -9,6 +10,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -22,18 +24,28 @@ type server struct {
 	store   *core.Store
 	version string
 	deps    Deps
+	// What the routes are for (see addRoutes).
+	mode mode
+	// The Troy server the data endpoints are forwarded to in remote mode; nil otherwise, and
+	// store is nil when it is set.
+	upstream Upstream
+	// Ends the forwarded event streams when the server stops (begin, end).
+	stopping context.Context
+	stop     func()
+	// The requests this server answers now (App).
+	users sync.WaitGroup
+	// How long a forwarded read keeps trying a server that is not ready.
+	patience time.Duration
 	// The app's files.
 	assets fs.FS
 	// The secret of this run. It is kept in the state file (readable by its owner only) and
 	// proves a request comes from the command line of the same account (Authorization:
 	// Bearer). It is never in an address or a command line.
 	token string
-	// Sign-in codes (each signs one browser in, once, before it expires) and the sessions of
-	// the browsers signed in, each a secret of its own. A session secret lives in memory only:
-	// it is never written to the state file, a log line or an error message.
-	signIns  sync.Mutex
-	codes    map[string]time.Time
-	sessions map[string]bool
+	// Sign-in codes and the sessions of the browsers signed in. Shared with the server that
+	// takes over when the app switches between the database and a Troy server, so that no
+	// browser has to sign in again.
+	signIns *signIns
 	// The database file as an absolute path, or ":memory:".
 	dbPath string
 	// The clock `stale` is measured with.
@@ -157,6 +169,10 @@ func (s *server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, kindNotFound, "No such endpoint: "+r.Method+" "+r.URL.Path+".")
 		return
 	}
+	if endpoint.forward {
+		s.forward(w, r, endpoint, args)
+		return
+	}
 	if endpoint.stream != nil {
 		endpoint.stream(w, r)
 		return
@@ -184,6 +200,15 @@ func (s *server) guarded(endpoint *route, c *call) (answer, error) {
 }
 
 // MARK: Sign-in
+
+// signIns are the sign-in codes (each signs one browser in, once, before it expires) and the
+// sessions of the browsers signed in, each a secret of its own. A session secret lives in
+// memory only: it is never written to the state file, a log line or an error message.
+type signIns struct {
+	lock     sync.Mutex
+	codes    map[string]time.Time
+	sessions map[string]bool
+}
 
 // newToken makes the secret of one run: 32 random bytes as text.
 func newToken() (string, error) {
@@ -213,28 +238,30 @@ func (s *server) newSignInCode() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	s.signIns.Lock()
-	defer s.signIns.Unlock()
+	book := s.signIns
+	book.lock.Lock()
+	defer book.lock.Unlock()
 	now := s.now()
-	for old, expires := range s.codes {
+	for old, expires := range book.codes {
 		if !now.Before(expires) {
-			delete(s.codes, old)
+			delete(book.codes, old)
 		}
 	}
-	if s.codes == nil {
-		s.codes = map[string]time.Time{}
+	if book.codes == nil {
+		book.codes = map[string]time.Time{}
 	}
-	s.codes[code] = now.Add(signInCodeLife)
+	book.codes[code] = now.Add(signInCodeLife)
 	return code, nil
 }
 
 // takeSignInCode reports whether code is a sign-in code that is still good, and uses it up.
 func (s *server) takeSignInCode(code string) bool {
-	s.signIns.Lock()
-	defer s.signIns.Unlock()
+	book := s.signIns
+	book.lock.Lock()
+	defer book.lock.Unlock()
 	now := s.now()
 	found := ""
-	for known, expires := range s.codes {
+	for known, expires := range book.codes {
 		// No early return: every code is compared.
 		if sameToken(code, known) && now.Before(expires) {
 			found = known
@@ -243,7 +270,7 @@ func (s *server) takeSignInCode(code string) bool {
 	if found == "" {
 		return false
 	}
-	delete(s.codes, found)
+	delete(book.codes, found)
 	return true
 }
 
@@ -255,21 +282,23 @@ func (s *server) newSession() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	s.signIns.Lock()
-	defer s.signIns.Unlock()
-	if s.sessions == nil {
-		s.sessions = map[string]bool{}
+	book := s.signIns
+	book.lock.Lock()
+	defer book.lock.Unlock()
+	if book.sessions == nil {
+		book.sessions = map[string]bool{}
 	}
-	s.sessions[session] = true
+	book.sessions[session] = true
 	return session, nil
 }
 
 // knownSession reports whether value is the secret of a signed-in browser.
 func (s *server) knownSession(value string) bool {
-	s.signIns.Lock()
-	defer s.signIns.Unlock()
+	book := s.signIns
+	book.lock.Lock()
+	defer book.lock.Unlock()
 	known := false
-	for session := range s.sessions {
+	for session := range book.sessions {
 		// No early return: every session is compared.
 		if sameToken(value, session) {
 			known = true
@@ -312,15 +341,49 @@ func (s *server) signedIn(r *http.Request) bool {
 // With a wrong, used or expired code (or with HEAD, which must not use a code up) the
 // browser is sent on to / without a secret: the app loads, finds it is not signed in and
 // says how to open Troy again. Either way the code does not stay in the address bar.
+//
+// The address may also say where the app opens: &go=<route>, a route of the app's router
+// such as #/p/3/now?r=42 (the menu of `troy app` opens a record so). The route follows the
+// secret as &to=<route, escaped>, or comes alone after a code that did not sign in. A route
+// that is not one (see validRoute) is dropped, and the app opens at its start.
 func (s *server) signIn(w http.ResponseWriter, r *http.Request) {
-	location := "/"
+	route := r.URL.Query().Get("go")
+	if !validRoute(route) {
+		route = ""
+	}
+	location := "/" + route
 	if r.Method == http.MethodGet && s.takeSignInCode(r.URL.Query().Get("t")) {
 		if session, err := s.newSession(); err == nil {
 			location = "/#s=" + session
+			if route != "" {
+				location += "&to=" + url.QueryEscape(route)
+			}
 		}
 	}
 	w.Header().Set("Location", location)
 	w.WriteHeader(http.StatusFound)
+}
+
+// maxRouteLength is the longest route a sign-in address may carry.
+const maxRouteLength = 300
+
+// validRoute reports whether text is a route the app may open after a sign-in: #/ and then
+// letters, digits and / ? = & , . _ - + %, as the routes of assets/js/router.js are written.
+// session.js checks the same before it puts the route in the address bar.
+func validRoute(text string) bool {
+	if len(text) > maxRouteLength || !strings.HasPrefix(text, "#/") {
+		return false
+	}
+	for index := 2; index < len(text); index++ {
+		character := text[index]
+		switch {
+		case character >= '0' && character <= '9', character >= 'a' && character <= 'z',
+			character >= 'A' && character <= 'Z', strings.IndexByte("/?=&,._-+%", character) >= 0:
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // POST /api/sign-in-code: a fresh sign-in code, for a second `troy ui` that opens the app of
@@ -355,6 +418,9 @@ type route struct {
 	handle func(c *call) (answer, error)
 	// For the event stream, which writes for as long as it lives.
 	stream func(w http.ResponseWriter, r *http.Request)
+	// In remote mode: the endpoint is answered by the server, to which the request is
+	// forwarded (forward.go). The endpoints about this machine (addMachine) never are.
+	forward bool
 }
 
 // call is one request on its way through an endpoint.
@@ -368,7 +434,18 @@ type call struct {
 	shapes shapes
 }
 
+// add is an endpoint of the data: answered from the store, forwarded to the server in remote
+// mode, and one of troy serve's.
 func (s *server) add(method, pattern string, gate gateMode, handle func(c *call) (answer, error)) {
+	s.routes = append(s.routes, route{method: method, parts: strings.Split(pattern, "/"), gate: gate, handle: handle, forward: s.mode == modeForward})
+}
+
+// addMachine is an endpoint about this machine (its AI clients, the sign-in of its browsers):
+// answered here in every mode, remote mode too, and not one of troy serve's.
+func (s *server) addMachine(method, pattern string, gate gateMode, handle func(c *call) (answer, error)) {
+	if s.mode == modeServer {
+		return
+	}
 	s.routes = append(s.routes, route{method: method, parts: strings.Split(pattern, "/"), gate: gate, handle: handle})
 }
 

@@ -195,6 +195,14 @@ type metaJSON struct {
 	DataVersion  int64  `json:"dataVersion"`
 }
 
+// runJSON is GET /api/run: what a second `troy ui` compares with the state file.
+type runJSON struct {
+	// The database whose folder holds the state file, as an absolute path.
+	Database string `json:"database"`
+	// The address of the Troy server the app shows, or "" for the database itself.
+	Remote string `json:"remote"`
+}
+
 type doingJSON struct {
 	Record      recordSummaryJSON `json:"record"`
 	ProjectName string            `json:"projectName"`

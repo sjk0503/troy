@@ -16,9 +16,16 @@
 //     refused. Preflights are refused, and no answer carries a CORS header.
 //   - No endpoint takes a file path from the client and writes to it.
 //
+// In remote mode (Options.Upstream) the endpoints of the data are forwarded to a Troy server,
+// which adds nothing to what a browser may hold: the owner key is added by the Upstream, on
+// this side (forward.go). troy serve answers them with NewAPI (api.go), the endpoints of the
+// data alone, behind its own key check. The running app switches between the database and a
+// Troy server without a restart (App.Use), and GET and PUT /api/mode show and change where the
+// records are kept, with the work done by the command line (mode.go).
+//
 // The files, by what they hold: web.go (Run and its options), server.go (the checks every
 // request passes and the routes), api_*.go (the endpoints), dto.go (the JSON shapes, mapped
 // from core in one place), headline.go (the short label of a record), events.go (the event
 // stream), static.go (the app's files), state.go (the state file and Running), open.go (opening
-// the browser).
+// the browser), forward.go (remote mode), api.go (the API for troy serve).
 package web

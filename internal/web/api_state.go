@@ -1,6 +1,7 @@
 package web
 
 import (
+	"net/http"
 	"runtime"
 	"sort"
 
@@ -36,6 +37,24 @@ func (c *call) meta() (answer, error) {
 		FTSAvailable: s.store.FTSAvailable(),
 		DataVersion:  version,
 	})
+}
+
+// GET /api/run: the database this server keeps its state file for and the Troy server it shows,
+// for a second `troy ui` that found the state file (Running). Only the command line may ask:
+// it is the secret of the run that proves the file and the server belong together.
+func (c *call) run() (answer, error) {
+	if !c.server.fromCommandLine(c.request) {
+		return answer{}, &apiError{status: http.StatusForbidden, kind: kindForbidden, message: "Only the troy command line may ask this."}
+	}
+	return jsonAnswer(runJSON{Database: c.server.dbPath, Remote: c.server.remoteAddress()})
+}
+
+// remoteAddress is the address of the Troy server this one forwards to, or "".
+func (s *server) remoteAddress() string {
+	if s.upstream == nil {
+		return ""
+	}
+	return s.upstream.Address()
 }
 
 // GET /api/now: every record in progress in the active projects, oldest claim first, and the

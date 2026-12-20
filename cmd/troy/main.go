@@ -9,9 +9,10 @@ import (
 
 func main() {
 	arguments := os.Args[1:]
-	// Opened from the Windows file explorer there is nobody to read a usage text: open the app.
+	// Opened from the Windows file explorer there is nobody to read a usage text: open the app,
+	// with its icon in the notification area (`troy app` lets go of the console window).
 	if len(arguments) == 0 && cli.StartedByDoubleClick() {
-		arguments = []string{"ui", "--detach"}
+		arguments = []string{"app"}
 	}
 	os.Exit(cli.Run(arguments))
 }

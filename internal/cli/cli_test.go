@@ -155,7 +155,7 @@ func TestVersionIsTheOneInTheVersionFile(t *testing.T) {
 	for _, word := range []string{"version", "--version", "-V"} {
 		equal(t, succeeded(t, troy(t, word)), "troy "+mcp.Version+"\n")
 	}
-	equal(t, succeeded(t, troy(t, "version")), "troy 0.3.0\n")
+	equal(t, succeeded(t, troy(t, "version")), "troy 0.4.0\n")
 }
 
 func TestOverviewListsEveryCommand(t *testing.T) {
@@ -163,13 +163,14 @@ func TestOverviewListsEveryCommand(t *testing.T) {
 	if runtime.GOOS == "darwin" {
 		computer = "Mac"
 	}
-	want := "troy 0.3.0: project memory for AI coding agents\n" +
+	want := "troy 0.4.0: project memory for AI coding agents\n" +
 		"\n" +
 		"usage: troy [--db <path>] <command> [options]\n" +
 		"\n" +
 		"commands:\n" +
 		"  mcp          Run the MCP server on stdin and stdout (what AI clients start).\n" +
 		"  ui           Open the Troy app in your browser: what is in progress, the graph, records and settings. It runs a small server on this computer only, until you stop it (Ctrl+C). --detach starts it in the background, where it stops by itself some minutes after its window is closed.\n" +
+		"  app          Keep Troy running with its icon in the menu bar (macOS), the notification area (Windows) or the system tray (Linux). The icon's menu shows what is in progress and opens the app. --no-open starts it without opening the app, --detach starts it in the background, and --login on or off sets whether it starts when you log in.\n" +
 		"  now          Show what is in progress and what can start, in every active project.\n" +
 		"  context      Print the project's state: in progress, ready, blocked, decisions. In a folder without a project whose first save creates one (a git repository, or a work folder at least two levels below the home folder), print how. --quiet prints nothing when neither applies and never fails (for session-start hooks).\n" +
 		"  search       Find records whose title, tags or body contain every word.\n" +
@@ -183,7 +184,9 @@ func TestOverviewListsEveryCommand(t *testing.T) {
 		"  connect      List the AI clients Troy can register with, or connect (or with --remove, disconnect) one by id. Connecting Claude Code or Codex also adds the session-start hook to its hooks file; --remove takes it out again.\n" +
 		"  demo         Add the example project to the database.\n" +
 		"  doctor       Check the database and print where everything is.\n" +
+		"  serve        Serve the database to AI clients over HTTP (remote mode), behind the owner key in $TROY_OWNER_KEY (at least 32 characters, never printed). --listen is the address, default :$PORT, else :8080. Stops on SIGTERM or Ctrl+C. See docs/REMOTE.md.\n" +
 		"  version      Print the version.\n" +
+		"  remote       " + remoteCommand.Summary + "\n" +
 		"  help         show this list, or 'troy help <command>'\n" +
 		"\n" +
 		"Every command accepts --help.\n"

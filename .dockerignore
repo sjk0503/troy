@@ -1,0 +1,49 @@
+# What is not sent to the image's build. The Dockerfile copies only go.mod, go.sum, cmd and
+# internal. Everything else is listed here by name rather than excluded with `*` and `!`
+# exceptions, because some builders that pack the folder themselves (a hosting service's CLI) do not
+# handle exceptions and would send nothing but the Dockerfile.
+
+# Version control, and the state of editors, agents and earlier tools
+.git
+.github
+.gitattributes
+.gitignore
+.DS_Store
+**/.DS_Store
+.claude
+.codex
+.agents
+.openai
+.wrangler
+.sites-runtime
+.work
+node_modules
+research
+REPORT.md
+
+# Secrets and databases: an owner key file (troy remote key --env-file), a local database,
+# one waiting to be imported or moved aside by an import
+.env*
+*.env
+**/*.env
+*.db
+*.db-*
+*.db.import*
+*.replaced-*
+**/*.db
+**/*.db-*
+
+# Built files
+build
+dist
+
+# What the build does not read
+bench
+docs
+Resources
+Scripts
+internal/web/dev
+*.md
+LICENSE
+Makefile
+VERSION

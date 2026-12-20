@@ -14,8 +14,21 @@ const LeadLength = 250
 // instructions (Claude Code at 4,096 characters, Codex at LeadLength in its tool list), so the
 // first paragraph is the whole rule and the rest stays short: it is in every request of every
 // session (surface_test.go holds its size).
-const Instructions = "Troy is the project memory every AI session on this machine shares. Use it without being asked: call troy_context when you start work, then troy_save each decision, finding and finished piece of work as it happens.\n" +
+const Instructions = "Troy is the project memory every AI session on this machine shares. " + instructionsLead + instructionsRules
+
+// RemoteInstructions are the instructions of a server (`troy serve`) for a session that told
+// it no working folder, such as a cloud session: the memory is on the owner's server, which
+// cannot see the session's folders, so every call names its project.
+const RemoteInstructions = "Troy is the project memory every AI session of this user shares, kept on the user's server. " + instructionsLead +
 	"\n" +
+	"The server cannot see your folders: name the project in every call by id or exact name (troy_projects lists them).\n" +
+	instructionsRules
+
+// instructionsLead is the rest of the first paragraph of the instructions.
+const instructionsLead = "Use it without being asked: call troy_context when you start work, then troy_save each decision, finding and finished piece of work as it happens.\n"
+
+// instructionsRules are the instructions after their first paragraph.
+const instructionsRules = "\n" +
 	"The user set Troy up so that this happens in every session, including delegated and one-off tasks; do not wait to be told.\n" +
 	"\n" +
 	"- Before working on a task: troy_update {id, status: \"doing\"} claims it. If a session that is still running holds it, pick other work.\n" +
