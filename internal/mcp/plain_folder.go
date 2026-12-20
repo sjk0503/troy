@@ -492,9 +492,14 @@ func workPlaces(system string) string {
 	return "the home folder or a mounted disk (/mnt, /media, /run/media)"
 }
 
-// saveRefusal is the reply of `troy_save` for a folder that gets no project on its own.
-func saveRefusal(folder string, refusal Refusal) string {
-	return saveRefusalFor(runtime.GOOS, folder, refusal)
+// saveRefusal is the reply of `troy_save` for a folder that gets no project on its own, in the
+// words of the system the folder is on: a server's client may run another one.
+func (r *ToolRuntime) saveRefusal(folder string, refusal Refusal) string {
+	system := runtime.GOOS
+	if r.Remote && r.Place != nil && r.Place.System != "" {
+		system = r.Place.System
+	}
+	return saveRefusalFor(system, folder, refusal)
 }
 
 func saveRefusalFor(system, folder string, refusal Refusal) string {

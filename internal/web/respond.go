@@ -126,12 +126,28 @@ func readBody(w http.ResponseWriter, r *http.Request, target any) error {
 	}
 	if err := json.Unmarshal([]byte(text), target); err != nil {
 		var mismatch *json.UnmarshalTypeError
-		if errors.As(err, &mismatch) && mismatch.Field != "" {
-			return invalid("%q must be %s.", mismatch.Field, typeInWords(mismatch.Type))
+		if errors.As(err, &mismatch) {
+			if field := memberPath(mismatch.Field); field != "" {
+				return invalid("%q must be %s.", field, typeInWords(mismatch.Type))
+			}
 		}
 		return invalid("The request body is not a JSON object.")
 	}
 	return nil
+}
+
+// memberPath names the member a decoding error points at by its object keys alone, as
+// "links.to". Go 1.27's encoding/json also puts the index of a list item into the path
+// ("links.0.to") where earlier releases did not, so an all-digit segment is left out. No
+// request body has a map, the one place a key could be all digits.
+func memberPath(field string) string {
+	var kept []string
+	for _, segment := range strings.Split(field, ".") {
+		if segment != "" && strings.Trim(segment, "0123456789") != "" {
+			kept = append(kept, segment)
+		}
+	}
+	return strings.Join(kept, ".")
 }
 
 // typeInWords names a Go type the way the person who wrote the JSON thinks of it.

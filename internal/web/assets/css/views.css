@@ -1519,6 +1519,34 @@
   font-weight: 650;
 }
 
+.mode-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px 12px;
+}
+
+.mode-form > .field {
+  flex: 1 1 220px;
+}
+
+.mode-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-2);
+  font-size: var(--text-sm);
+}
+
+.mode-status.is-ok > .icon {
+  color: var(--status-done);
+}
+
+.mode-status.is-bad > .icon {
+  color: var(--danger);
+}
+
 .data-path {
   color: var(--text-2);
   font-size: var(--text-sm);

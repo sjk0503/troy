@@ -2,6 +2,7 @@ package web
 
 import (
 	"errors"
+	"github.com/sjk0503/troy/internal/core"
 	"os"
 	"os/exec"
 	"runtime"
@@ -177,6 +178,7 @@ func isProgram(path string) bool {
 // program that cannot be started, or that gives up within a moment.
 func start(argv []string) error {
 	command := exec.Command(argv[0], argv[1:]...)
+	command.Env = core.WithoutSecrets(os.Environ())
 	detach(command)
 	if err := command.Start(); err != nil {
 		return err
