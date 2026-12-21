@@ -141,6 +141,12 @@ To add the hook by hand, `troy guide --hook` prints it for this binary (and for 
 
 After that there is nothing to tell the agent. In a folder without a project, the first record an agent saves creates the project, named after the folder and linked to it, so later sessions (and other worktrees of the same repository) find it on their own. That folder is the git repository or, outside one, the work folder the session runs in when it lies at least two levels below your home folder (`~/dev/shop`, `C:\Users\me\dev\shop`) or below another disk (`/Volumes/<disk>/...` on macOS, `/mnt/<disk>/...` or `/media/<user>/<disk>/...` on Linux, `D:\work\shop` on Windows). The folders right in your home folder (`~/dev`, `~/Documents`) hold projects and never become one. Reading never creates anything. For a different name, ask the agent to call `troy_new_project`.
 
+### Glama
+
+Troy is listed on [Glama](https://glama.ai/mcp/servers/sjk0503/troy), where you can read about it and check its quality score before installing.
+
+[![sjk0503/troy MCP server](https://glama.ai/mcp/servers/sjk0503/troy/badges/score.svg)](https://glama.ai/mcp/servers/sjk0503/troy)
+
 ## What an agent sees
 
 What the session-start hook prints at the start of a session, here for the example project (`troy demo`):

@@ -141,6 +141,12 @@ Connect one with: troy connect <client>
 
 그다음에는 에이전트에게 따로 시킬 일이 없습니다. 프로젝트가 없는 폴더에서 에이전트가 처음 기록을 저장하면 폴더 이름으로 프로젝트가 만들어져 그 폴더에 연결됩니다. 이후 세션은 물론 같은 저장소의 다른 워크트리도 알아서 같은 프로젝트를 찾습니다. 그 폴더는 git 저장소이고, 저장소가 아니면 세션을 연 작업 폴더입니다. 작업 폴더는 홈 폴더에서 두 단계 이상 아래(`~/dev/shop`, `C:\Users\me\dev\shop`)나 다른 디스크에서 두 단계 이상 아래(macOS는 `/Volumes/<디스크>/...`, Linux는 `/mnt/<디스크>/...`나 `/media/<사용자>/<디스크>/...`, Windows는 `D:\work\shop`)에 있어야 합니다. 홈 폴더 바로 아래 폴더(`~/dev`, `~/Documents`)는 프로젝트들을 담는 곳이라 프로젝트가 되지 않습니다. 읽기만 해서는 아무것도 만들어지지 않습니다. 이름을 따로 정하고 싶다면 에이전트에게 `troy_new_project`를 부르라고 하세요.
 
+### Glama
+
+Troy는 [Glama](https://glama.ai/mcp/servers/sjk0503/troy)에 등록되어 있습니다. 설치하기 전에 소개와 품질 점수를 볼 수 있습니다.
+
+[![sjk0503/troy MCP server](https://glama.ai/mcp/servers/sjk0503/troy/badges/score.svg)](https://glama.ai/mcp/servers/sjk0503/troy)
+
 ## 에이전트가 보는 것
 
 세션이 시작될 때 세션 시작 훅이 출력하는 내용입니다. 예시 프로젝트(`troy demo`)로 실행했습니다.
