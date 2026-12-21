@@ -1,15 +1,18 @@
 # Troy
 
-**Project memory for AI coding agents.** Agents save tasks, decisions and findings through a local MCP server and link them into a graph. The next session, or another agent working in parallel, reads that state back instead of starting from nothing. A local web app shows you the same graph: what is in progress right now, what can start, and what collides. Troy is one program for Windows, macOS and Linux.
+**Coordination for people who run several coding agent sessions at once**, especially Claude Code and Codex side by side on the same repository. Troy shows every session who is working on what, with each claim tied to whether the session that holds it is still running. It warns sessions that touch the same files. A session-start hook puts the current state in front of each new session before its first turn, so the state reaches the agent without the agent having to call a tool. Tasks, decisions and findings are kept as records in a local SQLite file: they outlive the sessions that wrote them and carry over to the next day, so they also serve as project memory. A local web app shows you the same board. Troy is one program for Windows, macOS and Linux.
 
 [한국어](README.ko.md)
 
 ![The Now screen: tasks in progress with the agent that holds each one, what can start, what is blocked, collisions and the decisions in effect](docs/images/now.png)
 
+- **Who holds what.** Starting a task claims it under an agent label such as `claude-code/a3f`. Every session holds a lock that the operating system releases when the session ends, however it ends, so a claim shows whether its holder is still running instead of guessing from a timeout. Another session picks other work, or takes over a task whose session is gone.
+- **Collisions.** Two sessions working on overlapping files are told about each other. Starting work that waits on something unfinished, or that is linked as conflicting with an open record, comes back with a warning.
+- **State at session start.** In Claude Code and Codex the session-start hook prints what is in progress, what can start, what collides and the decisions in effect. Nothing depends on the agent choosing to call a tool.
+- **Across clients and days.** Claude Code, Codex, Cursor, Gemini CLI and other MCP clients read and write the same records, which stay after their sessions end. A record can be part of others, depend on some, replace one and conflict with another.
+- **A board for you.** The web app shows what is in progress and who holds it, what can start, what is blocked and what collides.
 - **Local.** One SQLite file on your computer. No account, no cloud service. The app listens on 127.0.0.1 only.
 - **One program.** A single `troy` binary for Windows, macOS and Linux. Nothing else to install: no runtime, no database server, no browser extension.
-- **A graph, not a list.** A record can be part of several others, depend on some, replace one and conflict with another. Agents make those links when they save.
-- **Built for more than one agent.** Starting a task claims it. Troy knows whether the session that claimed it is still running or has ended. Two sessions touching the same files are told about each other, and work linked as conflicting with an open record comes back with a warning.
 - **Small in the agent's context.** Record ids are small numbers, the state is titles only, bodies are read on demand, and only two tool definitions are loaded up front. The measured sizes are in [docs/RESEARCH.md](docs/RESEARCH.md).
 - **It shows its own cost.** `troy stats` and the app's Insights screen show what Troy adds to every session and whether agents use what it shows them.
 
@@ -23,6 +26,17 @@ browser ───────── troy app or troy ui (127.0.0.1 only) ──�
 ```
 
 Every AI client starts its own `troy mcp` process. Nothing else has to run. `troy app` is one more process on the same file: it keeps Troy's icon in the menu bar (macOS), the notification area (Windows) or the system tray (Linux), and serves the app to your browser, which it refreshes when anything changes. `troy ui` serves the app without the icon. Agents keep working when the app is closed.
+
+## When Troy helps, and when it does not
+
+- **One agent in one tool: you may not need it.** To carry a project from one session to the next, a notes file, `CLAUDE.md` or `AGENTS.md`, Claude Code's [auto memory](https://code.claude.com/docs/en/memory) or Codex [Memories](https://developers.openai.com/codex/memories) do the job. In the [handoff benchmark](#does-it-save-tokens), a session that took over work with Troy cost about the same as one handed the same facts in a committed notes file (1.00 to 1.04 times as much), and both kept the decision that mattered.
+- **Several Claude Code sessions in one team.** Claude Code's [agent teams](https://code.claude.com/docs/en/agent-teams) (experimental, off by default) give teammates a shared task list with claiming and dependencies, and [cross-session messaging](https://code.claude.com/docs/en/cross-session-messaging) lets separate Claude Code sessions send each other messages. If every session is Claude Code and the work fits in one team, start there.
+- **Where Troy fits:**
+  - Claude Code and Codex, or other MCP clients, working on the same repository at the same time.
+  - State that has to outlive the team, the session or the day.
+  - Knowing whether the session holding a task is still alive: an operating-system lock, not a timeout.
+  - A board a person can look at.
+- **Other open-source tools for the same job.** [Beads](https://github.com/steveyegge/beads) is an issue tracker for agents, with a query for work that has no open blockers and atomic claims. [MCP Agent Mail](https://github.com/Dicklesworthstone/mcp_agent_mail) gives agents in different clients inboxes for messages and advisory file reservations; its README now points to a Rust rewrite.
 
 ## Install
 
