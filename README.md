@@ -29,9 +29,9 @@ Every AI client starts its own `troy mcp` process. Nothing else has to run. `tro
 
 ## When Troy helps, and when it does not
 
-- **One agent in one tool: you may not need it.** To carry a project from one session to the next, a notes file, `CLAUDE.md` or `AGENTS.md`, Claude Code's [auto memory](https://code.claude.com/docs/en/memory) or Codex [Memories](https://developers.openai.com/codex/memories) do the job. In the [handoff benchmark](#does-it-save-tokens), a session that took over work with Troy cost about the same as one handed the same facts in a committed notes file (1.00 to 1.04 of it), and both kept the decision that mattered.
+- **One agent in one tool: you may not need it.** To carry a project from one session to the next, a notes file, `CLAUDE.md` or `AGENTS.md`, Claude Code's [auto memory](https://code.claude.com/docs/en/memory) or Codex [Memories](https://developers.openai.com/codex/memories) do the job. In the [handoff benchmark](#does-it-save-tokens), a session that took over work with Troy cost about the same as one handed the same facts in a committed notes file (1.00 to 1.04 times as much), and both kept the decision that mattered.
 - **Several Claude Code sessions in one team.** Claude Code's [agent teams](https://code.claude.com/docs/en/agent-teams) (experimental, off by default) give teammates a shared task list with claiming and dependencies, and [cross-session messaging](https://code.claude.com/docs/en/cross-session-messaging) lets separate Claude Code sessions send each other messages. If every session is Claude Code and the work fits in one team, start there.
-- **Where Troy is for:**
+- **Where Troy fits:**
   - Claude Code and Codex, or other MCP clients, working on the same repository at the same time.
   - State that has to outlive the team, the session or the day.
   - Knowing whether the session holding a task is still alive: an operating-system lock, not a timeout.
