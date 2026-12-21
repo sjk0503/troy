@@ -17,7 +17,7 @@ format did not change: a file written by 0.2 opens as it is, and the other way r
 | Part | Package | What it does |
 |---|---|---|
 | Entry point | `cmd/troy` | A few lines that hand the arguments to `internal/cli`. |
-| Command line | `internal/cli` | Every `troy` command: `troy mcp` runs the server, `troy app` the icon and the app, `troy ui` the app alone, `troy context --quiet` is the session-start hook; the others print the same text for people and scripts. |
+| Command line | `internal/cli` | Every `troy` command: `troy mcp` runs the server, `troy app` the icon and the app, `troy ui` the app alone, `troy context --quiet` is the session-start hook, `troy trail --quiet` the session-trail hook; the others print the same text for people and scripts. |
 | MCP server and tools | `internal/mcp` | JSON-RPC over stdio, the eight tools, the text agents read, and the rules that decide which project a folder belongs to. |
 | Storage | `internal/core` | One SQLite file, the schema, every read and write rule, search, link rules, advisories. Nothing else touches the database. |
 | SQLite connection | `internal/sqlitedb` | A thin wrapper over one connection of the pure-Go driver (`modernc.org/sqlite`). |
@@ -34,8 +34,8 @@ target builds on any machine (see Building and releasing).
 ## Processes
 
 There is no daemon. Every AI client starts its own `troy mcp` process over stdio. `troy app`
-(or `troy ui`) is one more process, the session-start hook is a process that runs once and exits, and so is
-every other command. All of them open the same file:
+(or `troy ui`) is one more process, the session-start hook and the session-trail hook are processes that run
+once and exit, and so is every other command. All of them open the same file:
 
 | System | Database |
 |---|---|
@@ -93,7 +93,7 @@ the session behind the label still ran: a task stayed "in progress" for as long 
 changed it, and another agent that wanted it was refused and had to ask again with
 `takeover`. The registry is the folder `sessions` next to the database (`internal/sessions`).
 A running `troy mcp` writes one file there for its label, `s-<label made safe>.json`, holding
-`{"label", "pid", "startedAt"}`, and keeps an exclusive, non-blocking lock on it for as long as
+`{"label", "pid", "startedAt", "host"}`, and keeps an exclusive, non-blocking lock on it for as long as
 the process lives: `flock` on macOS and Linux, `LockFileEx` on Windows on one byte far past the
 end of the file, so the content stays readable by everyone. The folder is made with mode 0700
 and the files 0600.
@@ -118,6 +118,13 @@ because records claimed under it belong to a process that still runs. A label se
 label's own file, the others each hold a companion file next to it, and the label is live while
 any of them runs. At registration a server removes files without a lock that are older than
 30 days.
+
+`host` (added with the session trail) is the client process that started the server, written as the usage log
+writes it (`pid@start`, see Usage log); a server for another computer's client (remote mode)
+writes none. It is how the session-trail hook, which the same client starts, finds the labels
+of its own session (`Registry.LabelsOfHost`): the client gives a hook its own session id,
+which Troy never sees, and the process is the one thing the two have in common. An older
+file without it simply matches no hook.
 
 Why a lock and not a heartbeat: the operating system drops a lock the moment the process ends,
 however it ends (a crash, `kill -9`, a closed terminal, a sleeping laptop that never woke the
@@ -1006,11 +1013,96 @@ been measured yet. `troy stats` reports the numbers that will show it (see What 
     has ended, and such a task can be claimed in one call instead of a refused call and a
     second one with `takeover`. People see what is being worked on now. Not yet measured.
 
+### The session trail
+
+Records exist only when an agent saves them, and the measured sessions almost never call
+Troy's tools. When a session ends, is closed, or has its context compacted before anything
+was saved, what it was doing is gone, while the task it claimed still says "in progress". The
+session trail records what such a session left behind without the agent doing anything:
+`troy trail --quiet` runs as a hook of the client when a session ends and before its context
+is compacted, and writes one line on each task the session holds in progress.
+
+**Events.** Claude Code: `SessionEnd` (every `reason`) and `PreCompact` (both `manual` and
+`auto`). Codex: `SessionEnd` and `PreCompact`, which it has under the same names. Both clients
+also have `Stop`, which runs at the end of every turn; the trail does not use it. A trail line
+that changes at every turn would push a new version into the record's history after almost
+every turn, and the history keeps 50 versions per record, so the claims, moves and edits it
+is there for would be pushed out by trail lines within a day. A session that is killed
+outright runs no hook at all; for it the last `PreCompact` line, if any, stands, and the claim
+still shows `session ended` as before.
+
+**Which session.** The client's payload names its own session (`session_id`), which Troy does
+not know; claims are held by agent labels. The hook takes its client process the way the usage
+log does (the nearest ancestor that is no shell or launcher) and asks the session registry for
+every label whose file names that process as `host`, live or ended (see Session registry).
+Those labels are this session's. With none (a server of an older Troy, a hook wrapped in a
+script, a remote Troy) the hook writes nothing: it never touches a task another session holds.
+
+**What it writes.** For the project of the session's folder (the payload's `cwd` when it is an
+absolute path to a folder, else the folder the hook runs in, resolved by `folderState` as for
+the session-start hook, `TROY_PROJECT` first), every record in progress under one of those
+labels gets one line at the end of its body:
+
+    Session trail: claude-code/a3f ended 2026-12-21 14:05 UTC; left changed: web/checkout/page.tsx, api/orders.go +3
+    Session trail: codex/7c1 compacted 2026-12-21 09:12 UTC; nothing left uncommitted
+
+The event (`ended`, `compacted`), the time in UTC, and the paths `git status` lists in the
+working tree: changed tracked files, staged or not, and untracked files (an untracked folder
+as one entry), relative to the repository root, at most 12 and then `+N`. Paths only, never
+content, and never the conversation: the transcript the payload names is not read. Git runs
+with the same environment as for the repository rules (none of the inherited `GIT_*`
+variables, no optional locks, no stdin) and at most 0.7 seconds. In a folder that is in no
+repository, or when git fails or is too slow, nothing is written.
+
+The write goes through the store's update rules as the holder's own: `updated_by` is the
+holder's label, the claim and its time stay, and the history keeps the body as it was.
+
+**Why a line on the task, not a linked note.** The task is what the next session picks up, so
+that is where the trail is read. A note `part_of` the task would stand in RECENT and in the
+graph next to real work, one more after every compaction, and the lean session start would
+spend its places on them. A line costs nothing where the task is not read, adds no record, no
+link and no migration (the file still opens in 0.2), and the history keeps every earlier
+line. The cost is that the body grows, which the rules below bound.
+
+**Rules** (`core.WithTrail`, `Store.RecordTrail`):
+
+- One line per holder label. A new mark replaces the label's line and moves it to the end of
+  the trail lines, so they stand oldest first. At most three trail lines; the oldest go.
+- Nothing new, nothing written: when the label's line already has the same event and the same
+  files, the body stays as it is, whatever the time. The same session firing again with
+  nothing new writes nothing, leaves no version and does not move `data_version`.
+- A label with white space, and a path with a control character, are left out, so a line is
+  always one line. A body that would pass its length limit is not written.
+- All records of one run are written in one transaction.
+
+**At the next session start.** A record in progress whose holder's session has ended, and
+whose body holds that holder's trail line with files on it, says so on its IN PROGRESS line,
+as many files as fit in 60 characters and always the first, then how many are left:
+
+    #12 Offline indicator in the toolbar (codex/1dd, 3h, session ended; part of #1; paths: App/Toolbar; left changed: App/Toolbar/Badge.swift +2)
+
+A live holder is still at work, and a clean tree leaves nothing to pick up, so neither adds
+anything. The line counts toward the budget like the rest. The overview reads the bodies of
+the records in progress (at most 20) only where they hold a trail line.
+
+**Speed and failure.** The hook never prints anything with `--quiet` (Claude Code would add
+the output of a `PreCompact` hook to the compaction instructions), always exits 0, never
+creates the database, and stops at the first step that finds nothing to do, before the dearer
+ones: the event, the database file, the registry (no database opened yet), the project, a
+task in progress under the session's labels, and only then git. Measured on Linux with a
+real repository: about 10 milliseconds for a run that writes, 5 for one that stops at the
+registry. Its time limit in the hooks file is 3 seconds: Codex allows a `SessionEnd` hook at
+most that, and Claude Code, which gives all its `SessionEnd` hooks 1.5 seconds together, raises
+that budget to the largest hook limit. A write waits for the database lock like any other; a
+client that stops the hook at its limit leaves no half-written change. `troy trail` without
+`--quiet` prints what it recorded, or why it recorded nothing.
+
 ### Connecting clients
 
 Connecting does two things for a client that has hooks (Claude Code, Codex): it registers the
-server, and it adds the session-start hook to the client's hooks file. Disconnecting undoes
-both. Clients without hooks get the server only. `troy connect` lists the clients with their
+server, and it adds Troy's hooks to the client's hooks file: the session-start hook, and the
+session-trail hook in `SessionEnd` and in `PreCompact` (see The session trail).
+Disconnecting undoes both. Clients without hooks get the server only. `troy connect` lists the clients with their
 state and the line to use by hand; `troy connect <id>` connects one and `--remove` disconnects
 it. The app's Settings does the same through the same code.
 
@@ -1019,7 +1111,12 @@ it. The app's Settings does the same through the same code.
 
 - One group, `{ "hooks": [ { "type": "command", "command": "<troy> context --quiet", "timeout": 10 } ] }`,
   goes to the end of `hooks.SessionStart`. At the end it moves no other hook, and Codex ties
-  the person's trust to a hook's place in its list. The time limit is there because Codex
+  the person's trust to a hook's place in its list. The trail hook is the same group with
+  `<troy> trail --quiet` and a time limit of 3, at the end of `hooks.SessionEnd` and of
+  `hooks.PreCompact`. All three go in with one write of the file, and `--remove` takes all
+  three out with one write. Each list follows the rules below on its own: a list that is not
+  a list keeps the trail hooks out, and nothing else; the session-start hook decides whether
+  the file is written at all. The time limit is there because Codex
   waits ten minutes for a hook that has none. The command line never changed between 0.2 and
   0.3: a changed command makes Codex ask for trust again.
 - The text is edited in place: `json_layout.go` finds where the list ends and the characters
@@ -1058,14 +1155,17 @@ it. The app's Settings does the same through the same code.
   them (an app or launcher started from the desktop does not see a shell profile), so the hook
   never goes into another profile than the server.
 - Codex runs a hook only once the person has reviewed and trusted it (`/hooks`, or Review
-  hooks in the app), and the reply says so. Troy does not write that trust. Claude Code has
+  hooks in the app), and the reply says so. Codex keeps that trust per hook definition, so a
+  new hook, such as the trail hooks added to a file that already had the session-start hook,
+  or a hook whose binary moved, has to be trusted again; the reply says that as well. Troy does not write that trust. Claude Code has
   no such step: the hook runs from the next session on, as the registered server does.
 - Permissions stay the person's: `troy connect claude-code` prints the allow rule and
   changes no permission.
 
 **The command, per system.** On macOS and Linux the hook is the string
 `<binary> [--db <database>] context --quiet`, each path single-quoted for the shell when it
-needs it, as 0.2 wrote it. `troy guide --hook` on Linux, for a binary in `~/.local/bin`:
+needs it, as 0.2 wrote it. The trail hook is written the same way with `trail --quiet`, in
+every form below. `troy guide --hook` prints the session-start hook only. `troy guide --hook` on Linux, for a binary in `~/.local/bin`:
 
     {
       "hooks": {

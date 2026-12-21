@@ -120,6 +120,12 @@ func pathsSuffix(paths []string, limit int) string {
 
 // pathsFact is `paths: a, b +2` (see pathsSuffix).
 func pathsFact(paths []string, limit int) string {
+	return "paths: " + fileList(paths, 0, limit)
+}
+
+// fileList is `a, b +2`: as many files as fit in limit characters and always the first, then
+// how many are left, more included.
+func fileList(paths []string, more, limit int) string {
 	first := paths[0]
 	if characterCount(first) > limit {
 		first = "…" + suffix(first, limit-1)
@@ -133,11 +139,22 @@ func pathsFact(paths []string, limit int) string {
 		shown = append(shown, path)
 		used += 2 + characterCount(path)
 	}
-	text := "paths: " + strings.Join(shown, ", ")
-	if left := len(paths) - len(shown); left > 0 {
+	text := strings.Join(shown, ", ")
+	if left := len(paths) - len(shown) + more; left > 0 {
 		text += " +" + strconv.Itoa(left)
 	}
 	return text
+}
+
+// trailFact is `left changed: a, b +2` for a record in progress whose holder's session has
+// ended and left changed files behind (the session trail, see core/trail.go); empty otherwise.
+// A live holder is still at work, so its trail says nothing the next session needs.
+func trailFact(record core.RecordSummary, trails map[int64]core.Trail, seen Seen) string {
+	trail, ok := trails[record.ID]
+	if !ok || len(trail.Files) == 0 || !seen.holderEnded(record) || record.Assignee == nil || trail.Label != *record.Assignee {
+		return ""
+	}
+	return "left changed: " + fileList(trail.Files, trail.More, pathsLimit)
 }
 
 // MARK: Context
@@ -320,7 +337,7 @@ func ContextText(overview core.ProjectOverview, seen Seen, options ContextOption
 			paths = "paths: " + strings.Join(record.Paths[:min(3, len(record.Paths))], ", ")
 		}
 		return keep(fmt.Sprintf("#%d %s%s", record.ID, title(record.Title),
-			parenthesized(holderFacts(record, seen), partOf(record.ID), paths)), record.ID)
+			parenthesized(holderFacts(record, seen), partOf(record.ID), paths, trailFact(record, overview.Trails, seen))), record.ID)
 	})
 	add("READY", len(overview.Ready), func(index int) (string, []int64) {
 		record := overview.Ready[index]

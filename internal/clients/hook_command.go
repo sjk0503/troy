@@ -146,12 +146,24 @@ const windowsBareNameNote = "The hook's command runs troy by its name, found on 
 // is written bare, by its short name, or in double quotes (not after a quoted binary: cmd would
 // take off the first and the last quote of the line). Anything else is an error.
 func (s *System) HookFor(binary, database string, exec bool) (Hook, error) {
+	return s.hookWith(binary, database, exec, startSpec.words)
+}
+
+// TrailHookFor is the session-trail hook for this system that runs binary: the same forms as
+// HookFor, with `trail --quiet`. Connecting writes it once for each of TrailEvents.
+func (s *System) TrailHookFor(binary string, exec bool) (Hook, error) {
+	return s.hookWith(binary, "", exec, trailSpec("").words)
+}
+
+// hookWith is HookFor with the words after the binary.
+func (s *System) hookWith(binary, database string, exec bool, words []string) (Hook, error) {
+	tail := strings.Join(words, " ")
 	if s.OS != "windows" {
 		selection := ""
 		if database != "" {
 			selection = " --db " + quotePOSIX(s.absolute(database))
 		}
-		return Hook{Command: quotePOSIX(binary) + selection + " context --quiet"}, nil
+		return Hook{Command: quotePOSIX(binary) + selection + " " + tail}, nil
 	}
 	forward := toForward(binary)
 	var databaseForward string
@@ -160,12 +172,12 @@ func (s *System) HookFor(binary, database string, exec bool) (Hook, error) {
 		databaseForward = toForward(database)
 	}
 	if windowsBare(forward) && (database == "" || windowsBare(databaseForward)) {
-		return Hook{Command: windowsLine(forward, databaseForward)}, nil
+		return Hook{Command: windowsLine(forward, databaseForward, tail)}, nil
 	}
 	if exec {
-		args := []string{"context", "--quiet"}
+		args := append([]string(nil), words...)
 		if database != "" {
-			args = []string{"--db", database, "context", "--quiet"}
+			args = append([]string{"--db", database}, words...)
 		}
 		return Hook{Command: binary, Args: args}, nil
 	}
@@ -196,7 +208,7 @@ func (s *System) HookFor(binary, database string, exec bool) (Hook, error) {
 			return Hook{}, failure("the database path (" + database + ") has characters that no shell a client may run the hook in takes as they are.")
 		}
 	}
-	return Hook{Command: windowsLine(word, databaseWord), Note: note}, nil
+	return Hook{Command: windowsLine(word, databaseWord, tail), Note: note}, nil
 }
 
 func toForward(path string) string { return strings.ReplaceAll(path, `\`, "/") }
@@ -212,11 +224,11 @@ func (s *System) shortName(path string) string {
 	return shortPathName(path)
 }
 
-func windowsLine(binary, database string) string {
+func windowsLine(binary, database, tail string) string {
 	if database == "" {
-		return binary + " context --quiet"
+		return binary + " " + tail
 	}
-	return binary + " --db " + database + " context --quiet"
+	return binary + " --db " + database + " " + tail
 }
 
 // troyOnPathIs reports whether `troy`, looked up on PATH as a shell would, is binary.

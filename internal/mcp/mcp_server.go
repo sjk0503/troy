@@ -187,6 +187,17 @@ func NewServer(options ServerOptions) *Server {
 		}
 		server.registry = sessions.Open(path)
 	}
+	if server.registry.Enabled() {
+		// The client process, so that a hook of the same client finds this session's labels. A
+		// server that serves another computer's client has no such process here.
+		if !server.remote {
+			host := server.usageHost
+			if host == "" {
+				host = usage.HostProcess()
+			}
+			server.registry.SetHost(host)
+		}
+	}
 	if server.openedStore != nil {
 		server.openedStore.SetHolderEnded(server.holderEnded)
 	}
