@@ -638,7 +638,7 @@ var guideCommand = Command{
 
 var connectCommand = Command{
 	Name: "connect", Synopsis: "[<client>] [--remove]",
-	Summary: "List the AI clients Troy can register with, or connect (or with --remove, disconnect) one by id. Connecting Claude Code or Codex also adds the session-start hook and the session-trail hooks to its hooks file; --remove takes them out again.",
+	Summary: "List the AI clients Troy can register with, or connect (or with --remove, disconnect) one by id. Connecting Claude Code or Codex also adds the session-start hook to its hooks file, and for Claude Code the session-trail hooks too; --remove takes them out again.",
 	Flags:   []string{"remove"},
 	Run: func(parsed Parsed, console *Console, _ Context) (int, error) {
 		system := currentClients()

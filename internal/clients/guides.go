@@ -286,8 +286,13 @@ func (s *System) guides(binary string, env map[string]string) []Guide {
 			StatusFile: codexConfig, Manual: shell(codex),
 			Hooks: &HooksPlace{
 				File: s.join(files.CodexHome, "hooks.json"), InlineFile: codexConfig,
-				Note:  "Codex runs it only after you have reviewed and trusted it: /hooks in the CLI, Review hooks in the app.",
-				Trail: true, TrailNote: "Codex runs a new or changed hook only after you review and trust it again: open /hooks in the CLI, or Review hooks in the app.",
+				Note: "Codex runs it only after you have reviewed and trusted it: /hooks in the CLI, Review hooks in the app.",
+				// No session trail for Codex. The trail finds its session by the client process
+				// (usage.HostProcess), and in Codex that does not hold: a Codex hook and the
+				// server of the same thread were not seen to share one, and one long-lived
+				// app-server process starts the servers of many threads, so a match could mark a
+				// task of another thread that is still at work. Disconnecting still takes out
+				// trail hooks an earlier connect wrote (removeHooks looks for them anyway).
 			},
 		},
 		{

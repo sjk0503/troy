@@ -14,7 +14,7 @@ import (
 )
 
 // The session trail as a hook: `troy trail --quiet` runs when a session ends (`SessionEnd`) or
-// its context is about to be compacted (`PreCompact`), in Claude Code and in Codex, and writes
+// its context is about to be compacted (`PreCompact`), in Claude Code (connect adds it there only), and writes
 // on each task the session holds in progress what it left behind (core/trail.go). No agent has
 // to call anything.
 

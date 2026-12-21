@@ -1023,8 +1023,12 @@ session trail records what such a session left behind without the agent doing an
 is compacted, and writes one line on each task the session holds in progress.
 
 **Events.** Claude Code: `SessionEnd` (every `reason`) and `PreCompact` (both `manual` and
-`auto`). Codex: `SessionEnd` and `PreCompact`, which it has under the same names. Both clients
-also have `Stop`, which runs at the end of every turn; the trail does not use it. A trail line
+`auto`). Codex has `SessionEnd` and `PreCompact` under the same names, but connecting does not
+add the trail there: the hook finds its session by the client process (below), and in Codex
+that does not hold. On one computer, Codex hooks and the servers of the same threads were not
+seen to share a client process, and one long-lived app-server process starts the servers of
+many threads, so a match could mark a task of another thread that is still at work. Both
+clients also have `Stop`, which runs at the end of every turn; the trail does not use it. A trail line
 that changes at every turn would push a new version into the record's history after almost
 every turn, and the history keeps 50 versions per record, so the claims, moves and edits it
 is there for would be pushed out by trail lines within a day. A session that is killed
@@ -1044,7 +1048,7 @@ the session-start hook, `TROY_PROJECT` first), every record in progress under on
 labels gets one line at the end of its body:
 
     Session trail: claude-code/a3f ended 2026-12-21 14:05 UTC; left changed: web/checkout/page.tsx, api/orders.go +3
-    Session trail: codex/7c1 compacted 2026-12-21 09:12 UTC; nothing left uncommitted
+    Session trail: claude-code/7c1 compacted 2026-12-21 09:12 UTC; nothing left uncommitted
 
 The event (`ended`, `compacted`), the time in UTC, and the paths `git status` lists in the
 working tree: changed tracked files, staged or not, and untracked files (an untracked folder
@@ -1080,7 +1084,7 @@ line. The cost is that the body grows, which the rules below bound.
 whose body holds that holder's trail line with files on it, says so on its IN PROGRESS line,
 as many files as fit in 60 characters and always the first, then how many are left:
 
-    #12 Offline indicator in the toolbar (codex/1dd, 3h, session ended; part of #1; paths: App/Toolbar; left changed: App/Toolbar/Badge.swift +2)
+    #12 Offline indicator in the toolbar (claude-code/1dd, 3h, session ended; part of #1; paths: App/Toolbar; left changed: App/Toolbar/Badge.swift +2)
 
 A live holder is still at work, and a clean tree leaves nothing to pick up, so neither adds
 anything. The line counts toward the budget like the rest. The overview reads the bodies of
@@ -1092,8 +1096,8 @@ creates the database, and stops at the first step that finds nothing to do, befo
 ones: the event, the database file, the registry (no database opened yet), the project, a
 task in progress under the session's labels, and only then git. Measured on Linux with a
 real repository: about 10 milliseconds for a run that writes, 5 for one that stops at the
-registry. Its time limit in the hooks file is 3 seconds: Codex allows a `SessionEnd` hook at
-most that, and Claude Code, which gives all its `SessionEnd` hooks 1.5 seconds together, raises
+registry. Its time limit in the hooks file is 3 seconds (Codex allows a `SessionEnd` hook at
+most that, should the trail go there one day), and Claude Code, which gives all its `SessionEnd` hooks 1.5 seconds together, raises
 that budget to the largest hook limit. A write waits for the database lock like any other; a
 client that stops the hook at its limit leaves no half-written change. `troy trail` without
 `--quiet` prints what it recorded, or why it recorded nothing.
@@ -1101,9 +1105,10 @@ client that stops the hook at its limit leaves no half-written change. `troy tra
 ### Connecting clients
 
 Connecting does two things for a client that has hooks (Claude Code, Codex): it registers the
-server, and it adds Troy's hooks to the client's hooks file: the session-start hook, and the
-session-trail hook in `SessionEnd` and in `PreCompact` (see The session trail).
-Disconnecting undoes both. Clients without hooks get the server only. `troy connect` lists the clients with their
+server, and it adds Troy's hooks to the client's hooks file: the session-start hook, and for
+Claude Code the session-trail hook in `SessionEnd` and in `PreCompact` (see The session
+trail). Disconnecting undoes both, and takes out trail hooks an earlier connect wrote for
+Codex too. Clients without hooks get the server only. `troy connect` lists the clients with their
 state and the line to use by hand; `troy connect <id>` connects one and `--remove` disconnects
 it. The app's Settings does the same through the same code.
 

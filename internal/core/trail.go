@@ -44,7 +44,7 @@ const TrailFiles = 12
 
 // The events a trail line records.
 const (
-	// TrailEnded: the session ended (Claude Code and Codex `SessionEnd`).
+	// TrailEnded: the session ended (the client's `SessionEnd`).
 	TrailEnded = "ended"
 	// TrailCompacted: the session's context was about to be compacted (`PreCompact`).
 	TrailCompacted = "compacted"

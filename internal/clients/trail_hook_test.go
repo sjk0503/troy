@@ -214,3 +214,36 @@ func TestTrailHookRulesKnowTheirOwnWords(t *testing.T) {
 		t.Errorf("another time limit %+v", kind)
 	}
 }
+
+// The trail goes to Claude Code only. Codex does not let a hook find its own thread's server by
+// the client process, so connecting Codex adds the session-start hook alone; disconnecting it
+// still takes out trail hooks that an earlier connect wrote.
+func TestTrailHooksAreForClaudeCodeOnly(t *testing.T) {
+	mac := &System{OS: "darwin", Home: "/Users/me"}
+	for _, guide := range mac.guides("/x/troy", map[string]string{}) {
+		if guide.Hooks == nil {
+			continue
+		}
+		if want := guide.ID == "claude-code"; guide.Hooks.Trail != want {
+			t.Errorf("%s: trail %v", guide.ID, guide.Hooks.Trail)
+		}
+	}
+
+	s := testSystem(t)
+	file := filepath.Join(t.TempDir(), "hooks.json")
+	x := testBinary("x")
+	if got := s.hookAdded(trailGuide(file), x); !strings.Contains(got, "Added the session-trail hooks") {
+		t.Fatalf("added %q", got)
+	}
+	// The same file connected later without the trail, as Codex now is.
+	client := hookGuide(file, "")
+	if got := s.hookAdded(client, x); strings.Contains(got, "session-trail") {
+		t.Errorf("connect without the trail mentioned it: %q", got)
+	}
+	if got := s.hookRemoved(client); got != " Removed the session-start hook from "+file+". Removed the session-trail hooks from "+file+"." {
+		t.Errorf("removed %q", got)
+	}
+	if text := readText(t, file); strings.Contains(text, "trail") {
+		t.Errorf("a trail hook is left: %q", text)
+	}
+}

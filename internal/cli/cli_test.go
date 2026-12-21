@@ -182,7 +182,7 @@ func TestOverviewListsEveryCommand(t *testing.T) {
 		"  backup       Write a complete copy of the database to a new file, safe while agents are working.\n" +
 		"  stats        Summarize how agents used Troy and what it cost, from the usage log on this " + computer + ".\n" +
 		"  guide        Print the section to paste into AGENTS.md or CLAUDE.md. --hook prints the session-start hook for this binary (and for the database, when --db or $TROY_DB names one): it goes into ~/.claude/settings.json for Claude Code and into ~/.codex/hooks.json for Codex.\n" +
-		"  connect      List the AI clients Troy can register with, or connect (or with --remove, disconnect) one by id. Connecting Claude Code or Codex also adds the session-start hook and the session-trail hooks to its hooks file; --remove takes them out again.\n" +
+		"  connect      List the AI clients Troy can register with, or connect (or with --remove, disconnect) one by id. Connecting Claude Code or Codex also adds the session-start hook to its hooks file, and for Claude Code the session-trail hooks too; --remove takes them out again.\n" +
 		"  demo         Add the example project to the database.\n" +
 		"  doctor       Check the database and print where everything is.\n" +
 		"  serve        Serve the database to AI clients over HTTP (remote mode), behind the owner key in $TROY_OWNER_KEY (at least 32 characters, never printed). --listen is the address, default :$PORT, else :8080. Stops on SIGTERM or Ctrl+C. See docs/REMOTE.md.\n" +

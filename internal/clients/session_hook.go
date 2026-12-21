@@ -28,8 +28,9 @@ const HookTimeout = 10
 // together unless one asks for more, and this raises that budget to three.
 const TrailHookTimeout = 3
 
-// TrailEvents are the events the session trail (`troy trail --quiet`) runs on, in both
-// Claude Code and Codex: a session ends, and its context is about to be compacted.
+// TrailEvents are the events the session trail (`troy trail --quiet`) runs on: a session
+// ends, and its context is about to be compacted. Connecting adds them for Claude Code only
+// (see the Codex guide).
 var TrailEvents = []string{"SessionEnd", "PreCompact"}
 
 // hookSpec is one hook Troy keeps in a hooks file: the event list it goes in, the words after
