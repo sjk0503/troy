@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjk0503/troy/internal/core"
 	"github.com/sjk0503/troy/internal/sessions"
@@ -16,6 +17,9 @@ import (
 // git says, and when it writes nothing.
 
 const trailHost = "4242@1000"
+
+// A cold git on a CI machine (the macOS shim) can take longer than the hook's limit allows.
+func init() { trailGitTime = 30 * time.Second }
 
 // realGit makes folder a real git repository with one commit, or skips the test without git.
 func realGit(t *testing.T, folder string) {

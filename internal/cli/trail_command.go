@@ -42,10 +42,12 @@ var trailCommand = Command{
 	},
 }
 
-// trailGitTime is how long `git status` may take. Claude Code gives all its SessionEnd hooks
-// 1.5 seconds together unless a hook asks for more, and Codex one second unless it asks
-// for up to three: the trail must be done well within that.
-var trailGitTime = 700 * time.Millisecond
+// trailGitTime is how long `git status` may take. The trail hooks have a time limit of three
+// seconds (Codex allows a SessionEnd hook no more), and everything else the hook does takes a
+// few milliseconds. On macOS `/usr/bin/git` is a shim that can take a second or more when it
+// has not run for a while, so a shorter limit would lose the trail there. A variable, so that
+// a test on a slow machine can wait longer.
+var trailGitTime = 2 * time.Second
 
 // trailOutcome is what one run did, and why when it did nothing.
 type trailOutcome struct {

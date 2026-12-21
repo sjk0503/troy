@@ -1051,7 +1051,8 @@ working tree: changed tracked files, staged or not, and untracked files (an untr
 as one entry), relative to the repository root, at most 12 and then `+N`. Paths only, never
 content, and never the conversation: the transcript the payload names is not read. Git runs
 with the same environment as for the repository rules (none of the inherited `GIT_*`
-variables, no optional locks, no stdin) and at most 0.7 seconds. In a folder that is in no
+variables, no optional locks, no stdin) and at most 2 seconds, because on macOS `/usr/bin/git`
+is a shim that can take a second or more when it has not run for a while. In a folder that is in no
 repository, or when git fails or is too slow, nothing is written.
 
 The write goes through the store's update rules as the holder's own: `updated_by` is the
