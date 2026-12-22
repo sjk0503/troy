@@ -42,19 +42,19 @@ AI 클라이언트는 각자 `troy mcp` 프로세스를 띄웁니다. 그 밖에
 
 ### 릴리스에서 설치
 
-[최신 릴리스](https://github.com/sjk0503/troy/releases/latest)에서 내 시스템에 맞는 압축 파일을 받습니다: `troy-0.4.1-darwin-arm64.tar.gz`(Apple 실리콘), `troy-0.4.1-darwin-amd64.tar.gz`(Intel Mac), `troy-0.4.1-linux-amd64.tar.gz`, `troy-0.4.1-linux-arm64.tar.gz`, `troy-0.4.1-windows-amd64.zip`, `troy-0.4.1-windows-arm64.zip`. 함께 있는 `SHA256SUMS`에 체크섬이 있습니다. 릴리스는 버전 태그를 푸시하면 GitHub Actions가 만듭니다.
+[최신 릴리스](https://github.com/sjk0503/troy/releases/latest)에서 내 시스템에 맞는 압축 파일을 받습니다: `troy-0.5.0-darwin-arm64.tar.gz`(Apple 실리콘), `troy-0.5.0-darwin-amd64.tar.gz`(Intel Mac), `troy-0.5.0-linux-amd64.tar.gz`, `troy-0.5.0-linux-arm64.tar.gz`, `troy-0.5.0-windows-amd64.zip`, `troy-0.5.0-windows-arm64.zip`. 함께 있는 `SHA256SUMS`에 체크섬이 있습니다. 릴리스는 버전 태그를 푸시하면 GitHub Actions가 만듭니다.
 
 macOS와 Linux는 압축을 풀고 안에 든 스크립트를 실행합니다. 스크립트는 옆에 있는 `troy`를 설치합니다.
 
 ```bash
-tar -xzf troy-0.4.1-linux-amd64.tar.gz
-troy-0.4.1-linux-amd64/install.sh
+tar -xzf troy-0.5.0-linux-amd64.tar.gz
+troy-0.5.0-linux-amd64/install.sh
 ```
 
 Windows는 zip을 푼 뒤 PowerShell에서 실행합니다.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File troy-0.4.1-windows-amd64\install.ps1
+powershell -ExecutionPolicy Bypass -File troy-0.5.0-windows-amd64\install.ps1
 ```
 
 스크립트만 실행하면 옆에 있는 `troy`를 쓰고, 없으면 소스 폴더의 `build/troy`나 Go로 새로 빌드한 파일을 씁니다. 그마저 없으면 내 시스템에 맞는 최신 릴리스를 내려받아 `SHA256SUMS`와 대조한 뒤 설치합니다.
@@ -93,7 +93,7 @@ powershell -ExecutionPolicy Bypass -File Scripts\install.ps1
 
 ```bash
 troy connect              # Troy가 아는 클라이언트와 설치, 연결 여부를 보여 줍니다
-troy connect claude-code  # Claude Code에 Troy를 등록하고 세션 시작 훅을 넣습니다
+troy connect claude-code  # Claude Code에 Troy를 등록하고 훅을 넣습니다
 troy connect codex        # Codex도 같습니다
 troy connect codex --remove
 ```
@@ -128,7 +128,10 @@ Connect one with: troy connect <client>
 연결하면 두 가지가 바뀝니다.
 
 1. **서버 등록.** 클라이언트에 자체 명령이 있으면 그 명령(`claude mcp add`, `codex mcp add`, `gemini mcp add`, `code --add-mcp`)으로, 없으면 설정 파일에 항목 하나를 넣어 등록합니다. 파일의 다른 내용은 바뀌지 않습니다. 새 파일과 기존 파일이 자리를 맞바꾸고(macOS와 Linux는 한 번에, Windows는 두 단계로), 그사이 클라이언트가 저장했다면 그 내용을 되돌려 놓고 알려 줍니다. 이전 파일은 옆에 `<이름>.troy-backup`으로 남습니다(그 이름을 쓸 수 없으면 어디에 남겼는지 알려 줍니다). 파일 자리 맞바꾸기를 지원하지 않는 Linux 볼륨에서는 서버 항목을 비교한 뒤 이름을 바꿔 쓰므로, 그 사이의 짧은 순간에 저장한 내용은 잃을 수 있습니다.
-2. **세션 시작 훅 추가**(Claude Code, Codex). 훅은 세션이 시작될 때 `troy context --quiet`를 실행해 에이전트의 첫 턴 전에 프로젝트 상태를 보여 줍니다. 그래서 상태를 읽을지 에이전트가 스스로 정할 필요가 없습니다. `--remove`를 붙이면 등록과 훅이 함께 빠집니다.
+2. **세션 시작 훅 추가**(Claude Code, Codex). 훅은 세션이 시작될 때 `troy context --quiet`를 실행해 에이전트의 첫 턴 전에 프로젝트 상태를 보여 줍니다. 그래서 상태를 읽을지 에이전트가 스스로 정할 필요가 없습니다.
+3. **세션 트레일 추가**(Claude Code만). 세션이 끝나거나 압축될 때 훅이 `troy trail --quiet`를 실행해, 그 세션이 아직 맡고 있는 작업마다 그 시각과 `git status`에 나온 바뀐 파일을 적어 둡니다. 다음 세션은 작업 옆에서 `session ended; left changed: cart.go`처럼 볼 수 있습니다. 파일 경로만 남기고 파일 내용과 대화는 남기지 않습니다. 강제로 종료된 세션에서는 훅이 돌지 않고, [원격 모드](docs/REMOTE.md)에서는 아직 동작하지 않습니다.
+
+`--remove`를 붙이면 등록과 훅이 함께 빠집니다. 이전 버전에서 업데이트했다면 `troy connect claude-code`를 한 번 더 실행해야 트레일이 추가됩니다.
 
 클라이언트별 파일 위치는 다음과 같습니다.
 
@@ -281,7 +284,7 @@ More: troy_context for the full state, troy_read {"ids":[…]} for bodies. Save 
 ## 명령줄
 
 ```
-troy 0.4.1: project memory for AI coding agents
+troy 0.5.0: project memory for AI coding agents
 
 usage: troy [--db <path>] <command> [options]
 
@@ -291,6 +294,7 @@ commands:
   app          Keep Troy running with its icon in the menu bar (macOS), the notification area (Windows) or the system tray (Linux). The icon's menu shows what is in progress and opens the app. --no-open starts it without opening the app, --detach starts it in the background, and --login on or off sets whether it starts when you log in.
   now          Show what is in progress and what can start, in every active project.
   context      Print the project's state: in progress, ready, blocked, decisions. In a folder without a project whose first save creates one (a git repository, or a work folder at least two levels below the home folder), print how. --quiet prints nothing when neither applies and never fails (for session-start hooks).
+  trail        Record what this session left behind on the tasks it holds in progress: that it ended or was compacted, when, and the files left changed in the working tree. Reads the client's hook payload (SessionEnd or PreCompact) from stdin. --quiet prints nothing and never fails (for hooks).
   search       Find records whose title, tags or body contain every word.
   read         Print records in full, with their links and warnings.
   projects     List projects with record counts and linked folders.
@@ -299,7 +303,7 @@ commands:
   backup       Write a complete copy of the database to a new file, safe while agents are working.
   stats        Summarize how agents used Troy and what it cost, from the usage log on this computer.
   guide        Print the section to paste into AGENTS.md or CLAUDE.md. --hook prints the session-start hook for this binary (and for the database, when --db or $TROY_DB names one): it goes into ~/.claude/settings.json for Claude Code and into ~/.codex/hooks.json for Codex.
-  connect      List the AI clients Troy can register with, or connect (or with --remove, disconnect) one by id. Connecting Claude Code or Codex also adds the session-start hook to its hooks file; --remove takes it out again.
+  connect      List the AI clients Troy can register with, or connect (or with --remove, disconnect) one by id. Connecting Claude Code or Codex also adds the session-start hook to its hooks file, and for Claude Code the session-trail hooks too; --remove takes them out again.
   demo         Add the example project to the database.
   doctor       Check the database and print where everything is.
   serve        Serve the database to AI clients over HTTP (remote mode), behind the owner key in $TROY_OWNER_KEY (at least 32 characters, never printed). --listen is the address, default :$PORT, else :8080. Stops on SIGTERM or Ctrl+C. See docs/REMOTE.md.

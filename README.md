@@ -42,19 +42,19 @@ Every AI client starts its own `troy mcp` process. Nothing else has to run. `tro
 
 ### From a release
 
-Download the archive for your system from the [latest release](https://github.com/sjk0503/troy/releases/latest): `troy-0.4.1-darwin-arm64.tar.gz` (Apple silicon), `troy-0.4.1-darwin-amd64.tar.gz` (Intel Mac), `troy-0.4.1-linux-amd64.tar.gz`, `troy-0.4.1-linux-arm64.tar.gz`, `troy-0.4.1-windows-amd64.zip` or `troy-0.4.1-windows-arm64.zip`. `SHA256SUMS` next to them lists their checksums. GitHub Actions builds the release when a version tag is pushed.
+Download the archive for your system from the [latest release](https://github.com/sjk0503/troy/releases/latest): `troy-0.5.0-darwin-arm64.tar.gz` (Apple silicon), `troy-0.5.0-darwin-amd64.tar.gz` (Intel Mac), `troy-0.5.0-linux-amd64.tar.gz`, `troy-0.5.0-linux-arm64.tar.gz`, `troy-0.5.0-windows-amd64.zip` or `troy-0.5.0-windows-arm64.zip`. `SHA256SUMS` next to them lists their checksums. GitHub Actions builds the release when a version tag is pushed.
 
 macOS and Linux: unpack the archive and run the script in it. It installs the `troy` next to it.
 
 ```bash
-tar -xzf troy-0.4.1-linux-amd64.tar.gz
-troy-0.4.1-linux-amd64/install.sh
+tar -xzf troy-0.5.0-linux-amd64.tar.gz
+troy-0.5.0-linux-amd64/install.sh
 ```
 
 Windows (PowerShell), after unpacking the zip:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File troy-0.4.1-windows-amd64\install.ps1
+powershell -ExecutionPolicy Bypass -File troy-0.5.0-windows-amd64\install.ps1
 ```
 
 Run on its own, either script takes the `troy` next to it, or in a source checkout `build/troy` or a fresh build with Go, and otherwise downloads the latest release for your system and checks it against `SHA256SUMS` before installing.
@@ -93,7 +93,7 @@ No administrator rights are needed. `PREFIX_BIN` changes the folder of the comma
 
 ```bash
 troy connect              # lists the clients Troy knows, whether they are installed and connected
-troy connect claude-code  # registers Troy with Claude Code and adds the session-start hook
+troy connect claude-code  # registers Troy with Claude Code and adds its hooks
 troy connect codex        # the same for Codex
 troy connect codex --remove
 ```
@@ -128,7 +128,10 @@ Connect one with: troy connect <client>
 Connecting does two things:
 
 1. **Registers the server.** Through the client's own command where it has one (`claude mcp add`, `codex mcp add`, `gemini mcp add`, `code --add-mcp`), otherwise by adding one entry to its settings file. Nothing else in the file changes. The new file and the old one trade places (in one step on macOS and Linux, in two on Windows). If the client saved in between, its version is put back and Troy says so. The previous version is kept next to it as `<name>.troy-backup` (when that name cannot be used, Troy says where it kept it). On a Linux volume that cannot exchange files, a server entry is compared and then renamed, and a save in the instant between the two can still be lost.
-2. **Adds the session-start hook** (Claude Code and Codex). The hook runs `troy context --quiet` when a session starts and puts the project's state in front of the agent before its first turn, so the agent does not have to decide to ask for it. `--remove` takes the registration and the hook out again.
+2. **Adds the session-start hook** (Claude Code and Codex). The hook runs `troy context --quiet` when a session starts and puts the project's state in front of the agent before its first turn, so the agent does not have to decide to ask for it.
+3. **Adds the session trail** (Claude Code only). When a session ends or is compacted, a hook runs `troy trail --quiet` and notes on each task the session still holds when that happened and which files `git status` lists as changed. The next session sees it next to the task: `session ended; left changed: cart.go`. Only file paths are kept, never their content or the conversation. A session that is killed outright runs no hook, and the trail does not work in [remote mode](docs/REMOTE.md) yet.
+
+`--remove` takes the registration and the hooks out again. After updating from an earlier version, run `troy connect claude-code` once more to add the trail.
 
 Where each client keeps its files:
 
@@ -281,7 +284,7 @@ The app needs a browser from 2023 or later: Chrome or Edge 111, Firefox 113, Saf
 ## Command line
 
 ```
-troy 0.4.1: project memory for AI coding agents
+troy 0.5.0: project memory for AI coding agents
 
 usage: troy [--db <path>] <command> [options]
 
@@ -291,6 +294,7 @@ commands:
   app          Keep Troy running with its icon in the menu bar (macOS), the notification area (Windows) or the system tray (Linux). The icon's menu shows what is in progress and opens the app. --no-open starts it without opening the app, --detach starts it in the background, and --login on or off sets whether it starts when you log in.
   now          Show what is in progress and what can start, in every active project.
   context      Print the project's state: in progress, ready, blocked, decisions. In a folder without a project whose first save creates one (a git repository, or a work folder at least two levels below the home folder), print how. --quiet prints nothing when neither applies and never fails (for session-start hooks).
+  trail        Record what this session left behind on the tasks it holds in progress: that it ended or was compacted, when, and the files left changed in the working tree. Reads the client's hook payload (SessionEnd or PreCompact) from stdin. --quiet prints nothing and never fails (for hooks).
   search       Find records whose title, tags or body contain every word.
   read         Print records in full, with their links and warnings.
   projects     List projects with record counts and linked folders.
@@ -299,7 +303,7 @@ commands:
   backup       Write a complete copy of the database to a new file, safe while agents are working.
   stats        Summarize how agents used Troy and what it cost, from the usage log on this computer.
   guide        Print the section to paste into AGENTS.md or CLAUDE.md. --hook prints the session-start hook for this binary (and for the database, when --db or $TROY_DB names one): it goes into ~/.claude/settings.json for Claude Code and into ~/.codex/hooks.json for Codex.
-  connect      List the AI clients Troy can register with, or connect (or with --remove, disconnect) one by id. Connecting Claude Code or Codex also adds the session-start hook to its hooks file; --remove takes it out again.
+  connect      List the AI clients Troy can register with, or connect (or with --remove, disconnect) one by id. Connecting Claude Code or Codex also adds the session-start hook to its hooks file, and for Claude Code the session-trail hooks too; --remove takes them out again.
   demo         Add the example project to the database.
   doctor       Check the database and print where everything is.
   serve        Serve the database to AI clients over HTTP (remote mode), behind the owner key in $TROY_OWNER_KEY (at least 32 characters, never printed). --listen is the address, default :$PORT, else :8080. Stops on SIGTERM or Ctrl+C. See docs/REMOTE.md.
