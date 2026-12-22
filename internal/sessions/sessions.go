@@ -71,6 +71,8 @@ var errBusy = errors.New("lock is held")
 type Registry struct {
 	// dir is the folder; empty when the registry knows nothing.
 	dir string
+	// host is written into the files this process registers (SetHost).
+	host string
 }
 
 // Open is the registry that belongs to the database at databasePath: the folder "sessions"
@@ -113,6 +115,50 @@ type Info struct {
 	PID   int    `json:"pid"`
 	// StartedAt: milliseconds since 1970.
 	StartedAt int64 `json:"startedAt"`
+	// Host is the client process that started the server, as the usage log writes it
+	// ("pid@start", see usage.HostProcess); empty when it is not known. A hook the same client
+	// runs finds its own session's labels by it (LabelsOfHost). Files written before the
+	// session trail have none.
+	Host string `json:"host,omitempty"`
+}
+
+// SetHost sets the client process written into the files this registry registers from now on.
+func (r *Registry) SetHost(host string) {
+	if r != nil {
+		r.host = host
+	}
+}
+
+// LabelsOfHost is every label whose file, live or ended, names host as the client process
+// that started it, in the order of the file names. The session trail (`troy trail`) runs as a
+// hook of the client, which knows nothing of Troy's labels: the client process is what the
+// hook and the client's server have in common. Empty for an empty host.
+func (r *Registry) LabelsOfHost(host string) []string {
+	if !r.Enabled() || host == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(r.dir)
+	if err != nil {
+		return nil
+	}
+	var labels []string
+	seen := map[string]bool{}
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() || !isSessionFile(entry.Name()) {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(r.dir, entry.Name()))
+		if err != nil {
+			continue
+		}
+		var info Info
+		if json.Unmarshal(data, &info) != nil || info.Host != host || info.Label == "" || seen[info.Label] {
+			continue
+		}
+		seen[info.Label] = true
+		labels = append(labels, info.Label)
+	}
+	return labels
 }
 
 // Session is one registration. Close it when the process ends cleanly; when the process ends
@@ -218,7 +264,7 @@ func (r *Registry) Join(label string) (*Session, error) {
 // Every other failure gives a session that is not registered and no error.
 func (r *Registry) hold(label, path string, retry time.Duration) (*Session, error) {
 	unregistered := &Session{label: label}
-	data, err := json.Marshal(Info{Label: label, PID: os.Getpid(), StartedAt: time.Now().UnixMilli()})
+	data, err := json.Marshal(Info{Label: label, PID: os.Getpid(), StartedAt: time.Now().UnixMilli(), Host: r.host})
 	if err != nil {
 		return unregistered, nil
 	}

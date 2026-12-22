@@ -488,6 +488,8 @@ type ProjectOverview struct {
 	Recent []RecordSummary
 	// For every record listed above: the ids it is `part_of`.
 	Parents map[int64][]int64
+	// For records in Doing: the trail line their holder left (see trail.go), when there is one.
+	Trails map[int64]Trail
 }
 
 // GraphSnapshot is the records and links to draw.

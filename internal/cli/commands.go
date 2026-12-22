@@ -23,7 +23,7 @@ import (
 // added here.
 func Commands() []Command {
 	return []Command{
-		mcpCommand, uiCommand, appCommand, nowCommand, contextCommand, searchCommand, readCommand, projectsCommand, newProjectCommand,
+		mcpCommand, uiCommand, appCommand, nowCommand, contextCommand, trailCommand, searchCommand, readCommand, projectsCommand, newProjectCommand,
 		exportCommand, backupCommand, statsCommand, guideCommand, connectCommand, demoCommand,
 		doctorCommand, serveCommand, versionCommand, remoteCommand,
 	}
@@ -198,6 +198,11 @@ type hookPayload struct {
 	// WholeSeconds: the number came without a fraction, so it may have been cut to whole
 	// seconds and the time away may be up to a second longer.
 	WholeSeconds bool
+	// Event is `hook_event_name`: "SessionStart", "SessionEnd", "PreCompact" and so on.
+	Event string
+	// Folder is `cwd`, the session's working folder, as the client says it. The
+	// session-start hook does not use it; the trail does (see trailRun).
+	Folder string
 }
 
 // The hook takes the last response to have been a little earlier than the payload says.
@@ -307,6 +312,12 @@ func payloadFrom(value mcp.JSON) hookPayload {
 	var payload hookPayload
 	if source, ok := value.Member("source"); ok {
 		payload.Source, _ = source.StringValue()
+	}
+	if event, ok := value.Member("hook_event_name"); ok {
+		payload.Event, _ = event.StringValue()
+	}
+	if folder, ok := value.Member("cwd"); ok {
+		payload.Folder, _ = folder.StringValue()
 	}
 	if seconds, ok := value.Member("seconds_since_last_response"); ok {
 		if number, ok := seconds.IntValue(); ok {
@@ -627,7 +638,7 @@ var guideCommand = Command{
 
 var connectCommand = Command{
 	Name: "connect", Synopsis: "[<client>] [--remove]",
-	Summary: "List the AI clients Troy can register with, or connect (or with --remove, disconnect) one by id. Connecting Claude Code or Codex also adds the session-start hook to its hooks file; --remove takes it out again.",
+	Summary: "List the AI clients Troy can register with, or connect (or with --remove, disconnect) one by id. Connecting Claude Code or Codex also adds the session-start hook to its hooks file, and for Claude Code the session-trail hooks too; --remove takes them out again.",
 	Flags:   []string{"remove"},
 	Run: func(parsed Parsed, console *Console, _ Context) (int, error) {
 		system := currentClients()

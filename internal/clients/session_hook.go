@@ -23,6 +23,38 @@ import (
 // hook that hangs.
 const HookTimeout = 10
 
+// TrailHookTimeout is the time limit of the session-trail hooks in seconds. Codex allows a
+// SessionEnd hook at most three; Claude Code gives all its SessionEnd hooks 1.5 seconds
+// together unless one asks for more, and this raises that budget to three.
+const TrailHookTimeout = 3
+
+// TrailEvents are the events the session trail (`troy trail --quiet`) runs on: a session
+// ends, and its context is about to be compacted. Connecting adds them for Claude Code only
+// (see the Codex guide).
+var TrailEvents = []string{"SessionEnd", "PreCompact"}
+
+// hookSpec is one hook Troy keeps in a hooks file: the event list it goes in, the words after
+// the binary, and its time limit.
+type hookSpec struct {
+	event   string
+	words   []string
+	timeout int
+}
+
+// startSpec is the session-start hook, `troy context --quiet`.
+var startSpec = hookSpec{event: "SessionStart", words: []string{"context", "--quiet"}, timeout: HookTimeout}
+
+// trailSpec is the session-trail hook for one of TrailEvents, `troy trail --quiet`.
+func trailSpec(event string) hookSpec {
+	return hookSpec{event: event, words: []string{"trail", "--quiet"}, timeout: TrailHookTimeout}
+}
+
+// dress is hook as this spec writes it: in its event's list, with its time limit.
+func (spec hookSpec) dress(hook Hook) Hook {
+	hook.Event, hook.Timeout = spec.event, spec.timeout
+	return hook
+}
+
 // Hook is the session-start hook Troy writes. In the string form (Args nil) Command is one
 // command line that the client runs through a shell. In the exec form (Args not nil, Claude Code
 // on Windows only) Command is the executable and Args its arguments, run with no shell.
@@ -32,6 +64,24 @@ type Hook struct {
 	// Note is a sentence for the person about the form chosen, or empty. On Windows a path in
 	// double quotes runs in Git Bash and cmd only, and the note says so.
 	Note string
+	// Event is the list the hook goes in; empty is "SessionStart".
+	Event string
+	// Timeout is its time limit in seconds; 0 is HookTimeout.
+	Timeout int
+}
+
+func (h Hook) event() string {
+	if h.Event == "" {
+		return startSpec.event
+	}
+	return h.Event
+}
+
+func (h Hook) timeout() int {
+	if h.Timeout == 0 {
+		return HookTimeout
+	}
+	return h.Timeout
 }
 
 // IsExec reports whether the hook is in the exec form.
@@ -45,14 +95,14 @@ func (h Hook) Group() string {
 			args[i] = jsonString(arg)
 		}
 		return "{ \"hooks\": [ { \"type\": \"command\", \"command\": " + jsonString(h.Command) +
-			", \"args\": [" + strings.Join(args, ", ") + "], \"timeout\": " + itoa(HookTimeout) + " } ] }"
+			", \"args\": [" + strings.Join(args, ", ") + "], \"timeout\": " + itoa(h.timeout()) + " } ] }"
 	}
-	return hookGroup(h.Command)
+	return hookGroupWith(h.Command, h.timeout())
 }
 
 // Document is a hooks file that holds nothing else.
 func (h Hook) Document() string {
-	return "{\n  \"hooks\": {\n    \"SessionStart\": [\n      " + h.Group() + "\n    ]\n  }\n}"
+	return "{\n  \"hooks\": {\n    " + jsonString(h.event()) + ": [\n      " + h.Group() + "\n    ]\n  }\n}"
 }
 
 // describe is the hook as one line, for messages.
@@ -76,8 +126,10 @@ func (h Hook) equal(other Hook) bool {
 }
 
 // hookGroup is one group holding a string-form hook, as JSON on one line.
-func hookGroup(command string) string {
-	return "{ \"hooks\": [ { \"type\": \"command\", \"command\": " + jsonString(command) + ", \"timeout\": " + itoa(HookTimeout) + " } ] }"
+func hookGroup(command string) string { return hookGroupWith(command, HookTimeout) }
+
+func hookGroupWith(command string, timeout int) string {
+	return "{ \"hooks\": [ { \"type\": \"command\", \"command\": " + jsonString(command) + ", \"timeout\": " + itoa(timeout) + " } ] }"
 }
 
 // HookDocument is a hooks file that holds nothing but the string-form hook running command.
@@ -152,9 +204,23 @@ func hookWords(command string) []string {
 // (for Claude Code) the exec form.
 type hookRules struct {
 	windows bool
+	// spec is the hook these rules are about; the zero value is the session-start hook.
+	spec hookSpec
 }
 
-// runsTroy reports whether a command runs some `troy` binary with `context --quiet`, however
+// of is the hook these rules are about.
+func (r hookRules) of() hookSpec {
+	if r.spec.event == "" {
+		return startSpec
+	}
+	return r.spec
+}
+
+// forSpec is these rules for another hook.
+func (r hookRules) forSpec(spec hookSpec) hookRules { return hookRules{windows: r.windows, spec: spec} }
+
+// runsTroy reports whether a command runs some `troy` binary with the hook's words
+// (`context --quiet`, `trail --quiet`), however
 // it is wrapped: behind `exec` or `env NAME=value`, inside `sh -c '...'`, after `&&`. Broad on
 // purpose. A hook taken for the person's own is only ever left alone, while one that is missed
 // gets a second, unconditional hook next to it.
@@ -163,20 +229,33 @@ func (r hookRules) runsTroy(command string) bool {
 		return unicode.IsSpace(c) || strings.ContainsRune("'\"`;&|()<>", c)
 	})
 	for index, piece := range pieces {
-		if r.isTroy(piece) && hasContextQuiet(pieces[index+1:]) {
+		if r.isTroy(piece) && hasWords(pieces[index+1:], r.of().words) {
 			return true
 		}
 	}
 	return false
 }
 
-func hasContextQuiet(words []string) bool {
-	for i := 0; i+1 < len(words); i++ {
-		if words[i] == "context" && words[i+1] == "--quiet" {
+// hasWords reports whether wanted stands in words, one after the other.
+func hasWords(words, wanted []string) bool {
+	for i := 0; i+len(wanted) <= len(words); i++ {
+		if slicesEqual(words[i:i+len(wanted)], wanted) {
 			return true
 		}
 	}
 	return false
+}
+
+func slicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // isTroy reports whether a path names a `troy` binary: the file is called `troy`, or `troy-1.2`
@@ -276,13 +355,13 @@ func (r hookRules) kind(group any) hookKind {
 	if !ok {
 		return custom
 	}
-	if limit, ok := numberValue(hook["timeout"]); !ok || limit != float64(HookTimeout) {
+	if limit, ok := numberValue(hook["timeout"]); !ok || limit != float64(r.of().timeout) {
 		return custom
 	}
 	// Troy only ever writes the binary's full path. A path that depends on the folder the
 	// session starts in (`./tools/troy`) picks a binary per project, which is a choice.
 	parts := hookWords(command)
-	if len(parts) != 3 || !r.isTroy(parts[0]) || !r.writtenByTroy(command, parts[0]) {
+	if len(parts) != 1+len(r.of().words) || !r.isTroy(parts[0]) || !r.writtenByTroy(command, parts[0]) {
 		return custom
 	}
 	return hookKind{tag: kindStandard, hook: Hook{Command: command}}
@@ -290,31 +369,32 @@ func (r hookRules) kind(group any) hookKind {
 
 // writtenByTroy reports whether command is exactly the string form Troy writes for binary.
 func (r hookRules) writtenByTroy(command, binary string) bool {
+	tail := " " + strings.Join(r.of().words, " ")
 	if !r.windows {
-		return strings.HasPrefix(binary, "/") && command == quotePOSIX(binary)+" context --quiet"
+		return strings.HasPrefix(binary, "/") && command == quotePOSIX(binary)+tail
 	}
 	if binary == "troy" {
-		return command == "troy context --quiet"
+		return command == "troy"+tail
 	}
 	if !isWindowsAbsolute(binary) || strings.Contains(binary, `\`) {
 		return false
 	}
 	if windowsBare(binary) {
-		return command == binary+" context --quiet"
+		return command == binary+tail
 	}
-	return command == `"`+binary+`" context --quiet`
+	return command == `"`+binary+`"`+tail
 }
 
 // execRunsTroy is runsTroy for an exec-form hook: the executable is some `troy` and the
-// arguments hold `context --quiet`.
+// arguments hold the hook's words.
 func (r hookRules) execRunsTroy(command string, args any) bool {
 	list, ok := stringList(args)
-	return ok && r.isTroy(command) && hasContextQuiet(list)
+	return ok && r.isTroy(command) && hasWords(list, r.of().words)
 }
 
 // execKind tells an exec-form hook (one with `args`) apart, on Windows only. Troy's own has the
 // keys type, command, args and timeout and nothing else, the full path of a troy binary, and
-// the arguments `context --quiet` and nothing else. With `--db` it is the person's own, as the
+// the arguments the hook's words (`context --quiet`) and nothing else. With `--db` it is the person's own, as the
 // string form with `--db` is: connecting never writes a database into the hook.
 func (r hookRules) execKind(hook map[string]any) (hookKind, bool) {
 	if _, has := hook["args"]; !has {
@@ -327,7 +407,7 @@ func (r hookRules) execKind(hook map[string]any) (hookKind, bool) {
 	if kind, _ := hook["type"].(string); kind != "command" {
 		return custom, true
 	}
-	if limit, ok := numberValue(hook["timeout"]); !ok || limit != float64(HookTimeout) {
+	if limit, ok := numberValue(hook["timeout"]); !ok || limit != float64(r.of().timeout) {
 		return custom, true
 	}
 	command, _ := hook["command"].(string)
@@ -335,7 +415,7 @@ func (r hookRules) execKind(hook map[string]any) (hookKind, bool) {
 	if !ok || !isWindowsAbsolute(command) || !r.isTroy(command) {
 		return custom, true
 	}
-	if len(args) != 2 || args[0] != "context" || args[1] != "--quiet" {
+	if !slicesEqual(args, r.of().words) {
 		return custom, true
 	}
 	return hookKind{tag: kindStandard, hook: Hook{Command: command, Args: args}}, true
@@ -368,9 +448,9 @@ func stringList(value any) ([]string, bool) {
 
 // Reading the file
 
-// hookStructure is the file as a table, and the groups of `hooks.SessionStart` (nil when
-// there is no such list).
-func hookStructure(text, shown string) (map[string]any, []any, bool, error) {
+// hookStructure is the file as a table, and the groups of `hooks.<event>` (nil when there is
+// no such list).
+func hookStructure(text, shown, event string) (map[string]any, []any, bool, error) {
 	root, ok := parseObject([]byte(text))
 	if !ok {
 		return nil, nil, false, failure(shown + " is not plain JSON, so Troy will not edit it.")
@@ -383,13 +463,13 @@ func hookStructure(text, shown string) (map[string]any, []any, bool, error) {
 	if !ok {
 		return nil, nil, false, failure("\"hooks\" in " + shown + " is not a table of events, so Troy will not edit it.")
 	}
-	start, has := table["SessionStart"]
+	start, has := table[event]
 	if !has {
 		return root, nil, false, nil
 	}
 	groups, ok := start.([]any)
 	if !ok {
-		return nil, nil, false, failure("\"hooks.SessionStart\" in " + shown + " is not a list, so Troy will not edit it.")
+		return nil, nil, false, failure("\"hooks." + event + "\" in " + shown + " is not a list, so Troy will not edit it.")
 	}
 	return root, groups, true, nil
 }
@@ -405,10 +485,10 @@ type hookPlaces struct {
 	hasHooks bool
 }
 
-// places is where `hooks` and `hooks.SessionStart` are in the text. False when the text cannot
+// places is where `hooks` and `hooks.<event>` are in the text. False when the text cannot
 // be read that way, which includes a key written twice anywhere in it: parsers do not agree on
 // which one counts, so the client could read another hook than the one edited here.
-func places(layout jsonLayout) (hookPlaces, bool) {
+func places(layout jsonLayout, event string) (hookPlaces, bool) {
 	if layout.repeatsAKey() {
 		return hookPlaces{}, false
 	}
@@ -424,7 +504,7 @@ func places(layout jsonLayout) (hookPlaces, bool) {
 	if !ok {
 		return hookPlaces{}, false
 	}
-	listRange, ok := hooks.value("SessionStart")
+	listRange, ok := hooks.value(event)
 	if !ok {
 		return hookPlaces{top: top, hooks: &hooks}, true
 	}
@@ -435,7 +515,7 @@ func places(layout jsonLayout) (hookPlaces, bool) {
 	return hookPlaces{top: top, hooks: &hooks, list: &list}, true
 }
 
-func withGroups(root map[string]any, groups []any) map[string]any {
+func withGroups(root map[string]any, event string, groups []any) map[string]any {
 	copied := make(map[string]any, len(root)+1)
 	for key, value := range root {
 		copied[key] = value
@@ -446,7 +526,7 @@ func withGroups(root map[string]any, groups []any) map[string]any {
 			hooks[key] = value
 		}
 	}
-	hooks["SessionStart"] = groups
+	hooks[event] = groups
 	copied["hooks"] = hooks
 	return copied
 }
@@ -489,15 +569,17 @@ func isBlank(text string) bool { return strings.TrimFunc(text, unicode.IsSpace) 
 // runs what hook would run; a hook that does is left as it is, because a changed command has
 // to be trusted again in Codex.
 func (r hookRules) adding(hook Hook, text *string, shown string, same func(Hook) bool) (addedResult, error) {
+	event := r.of().event
+	hook = r.of().dress(hook)
 	if text == nil || isBlank(*text) {
 		return addedResult{tag: addedNew, text: hook.Document() + "\n"}, nil
 	}
-	root, groups, _, err := hookStructure(*text, shown)
+	root, groups, _, err := hookStructure(*text, shown, event)
 	if err != nil {
 		return addedResult{}, err
 	}
 	layout := newJSONLayout(*text)
-	place, ok := places(layout)
+	place, ok := places(layout, event)
 	if !ok {
 		return addedResult{}, unreadable(shown)
 	}
@@ -560,7 +642,7 @@ func (r hookRules) adding(hook Hook, text *string, shown string, same func(Hook)
 		}
 		changed := append([]any(nil), groups...)
 		changed[position] = meant
-		if err := checkSays(updated, withGroups(root, changed), shown); err != nil {
+		if err := checkSays(updated, withGroups(root, event, changed), shown); err != nil {
 			return addedResult{}, err
 		}
 		return addedResult{tag: addedUpdated, text: updated, was: kind.hook.describe()}, nil
@@ -577,12 +659,12 @@ func (r hookRules) adding(hook Hook, text *string, shown string, same func(Hook)
 	case place.list != nil:
 		updated = layout.appendingElement(entry, *place.list)
 	case place.hooks != nil:
-		updated = layout.appendingMember("SessionStart", "[ "+entry+" ]", *place.hooks)
+		updated = layout.appendingMember(event, "[ "+entry+" ]", *place.hooks)
 	default:
-		updated = layout.appendingMember("hooks", "{ \"SessionStart\": [ "+entry+" ] }", place.top)
+		updated = layout.appendingMember("hooks", "{ "+jsonString(event)+": [ "+entry+" ] }", place.top)
 	}
 	added, _ := parseJSON([]byte(entry))
-	if err := checkSays(updated, withGroups(root, append(append([]any(nil), groups...), added)), shown); err != nil {
+	if err := checkSays(updated, withGroups(root, event, append(append([]any(nil), groups...), added)), shown); err != nil {
 		return addedResult{}, err
 	}
 	return addedResult{tag: addedNew, text: updated}, nil
@@ -599,11 +681,12 @@ type removedResult struct {
 
 // removing is the file's text without the groups Troy wrote.
 func (r hookRules) removing(text, shown string) (removedResult, error) {
-	root, groups, hasList, err := hookStructure(text, shown)
+	event := r.of().event
+	root, groups, hasList, err := hookStructure(text, shown, event)
 	if err != nil {
 		return removedResult{}, err
 	}
-	if _, ok := places(newJSONLayout(text)); !ok {
+	if _, ok := places(newJSONLayout(text), event); !ok {
 		return removedResult{}, unreadable(shown)
 	}
 	if !hasList {
@@ -627,7 +710,7 @@ func (r hookRules) removing(text, shown string) (removedResult, error) {
 	for i := len(positions) - 1; i >= 0; i-- {
 		position := positions[i]
 		layout := newJSONLayout(current)
-		place, ok := places(layout)
+		place, ok := places(layout, event)
 		if !ok || place.list == nil || position >= len(place.list.elements) {
 			return removedResult{}, unreadable(shown)
 		}
@@ -645,16 +728,16 @@ func (r hookRules) removing(text, shown string) (removedResult, error) {
 	if kept == nil {
 		kept = []any{}
 	}
-	if err := checkSays(current, withGroups(root, kept), shown); err != nil {
+	if err := checkSays(current, withGroups(root, event, kept), shown); err != nil {
 		return removedResult{}, err
 	}
 	return removedResult{removed: true, text: current, count: len(positions), customLeft: customLeft}, nil
 }
 
-// isPresent reports whether the file has a hook that runs Troy's `context --quiet`. The second
-// result is false when the file cannot be read as expected.
+// isPresent reports whether the file has a hook that runs Troy's command for this hook
+// (`context --quiet`). The second result is false when the file cannot be read as expected.
 func (r hookRules) isPresent(text string) (bool, bool) {
-	_, groups, _, err := hookStructure(text, "")
+	_, groups, _, err := hookStructure(text, "", r.of().event)
 	if err != nil {
 		return false, false
 	}

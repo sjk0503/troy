@@ -173,6 +173,7 @@ func TestOverviewListsEveryCommand(t *testing.T) {
 		"  app          Keep Troy running with its icon in the menu bar (macOS), the notification area (Windows) or the system tray (Linux). The icon's menu shows what is in progress and opens the app. --no-open starts it without opening the app, --detach starts it in the background, and --login on or off sets whether it starts when you log in.\n" +
 		"  now          Show what is in progress and what can start, in every active project.\n" +
 		"  context      Print the project's state: in progress, ready, blocked, decisions. In a folder without a project whose first save creates one (a git repository, or a work folder at least two levels below the home folder), print how. --quiet prints nothing when neither applies and never fails (for session-start hooks).\n" +
+		"  trail        " + trailCommand.Summary + "\n" +
 		"  search       Find records whose title, tags or body contain every word.\n" +
 		"  read         Print records in full, with their links and warnings.\n" +
 		"  projects     List projects with record counts and linked folders.\n" +
@@ -181,7 +182,7 @@ func TestOverviewListsEveryCommand(t *testing.T) {
 		"  backup       Write a complete copy of the database to a new file, safe while agents are working.\n" +
 		"  stats        Summarize how agents used Troy and what it cost, from the usage log on this " + computer + ".\n" +
 		"  guide        Print the section to paste into AGENTS.md or CLAUDE.md. --hook prints the session-start hook for this binary (and for the database, when --db or $TROY_DB names one): it goes into ~/.claude/settings.json for Claude Code and into ~/.codex/hooks.json for Codex.\n" +
-		"  connect      List the AI clients Troy can register with, or connect (or with --remove, disconnect) one by id. Connecting Claude Code or Codex also adds the session-start hook to its hooks file; --remove takes it out again.\n" +
+		"  connect      List the AI clients Troy can register with, or connect (or with --remove, disconnect) one by id. Connecting Claude Code or Codex also adds the session-start hook to its hooks file, and for Claude Code the session-trail hooks too; --remove takes them out again.\n" +
 		"  demo         Add the example project to the database.\n" +
 		"  doctor       Check the database and print where everything is.\n" +
 		"  serve        Serve the database to AI clients over HTTP (remote mode), behind the owner key in $TROY_OWNER_KEY (at least 32 characters, never printed). --listen is the address, default :$PORT, else :8080. Stops on SIGTERM or Ctrl+C. See docs/REMOTE.md.\n" +

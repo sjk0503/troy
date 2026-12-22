@@ -185,9 +185,13 @@ outer:
 			return ProjectOverview{}, err
 		}
 	}
+	trails, err := heldTrails(db, doing)
+	if err != nil {
+		return ProjectOverview{}, err
+	}
 	return ProjectOverview{
 		Project: project, Stats: stats, KindCounts: kindCounts, Doing: doing, Ready: ready, Blocked: blocked,
-		Collisions: collisions, Decisions: decisions, Recent: recent, Parents: parents,
+		Collisions: collisions, Decisions: decisions, Recent: recent, Parents: parents, Trails: trails,
 	}, nil
 }
 

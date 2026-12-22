@@ -53,6 +53,11 @@ type HooksPlace struct {
 	// Exec allows the exec form (`command` plus `args`, no shell) where the string form would
 	// need quoting. Claude Code on Windows only.
 	Exec bool
+	// Trail: connecting also adds the session-trail hooks (`troy trail --quiet` on each of
+	// TrailEvents), in the same write as the session-start hook.
+	Trail bool
+	// TrailNote is what the client does with the trail hooks once they are in the file.
+	TrailNote string
 }
 
 // Guide is how one AI client is told about the Troy MCP server.
@@ -270,7 +275,10 @@ func (s *System) guides(binary string, env map[string]string) []Guide {
 			RemoveArgv: []string{"claude", "mcp", "remove", ServerName, "--scope", "user"},
 			StatusFile: files.ClaudeState, StatusKey: "mcpServers", Manual: shell(claudeCode),
 			FollowUp: ClaudeCodeFollowUp,
-			Hooks:    &HooksPlace{File: files.ClaudeSettings, Note: "Claude Code runs it when a session starts.", Exec: s.OS == "windows"},
+			Hooks: &HooksPlace{
+				File: files.ClaudeSettings, Note: "Claude Code runs it when a session starts.", Exec: s.OS == "windows",
+				Trail: true, TrailNote: "Claude Code runs them when a session ends and before it compacts the conversation.",
+			},
 		},
 		{
 			ID: "codex", Name: "Codex", Method: Method{Kind: ByCommand, Argv: codex},
@@ -279,6 +287,12 @@ func (s *System) guides(binary string, env map[string]string) []Guide {
 			Hooks: &HooksPlace{
 				File: s.join(files.CodexHome, "hooks.json"), InlineFile: codexConfig,
 				Note: "Codex runs it only after you have reviewed and trusted it: /hooks in the CLI, Review hooks in the app.",
+				// No session trail for Codex. The trail finds its session by the client process
+				// (usage.HostProcess), and in Codex that does not hold: a Codex hook and the
+				// server of the same thread were not seen to share one, and one long-lived
+				// app-server process starts the servers of many threads, so a match could mark a
+				// task of another thread that is still at work. Disconnecting still takes out
+				// trail hooks an earlier connect wrote (removeHooks looks for them anyway).
 			},
 		},
 		{
@@ -331,6 +345,6 @@ func (s *System) settled(guide Guide, process map[string]string, shell func() ma
 	status, hooks, inline, _ := files(shell())
 	settled := guide
 	settled.StatusFile = status
-	settled.Hooks = &HooksPlace{File: hooks, InlineFile: inline, Note: place.Note, Exec: place.Exec}
+	settled.Hooks = &HooksPlace{File: hooks, InlineFile: inline, Note: place.Note, Exec: place.Exec, Trail: place.Trail, TrailNote: place.TrailNote}
 	return settled
 }

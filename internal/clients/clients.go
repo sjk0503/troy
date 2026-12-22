@@ -231,11 +231,18 @@ func (s *System) Disconnect(guide Guide) (string, error) {
 			if connected, known := s.IsConnected(guide); connected || !known {
 				return "", err
 			}
-			removed, _, note, hookErr := s.removeHook(*place)
-			if hookErr != nil || !removed {
+			removed, hookErr := s.removeHooks(*place)
+			if hookErr != nil || (!removed.start && removed.trail == 0) {
 				return "", err
 			}
-			return withNote(guide.Name+": the server \""+ServerName+"\" was not registered. Removed the session-start hook from "+place.File+".", note), nil
+			what := "the session-start hook"
+			switch {
+			case removed.start && removed.trail > 0:
+				what = "the session-start and session-trail hooks"
+			case !removed.start:
+				what = "the session-trail hooks"
+			}
+			return withNote(guide.Name+": the server \""+ServerName+"\" was not registered. Removed "+what+" from "+place.File+".", removed.note), nil
 		}
 		return guide.Name + ": removed the server \"" + ServerName + "\"." + s.hookRemoved(guide), nil
 	}
@@ -301,52 +308,115 @@ func (s *System) AddHook(place HooksPlace, binary string) (HookChange, Hook, err
 
 // AddHookNoted is AddHook that also returns a sentence for the reply when the hooks file was
 // rewritten but what it held before could not be given the backup name `<name>.troy-backup`:
-// the sentence names the file that holds it. It is empty otherwise.
+// the sentence names the file that holds it. It is empty otherwise. Where the place takes the
+// session trail (HooksPlace.Trail), its hooks are added in the same write; addHooks says how
+// that went.
 func (s *System) AddHookNoted(place HooksPlace, binary string) (HookChange, Hook, string, error) {
+	added, err := s.addHooks(place, binary)
+	return added.start, added.hook, added.note, err
+}
+
+// hooksAdded is what adding the hooks did.
+type hooksAdded struct {
+	start HookChange
+	hook  Hook
+	// trail is what was done about the trail hook of each of TrailEvents, in that order. Empty
+	// when the place takes no trail, or when trailErr says why they were not added.
+	trail    []HookChange
+	trailErr error
+	note     string
+}
+
+// addHooks adds the session-start hook and, where the place takes it, the session-trail hooks
+// (one group in each of TrailEvents), all in one write. The start hook decides: when it cannot
+// be added nothing is written. The trail hooks are added all together or not at all, and a
+// trail hook that cannot be added does not keep the start hook out.
+func (s *System) addHooks(place HooksPlace, binary string) (hooksAdded, error) {
 	if place.InlineFile != "" {
 		inline, err := s.place(place.InlineFile)
 		if err != nil {
-			return 0, Hook{}, "", err
+			return hooksAdded{}, err
 		}
 		if settings, err := os.ReadFile(inline); err == nil && declaresHooksInline(string(settings)) {
-			return 0, Hook{}, "", failure(place.InlineFile + " declares hooks itself, and a second place for them makes the client warn at every start. Add Troy's hook there by hand: `troy guide --hook` prints the command.")
+			return hooksAdded{}, failure(place.InlineFile + " declares hooks itself, and a second place for them makes the client warn at every start. Add Troy's hook there by hand: `troy guide --hook` prints the command.")
 		}
 	}
 	// A hook runs in whatever folder a session starts in, so only a full path names one binary.
 	if !isAbsoluteOn(s.OS, binary) {
-		return 0, Hook{}, "", failure("the troy binary's full path is not known (got \"" + binary + "\"), and a hook needs it.")
+		return hooksAdded{}, failure("the troy binary's full path is not known (got \"" + binary + "\"), and a hook needs it.")
 	}
 	hook, err := s.HookFor(binary, "", place.Exec)
 	if err != nil {
-		return 0, Hook{}, "", err
+		return hooksAdded{}, err
 	}
 	file, before, text, err := s.hooksFile(place)
 	if err != nil {
-		return 0, Hook{}, "", err
+		return hooksAdded{}, err
 	}
-	result, err := s.rules().adding(hook, text, place.File, s.sameHook(binary, hook))
+	rules := s.rules()
+	result, err := rules.adding(hook, text, place.File, s.sameHook(binary, hook))
 	if err != nil {
-		return 0, Hook{}, "", err
+		return hooksAdded{}, err
 	}
-	var change HookChange
+	added := hooksAdded{hook: hook}
+	current := text
 	switch result.tag {
 	case addedPresent:
-		return HookAlreadyThere, hook, "", nil
+		added.start = HookAlreadyThere
 	case addedCustom:
-		return HookCustom, hook, "", nil
+		added.start = HookCustom
 	case addedNew:
-		change = HookAdded
+		added.start = HookAdded
+		current = &result.text
 	case addedUpdated:
-		change = HookUpdated
+		added.start = HookUpdated
+		current = &result.text
+	}
+	if place.Trail {
+		current, added.trail, added.trailErr = s.addTrailHooks(rules, current, place.File, binary, place.Exec)
+	}
+	if current == text {
+		return added, nil
 	}
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-		return 0, Hook{}, "", failure(place.File + " could not be written: " + reason(err) + ".")
+		return hooksAdded{}, failure(place.File + " could not be written: " + reason(err) + ".")
 	}
-	note, err := replaceFileNoted(diskFS{}, file, []byte(result.text), before, text != nil, place.File, true, nil)
+	note, err := replaceFileNoted(diskFS{}, file, []byte(*current), before, text != nil, place.File, true, nil)
 	if err != nil {
-		return 0, Hook{}, "", err
+		return hooksAdded{}, err
 	}
-	return change, hook, note, nil
+	added.note = note
+	return added, nil
+}
+
+// addTrailHooks is text with Troy's trail hook in each of TrailEvents, and what was done for
+// each. On any error the text comes back as it was given.
+func (s *System) addTrailHooks(rules hookRules, text *string, shown, binary string, exec bool) (*string, []HookChange, error) {
+	hook, err := s.TrailHookFor(binary, exec)
+	if err != nil {
+		return text, nil, err
+	}
+	current := text
+	var changes []HookChange
+	for _, event := range TrailEvents {
+		result, err := rules.forSpec(trailSpec(event)).adding(hook, current, shown, s.sameHook(binary, hook))
+		if err != nil {
+			return text, nil, err
+		}
+		switch result.tag {
+		case addedPresent:
+			changes = append(changes, HookAlreadyThere)
+		case addedCustom:
+			changes = append(changes, HookCustom)
+		case addedNew:
+			changes = append(changes, HookAdded)
+			current = &result.text
+		case addedUpdated:
+			changes = append(changes, HookUpdated)
+			current = &result.text
+		}
+	}
+	return current, changes, nil
 }
 
 // RemoveHook takes the hook Troy wrote out of the file. It returns whether there was one, and
@@ -365,25 +435,67 @@ func (s *System) RemoveHookNoted(place HooksPlace) (removed, customLeft bool, no
 }
 
 func (s *System) removeHook(place HooksPlace) (bool, bool, string, error) {
+	removed, err := s.removeHooks(place)
+	return removed.start || removed.trail > 0, removed.startCustom, removed.note, err
+}
+
+// hooksRemoved is what removing the hooks did.
+type hooksRemoved struct {
+	start       bool
+	startCustom bool
+	// trail is how many trail groups were taken out; trailCustom, whether a trail hook of the
+	// person's own is still there; trailErr, why the trail hooks could not be looked at.
+	trail       int
+	trailCustom bool
+	trailErr    error
+	note        string
+}
+
+// removeHooks takes the session-start hook and the session-trail hooks Troy wrote out of the
+// file, in one write. Trail hooks are looked for whatever the place says, so a hook written by
+// an earlier connect always goes. A trail list Troy cannot read keeps nothing else from going.
+func (s *System) removeHooks(place HooksPlace) (hooksRemoved, error) {
 	file, before, text, err := s.hooksFile(place)
 	if err != nil {
-		return false, false, "", err
+		return hooksRemoved{}, err
 	}
 	if text == nil || isBlank(*text) {
-		return false, false, "", nil
+		return hooksRemoved{}, nil
 	}
-	result, err := s.rules().removing(*text, place.File)
+	rules := s.rules()
+	result, err := rules.removing(*text, place.File)
 	if err != nil {
-		return false, false, "", err
+		return hooksRemoved{}, err
 	}
-	if !result.removed {
-		return false, result.customLeft, "", nil
+	removed := hooksRemoved{start: result.removed, startCustom: result.customLeft}
+	current := *text
+	if result.removed {
+		current = result.text
 	}
-	note, err := replaceFileNoted(diskFS{}, file, []byte(result.text), before, true, place.File, true, nil)
+	trailText := current
+	for _, event := range TrailEvents {
+		trail, err := rules.forSpec(trailSpec(event)).removing(trailText, place.File)
+		if err != nil {
+			removed.trail, removed.trailCustom, removed.trailErr = 0, false, err
+			trailText = current
+			break
+		}
+		removed.trailCustom = removed.trailCustom || trail.customLeft
+		if trail.removed {
+			removed.trail += trail.count
+			trailText = trail.text
+		}
+	}
+	current = trailText
+	if current == *text {
+		return removed, nil
+	}
+	note, err := replaceFileNoted(diskFS{}, file, []byte(current), before, true, place.File, true, nil)
 	if err != nil {
-		return false, false, "", err
+		return hooksRemoved{}, err
 	}
-	return true, result.customLeft, note, nil
+	removed.note = note
+	return removed, nil
 }
 
 // HasHook reports whether the client's hooks file has a hook that runs Troy. known is false
@@ -428,31 +540,71 @@ func (s *System) hooksFile(place HooksPlace) (string, []byte, *string, error) {
 	return file, before, &text, nil
 }
 
-// hookAdded is what connecting did about the hook, as sentences for the reply. The server is
+// hookAdded is what connecting did about the hooks, as sentences for the reply. The server is
 // registered by then, so a hook that could not be added is reported and not returned as an error.
 func (s *System) hookAdded(guide Guide, binary string) string {
 	place := guide.Hooks
 	if place == nil {
 		return ""
 	}
-	change, hook, backup, err := s.AddHookNoted(*place, binary)
+	added, err := s.addHooks(*place, binary)
 	if err != nil {
 		return " The session-start hook was not added: " + err.Error()
 	}
 	note := ""
-	if hook.Note != "" {
-		note = " " + hook.Note
+	if added.hook.Note != "" {
+		note = " " + added.hook.Note
 	}
-	switch change {
+	var text string
+	switch added.start {
 	case HookAdded:
-		return withNote(" Added the session-start hook to "+place.File+". "+place.Note+note, backup)
+		text = " Added the session-start hook to " + place.File + ". " + place.Note + note
 	case HookUpdated:
-		return withNote(" The session-start hook in "+place.File+" now runs this binary. "+place.Note+note, backup)
+		text = " The session-start hook in " + place.File + " now runs this binary. " + place.Note + note
 	case HookAlreadyThere:
-		return " The session-start hook is already in " + place.File + ". " + place.Note
+		text = " The session-start hook is already in " + place.File + ". " + place.Note
 	default:
-		return " " + place.File + " already has a hook of your own that runs Troy; it was left as it is."
+		text = " " + place.File + " already has a hook of your own that runs Troy; it was left as it is."
 	}
+	if place.Trail {
+		text += trailAdded(*place, added)
+	}
+	return withNote(text, added.note)
+}
+
+// trailAdded is the sentence about the session-trail hooks after connecting.
+func trailAdded(place HooksPlace, added hooksAdded) string {
+	if added.trailErr != nil {
+		return " The session-trail hooks were not added: " + added.trailErr.Error()
+	}
+	events := strings.Join(TrailEvents, ", ")
+	wrote, moved, custom := false, false, false
+	for _, change := range added.trail {
+		switch change {
+		case HookAdded:
+			wrote = true
+		case HookUpdated:
+			moved = true
+		case HookCustom:
+			custom = true
+		}
+	}
+	text := ""
+	switch {
+	case wrote:
+		text = " Added the session-trail hooks (" + events + ") to " + place.File + "."
+	case moved:
+		text = " The session-trail hooks in " + place.File + " now run this binary."
+	case !custom:
+		text = " The session-trail hooks (" + events + ") are already in " + place.File + "."
+	}
+	if custom {
+		text += " A session-trail hook of your own that runs Troy is in " + place.File + "; it was left as it is."
+	}
+	if (wrote || moved) && place.TrailNote != "" {
+		text += " " + place.TrailNote
+	}
+	return text
 }
 
 func (s *System) hookRemoved(guide Guide) string {
@@ -460,18 +612,27 @@ func (s *System) hookRemoved(guide Guide) string {
 	if place == nil {
 		return ""
 	}
-	removed, customLeft, backup, err := s.removeHook(*place)
+	removed, err := s.removeHooks(*place)
 	if err != nil {
 		return " The session-start hook is still in " + place.File + ": " + err.Error()
 	}
 	text := ""
-	if removed {
+	if removed.start {
 		text = " Removed the session-start hook from " + place.File + "."
 	}
-	if customLeft {
+	if removed.trail > 0 {
+		text += " Removed the session-trail hooks from " + place.File + "."
+	}
+	if removed.startCustom {
 		text += " A hook of your own that runs Troy is still in " + place.File + "."
 	}
-	return withNote(text, backup)
+	if removed.trailCustom {
+		text += " A session-trail hook of your own that runs Troy is still in " + place.File + "."
+	}
+	if removed.trailErr != nil {
+		text += " The session-trail hooks were left in " + place.File + ": " + removed.trailErr.Error()
+	}
+	return withNote(text, removed.note)
 }
 
 // withNote is a reply with a note of the file replacement after it, if there is one.
