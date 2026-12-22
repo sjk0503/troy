@@ -55,7 +55,7 @@ const (
 	ServerName = "troy"
 	// Version is Troy's version: what the server reports and `troy version` prints.
 	// The repository's VERSION file holds the same text.
-	Version = "0.4.1"
+	Version = "0.5.0"
 	// ModernVersion is the stateless protocol revision.
 	ModernVersion = "2026-07-28"
 
