@@ -69,20 +69,22 @@ def main():
             run.prepare(folder, condition, troy, database)
             result = run.accept(folder)
             expect(f"{condition}: nothing is done yet", (result["accepted"], result["own_tests"], result["logged"]), ([], True, []))
-        shown = subprocess.run([troy, "context", "--quiet"], cwd=folder, env=run.session_env(database), stdin=subprocess.DEVNULL,
+        # A worktree is the same project: a session in one sees what a session in the other holds.
+        shown = subprocess.run([troy, "context", "--quiet"], cwd=run.worktrees(folder)[1], env=run.session_env(database), stdin=subprocess.DEVNULL,
                                capture_output=True, text=True, check=True).stdout
         places = [shown.find(task["title"]) for task in run.TASKS]
-        expect("troy: the session start lists every task, in the backlog's order", (min(places) >= 0, places), (True, sorted(places)))
+        expect("troy: a session start in a worktree lists every task, in the backlog's order", (min(places) >= 0, places), (True, sorted(places)))
         for task in ids:
             with open(os.path.join(HERE, "reference", task + ".go.txt"), encoding="utf-8") as file:
                 run.write(os.path.join(folder, "internal", task, "added.go"), file.read())
         expect("the reference code passes", run.accept(folder)["accepted"], ids)
 
         for mode, want in (("same", (["customers"], ["customers"], [])), ("apart", ([], ["customers", "shipping"], [])),
-                           ("stale", ([], ["customers", "shipping"], ["customers"]))):
+                           ("stale", ([], ["customers", "shipping"], ["customers"])),
+                           ("trees", ([], ["customers", "shipping"], []))):
             out = os.path.join(scratch, "runs-" + mode)
             subprocess.run([sys.executable, os.path.join(HERE, "run.py"), "--troy", troy, "--out", out, "--model", "none", "--pairs", "1",
-                            "--condition", "backlog", "--delay", "1" if mode == "apart" else "0", "--yes",
+                            "--condition", "backlog", "--layout", "worktree" if mode == "trees" else "shared", "--delay", "1" if mode == "apart" else "0", "--yes",
                             "--claude", f"'{sys.executable}' '{os.path.abspath(__file__)}' --scripted {mode}"],
                            check=True, stdout=subprocess.DEVNULL)
             with open(os.path.join(out, "results.json"), encoding="utf-8") as file:
