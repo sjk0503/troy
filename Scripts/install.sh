@@ -166,7 +166,7 @@ else
 [Desktop Entry]
 Type=Application
 Name=Troy
-Comment=Project memory for AI coding agents
+Comment=Coordination for parallel coding agent sessions
 Exec="$PREFIX_BIN/troy" app --detach
 Terminal=false
 Categories=Development;

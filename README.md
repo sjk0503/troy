@@ -284,7 +284,7 @@ The app needs a browser from 2023 or later: Chrome or Edge 111, Firefox 113, Saf
 ## Command line
 
 ```
-troy 0.5.0: project memory for AI coding agents
+troy 0.5.0: coordination for parallel coding agent sessions
 
 usage: troy [--db <path>] <command> [options]
 

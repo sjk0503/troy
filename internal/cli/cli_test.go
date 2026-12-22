@@ -163,7 +163,7 @@ func TestOverviewListsEveryCommand(t *testing.T) {
 	if runtime.GOOS == "darwin" {
 		computer = "Mac"
 	}
-	want := "troy 0.5.0: project memory for AI coding agents\n" +
+	want := "troy 0.5.0: coordination for parallel coding agent sessions\n" +
 		"\n" +
 		"usage: troy [--db <path>] <command> [options]\n" +
 		"\n" +

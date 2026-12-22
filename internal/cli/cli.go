@@ -130,7 +130,7 @@ func defaultDatabaseText(system string) string {
 // overview is what `troy help` prints: every command with its summary.
 func overview() string {
 	var text strings.Builder
-	text.WriteString("troy " + mcp.Version + ": project memory for AI coding agents\n\nusage: troy [--db <path>] <command> [options]\n\ncommands:\n")
+	text.WriteString("troy " + mcp.Version + ": coordination for parallel coding agent sessions\n\nusage: troy [--db <path>] <command> [options]\n\ncommands:\n")
 	commands := Commands()
 	width := 0
 	for _, command := range commands {

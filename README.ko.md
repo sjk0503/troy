@@ -284,7 +284,7 @@ More: troy_context for the full state, troy_read {"ids":[…]} for bodies. Save 
 ## 명령줄
 
 ```
-troy 0.5.0: project memory for AI coding agents
+troy 0.5.0: coordination for parallel coding agent sessions
 
 usage: troy [--db <path>] <command> [options]
 

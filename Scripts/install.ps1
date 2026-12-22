@@ -154,7 +154,7 @@ if (-not $NoShortcut) {
     $link.Arguments = "app"
     $link.WorkingDirectory = $env:USERPROFILE
     $link.WindowStyle = 7
-    $link.Description = "Troy: project memory for AI coding agents"
+    $link.Description = "Troy: coordination for parallel coding agent sessions"
     $link.Save()
 }
 

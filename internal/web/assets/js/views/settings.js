@@ -438,8 +438,8 @@ function aboutSection() {
       h('div', null,
         h('p', { class: 'about-name' }, 'Troy', meta && h('span', { class: 'about-version' }, L(`version ${meta.version}`, `버전 ${meta.version}`), system && `, ${system}`)),
         meta?.remote && h('p', { class: 'field-hint' }, L(`Server: ${meta.remote}, version ${meta.remoteVersion ?? '?'}`, `서버: ${meta.remote}, 버전 ${meta.remoteVersion ?? '?'}`)),
-        h('p', { class: 'field-hint' }, L('Project memory for the AI agents you work with: the tasks, decisions and findings they save as they go, kept in one file on this computer.',
-          '함께 일하는 AI 에이전트를 위한 프로젝트 기억입니다. 에이전트가 작업하며 남기는 할 일, 결정, 알아낸 것을 이 컴퓨터의 파일 하나에 모아 둡니다.')),
+        h('p', { class: 'field-hint' }, L('Coordination for running several coding agent sessions at once: who is working on what, and the tasks, decisions and findings they leave behind, kept in one file on this computer.',
+          '코딩 에이전트 세션을 여러 개 동시에 돌릴 때 쓰는 조율 도구입니다. 누가 무엇을 하고 있는지 보여 주고, 에이전트가 남기는 할 일, 결정, 알아낸 것을 이 컴퓨터의 파일 하나에 모아 둡니다.')),
         h('p', { class: 'field-hint' }, L('MIT License', 'MIT 라이선스')))));
 }
 
