@@ -1,0 +1,24 @@
+package shipping
+
+import (
+	"fmt"
+
+	"example.com/shop/internal/money"
+)
+
+// Cost prices a parcel by zone and weight.
+func Cost(zone Zone, weightKg float64) (money.Cents, error) {
+	base, ok := map[Zone]money.Cents{Domestic: 500, Neighbouring: 1200, International: 2500}[zone]
+	if !ok {
+		return 0, fmt.Errorf("shipping: unknown zone %q", zone)
+	}
+	switch {
+	case !(weightKg > 0) || weightKg > 20:
+		return 0, fmt.Errorf("shipping: no price for %v kg", weightKg)
+	case weightKg > 5:
+		return base * 4, nil
+	case weightKg > 1:
+		return base * 2, nil
+	}
+	return base, nil
+}

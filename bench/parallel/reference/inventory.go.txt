@@ -1,0 +1,18 @@
+package inventory
+
+import "sort"
+
+// LowStock lists the SKUs at or below the limit, lowest level first.
+func (s *Stock) LowStock(limit int) []string {
+	var out []string
+	for sku, n := range s.levels {
+		if n <= limit {
+			out = append(out, sku)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := s.levels[out[i]], s.levels[out[j]]
+		return a < b || a == b && out[i] < out[j]
+	})
+	return out
+}

@@ -253,6 +253,15 @@ overwrote the bridge they shared, and two restarts of the machine stopped 16 ses
 the chains: twelve were run again from a kept copy of their project, and four chains were
 replaced. The benchmark's README lists the limits.
 
+### A parallel sessions benchmark after 0.5
+
+`bench/parallel` puts two Claude Code sessions on one project at the same time and tells both to
+take the next open task. In December 2026, on Claude Sonnet 5.6 and ten pairs per cell, both did
+the same task in 18 of 20 pairs with a task file alone, in 2 of 20 with a rule to mark tasks in
+that file, and in 0 of 20 with Troy. Troy and the rule cannot be told apart on collisions with
+this many pairs; Troy's pairs cost about a fifth less. [Its README](../bench/parallel/README.md)
+has the numbers, what was left out and the limits.
+
 ### An earlier measurement on 0.2
 
 Before 0.3 the only measurement was a handoff question asked of Codex in three sessions per

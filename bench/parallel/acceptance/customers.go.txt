@@ -1,0 +1,17 @@
+package customers
+
+import "testing"
+
+func TestAccepted(t *testing.T) {
+	d, err := New(Customer{ID: "C3", Name: "A", Country: "nz"}, Customer{ID: "C1", Name: "B", Country: "NZ"}, Customer{ID: "C2", Name: "C", Country: "AU"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := d.ByCountry(" Nz ")
+	if len(got) != 2 || got[0].ID != "C1" || got[1].ID != "C3" {
+		t.Fatalf("ByCountry = %+v", got)
+	}
+	if len(d.ByCountry("DE")) != 0 {
+		t.Fatal("a country without customers returned some")
+	}
+}

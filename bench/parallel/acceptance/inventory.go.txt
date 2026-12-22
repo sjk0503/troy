@@ -1,0 +1,19 @@
+package inventory
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestAccepted(t *testing.T) {
+	s, err := Parse([]byte(`{"B": 2, "A": 2, "C": 0, "D": 3, "E": 9}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(s.LowStock(3), " "); got != "C A B D" {
+		t.Fatalf("LowStock(3) = %q", got)
+	}
+	if len(s.LowStock(-1)) != 0 {
+		t.Fatal("LowStock(-1) returned products")
+	}
+}

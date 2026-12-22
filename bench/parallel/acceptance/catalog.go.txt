@@ -1,0 +1,17 @@
+package catalog
+
+import "testing"
+
+func TestAccepted(t *testing.T) {
+	c, err := New(Product{SKU: "TEA-2", Name: "Green tea", Category: "food"}, Product{SKU: "NB-1", Name: "Notebook", Category: "general"}, Product{SKU: "TEA-1", Name: "Black", Category: "food"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := c.Search(" tea ")
+	if len(got) != 2 || got[0].SKU != "TEA-2" || got[1].SKU != "TEA-1" {
+		t.Fatalf("Search = %+v", got)
+	}
+	if len(c.Search("  ")) != 0 || len(c.Search("zzz")) != 0 {
+		t.Fatal("an empty or unknown text returned products")
+	}
+}

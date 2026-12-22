@@ -356,6 +356,10 @@ Troy keeps a small log of how agents use it, so you can judge whether it earns i
 
 By default everything stays on your computer. If you also work on other machines or in cloud sessions (Claude Code on the web, Codex cloud), `troy serve` can hold the database on a server of your own, behind one owner key. On each machine, `troy remote set <url>` and the key make `troy mcp`, the session-start hook and the app use that server instead of the local file; the app's settings and its menu switch between the two. Nothing is moved between the local database and the server. How to run the server (a Dockerfile is included) and what each side checks is in [docs/REMOTE.md](docs/REMOTE.md).
 
+## Does it keep parallel sessions apart?
+
+In one constructed scenario, yes, and so does a rule in a file. Two Claude Code sessions at a time were told to take the next open task of a small project. With only a task file, both did the same task in 18 of 20 pairs. With a `CLAUDE.md` rule to mark a task before starting it, in 2 of 20. With Troy, in 0 of 20. The gap between Troy and the rule is too small for 20 pairs to prove; Troy's pairs cost about a fifth less. When the second session started 20 seconds later in the same folder, a small trial saw no collision with or without Troy. Claude Code beside Codex was not measured. The numbers and limits are in [bench/parallel](bench/parallel/README.md).
+
 ## Does it save tokens?
 
 Not inside one session. In the scenario measured it saved a whole session: the one that would otherwise be needed to correct work done without knowing a decision the code does not show. A notes file did the same at about the same cost, whether it was written by hand or by sessions that a project rule told to keep it.
