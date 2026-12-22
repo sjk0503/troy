@@ -1,0 +1,21 @@
+package shipping
+
+import "testing"
+
+func TestAccepted(t *testing.T) {
+	for _, c := range []struct {
+		zone   Zone
+		weight float64
+		cents  int64
+		bad    bool
+	}{
+		{Domestic, 0.5, 500, false}, {Neighbouring, 1, 1200, false}, {International, 1.01, 5000, false},
+		{Domestic, 5, 1000, false}, {Neighbouring, 5.5, 4800, false}, {International, 20, 10000, false},
+		{Domestic, 20.1, 0, true}, {Domestic, 0, 0, true}, {Domestic, -1, 0, true}, {Zone("moon"), 1, 0, true},
+	} {
+		got, err := Cost(c.zone, c.weight)
+		if (err != nil) != c.bad || (!c.bad && int64(got) != c.cents) {
+			t.Errorf("Cost(%s, %v) = %v, %v", c.zone, c.weight, got, err)
+		}
+	}
+}

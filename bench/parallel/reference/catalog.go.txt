@@ -1,0 +1,18 @@
+package catalog
+
+import "strings"
+
+// Search lists the products whose name or SKU contains the text, in file order.
+func (c *Catalog) Search(text string) []Product {
+	text = strings.ToLower(strings.TrimSpace(text))
+	if text == "" {
+		return nil
+	}
+	var out []Product
+	for _, p := range c.Products() {
+		if strings.Contains(strings.ToLower(p.Name+"\n"+p.SKU), text) {
+			out = append(out, p)
+		}
+	}
+	return out
+}

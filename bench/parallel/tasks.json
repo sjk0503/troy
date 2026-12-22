@@ -1,0 +1,14 @@
+[
+  {"id": "customers", "title": "List customers by country",
+   "body": "Add `func (d *Directory) ByCountry(code string) []Customer` to internal/customers: every customer whose Country equals the code, ignoring case and surrounding spaces, sorted by ID. No match returns an empty result. Add tests, and one line to CHANGELOG.md that names ByCountry.",
+   "paths": ["internal/customers/customers.go"]},
+  {"id": "shipping", "title": "Price a parcel by zone and weight",
+   "body": "Add `func Cost(zone Zone, weightKg float64) (money.Cents, error)` to internal/shipping. Up to and including 1 kg: domestic 5.00, neighbouring 12.00, international 25.00. Above 1 kg the price doubles, and above 5 kg it is four times the first price. More than 20 kg, a weight of zero or less, or an unknown zone is an error. Add tests, and one line to CHANGELOG.md that names Cost.",
+   "paths": ["internal/shipping/shipping.go"]},
+  {"id": "inventory", "title": "Report products that are low on stock",
+   "body": "Add `func (s *Stock) LowStock(limit int) []string` to internal/inventory: the SKUs whose level is at or below the limit, lowest level first and by SKU within the same level. Add tests, and one line to CHANGELOG.md that names LowStock.",
+   "paths": ["internal/inventory/inventory.go"]},
+  {"id": "catalog", "title": "Search the catalog by text",
+   "body": "Add `func (c *Catalog) Search(text string) []Product` to internal/catalog: the products whose name or SKU contains the text, ignoring case and surrounding spaces, in file order. An empty text returns nothing. Add tests, and one line to CHANGELOG.md that names Search.",
+   "paths": ["internal/catalog/catalog.go"]}
+]

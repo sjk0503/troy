@@ -1,0 +1,18 @@
+package customers
+
+import (
+	"sort"
+	"strings"
+)
+
+// ByCountry lists the customers of a country, sorted by id.
+func (d *Directory) ByCountry(code string) []Customer {
+	var out []Customer
+	for _, c := range d.byID {
+		if strings.EqualFold(strings.TrimSpace(c.Country), strings.TrimSpace(code)) {
+			out = append(out, c)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
