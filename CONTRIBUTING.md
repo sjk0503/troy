@@ -8,7 +8,7 @@ agents talk to, a command line tool, and the server of the web app people look a
 
 - Go 1.26 or later. Nothing else to build: there is no cgo and no build step for the web app.
 - Node 22 or later, only to run the web app's own tests.
-- Python 3, for the MCP smoke test and for the handoff benchmark's scripts (`bench/handoff`).
+- Python 3, for the MCP smoke test and for the scripts of the benchmarks (`bench/handoff`, `bench/parallel`).
 
 ## Build, test, run
 
@@ -55,6 +55,7 @@ client's server configuration.
 | `internal/web/assets` | The web app: plain HTML, CSS and ES modules, embedded in the binary. |
 | `internal/tray` | Troy's icon and its menu, for `troy app`: the macOS menu bar (AppKit through the Objective-C runtime, with a small assembly trampoline per processor), the Windows notification area, the Linux system tray (StatusNotifierItem over a D-Bus client of its own). |
 | `bench/handoff` | The handoff benchmark behind the numbers in `docs/RESEARCH.md`: a small project of its own (a separate Go module), hidden checks, and Python scripts that prepare, score and price sessions. Not part of the build. |
+| `bench/parallel` | The parallel sessions benchmark: two sessions at once in the same small project, with a task file, a rule or Troy. Scripts, hidden checks and results. Not part of the build. |
 
 ## The earlier version
 
