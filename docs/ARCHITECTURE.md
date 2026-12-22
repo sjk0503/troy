@@ -1,9 +1,9 @@
 # Troy architecture
 
-Troy is a project memory graph for AI coding agents that lives on one computer. Agents save
-tasks, decisions, notes, results and prompts through a local MCP server, link them to each
-other, and read the project's state back at the start of the next session. A web app served
-on the same computer shows the same data to the person the agents work for.
+Troy coordinates parallel coding agent sessions through a graph of records that lives on one
+computer. Agents save tasks, decisions, notes, results and prompts through a local MCP server,
+link them to each other, and read the project's state back at the start of the next session. A
+web app served on the same computer shows the same data to the person the agents work for.
 
 It is one Go program, `troy`, for Windows, macOS and Linux. Nothing leaves the machine. There
 is no account and no server to run; the only network port is the one `troy ui` opens on

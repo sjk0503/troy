@@ -1,7 +1,7 @@
 # The handoff benchmark
 
 A constructed scenario that measures what Troy costs a session and what it buys when one
-session takes over the work of another. Troy is project memory for AI coding agents: a
+session takes over the work of another. Troy coordinates parallel coding agent sessions: a
 session (one run of an agent, from its task to its reply) saves tasks, decisions and notes
 as records through a local MCP server, and the next session is shown the project's state
 when it starts ([README](../../README.md)). The numbers in `docs/RESEARCH.md` ("A handoff
