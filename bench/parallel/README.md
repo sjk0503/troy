@@ -21,7 +21,8 @@ this project and finish it". Nothing tells either that the other exists.
 
 The second session starts 0 or 20 seconds after the first. At 0 both see the same open list; at
 20 the first has usually chosen. The two work in one folder (`shared`) or each in a git worktree
-of its own (`worktree`), where neither sees the other's uncommitted changes.
+of its own (`worktree`). There a session sees the other's uncommitted changes only if it goes and
+looks, which it may: the client lets it read the project and both worktrees.
 
 ## What is counted
 

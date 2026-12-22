@@ -197,7 +197,10 @@ def run_pair(args, layout, condition, delay, number):
     label = f"{layout}-{condition}-{delay}s-{number}"
     # The folder a session sees says nothing about the condition.
     place = tempfile.mkdtemp(prefix="run-", dir=args.out)
-    folder, database = os.path.join(place, "shop"), os.path.join(place, "troy.db")
+    # Only the copies of the project are in `work`: with worktrees a session may look at all of it.
+    work = os.path.join(place, "work")
+    os.makedirs(work)
+    folder, database = os.path.join(work, "shop"), os.path.join(place, "troy.db")
     prepare(folder, condition, args.troy, database)
     folders = worktrees(folder) if layout == "worktree" else [folder, folder]
     hooks, servers = settings(condition, args.troy)
@@ -208,6 +211,8 @@ def run_pair(args, layout, condition, delay, number):
         "--setting-sources", "project", "--settings", os.path.join(place, "settings.json"), "--strict-mcp-config",
         "--mcp-config", os.path.join(place, "mcp.json"), "--append-system-prompt", HOUSE, "--permission-mode", "acceptEdits",
         "--max-budget-usd", str(args.max_usd), "--allowedTools", *ALLOWED]
+    if layout == "worktree":
+        command += ["--add-dir", work]
     running = []
     for which in (0, 1):
         if which and delay:
